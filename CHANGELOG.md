@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 (2026-12-14)
+
+TwinPort 0.4.1 runs on VODKA 0.7.3 only. It only changes the in-game menu's identity; everything else is as in 0.4.0, known limitations included.
+
+- The in-game menu is now TWINPORT LOCAL CO-OP, signed by Tadikwa, with a Credits page for 4PlayersCoop (vyksav and contributors), its VODKA port (ToxiCreep), VODKA and ScriptHook VI. Players are named Player 1 to Player 4 in all eight languages.
+
 ## 0.4.0 (2026-12-14)
 
 TwinPort 0.4.0 runs on VODKA 0.7.3 only.
@@ -11,7 +17,6 @@ TwinPort 0.4.0 runs on VODKA 0.7.3 only.
 - Players 2 to 4 interact without shoving passers-by and reload on RB.
 - The TwinPort menu opens with F8 or RB + D-Pad Right. L3 + R3 is left to the game, which shows the stamina gauge with it; RB + D-Pad Left stays Kerosene's.
 - The launcher reminds the menu shortcut when the game starts.
-- The in-game menu is now TWINPORT LOCAL CO-OP, signed by Tadikwa, with a Credits page for 4PlayersCoop (vyksav and contributors), its VODKA port (ToxiCreep), VODKA and ScriptHook VI. Players are named Player 1 to Player 4 in all eight languages.
 
 Known limitations
 

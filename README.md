@@ -5,8 +5,8 @@
 <p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.3</b></p>
 
 <p align="center">
-  <a href="https://github.com/tadikwa/twinport/releases/download/v0.4.0/TwinPort-0.4.0-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.4.0 (Windows x64, 9.3 MB)" width="420"></a><br>
-  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.4.0">Release notes, sources and SHA-256</a></sub>
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.4.1/TwinPort-0.4.1-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.4.1 (Windows x64, 9.3 MB)" width="420"></a><br>
+  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.4.1">Release notes, sources and SHA-256</a></sub>
 </p>
 
 ## Install
