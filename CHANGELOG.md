@@ -24,6 +24,7 @@ Known limitations
 - While player 1 aims, the view follows player 1 only, so other players can leave the screen until the trigger is released; the switch is a cut, not a blend.
 - Aiming at a teammate shows the game's own prompts for that person (for example rob); ignore them.
 - The auto-aim of players 2 to 4 may still target mission companions.
+- With friendly fire on, the assisted aim of players 2 to 4 can lock onto another player, player 1 included.
 - Remove this player is refused by the game for players who joined with START (as in 0.4.1): the player stays until the game is restarted.
 - While a second controller is plugged in and nobody else has joined, the keyboard does not move player 1 if player 1 is set to a controller.
 - The 0.4.0 limitations still apply.
