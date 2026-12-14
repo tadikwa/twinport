@@ -1,9 +1,9 @@
-TwinPort 0.3.1 - local co-op for GTA VI on VODKA
-================================================
+TwinPort 0.4.0 RC1 - local co-op for GTA VI on VODKA
+====================================================
 
 1. Unzip this TwinPort folder into your VODKA folder (the one with vodka.exe).
 2. Open TwinPort\TwinPort.exe and click Play, then click Play in VODKA.
-3. In game, player 2 presses START on the second controller to join.
+3. In game, players 2, 3 and 4 press START on their controller to join.
 
 TwinPort is not code-signed: if Windows SmartScreen warns, click
 "More info" then "Run anyway".
@@ -16,14 +16,17 @@ downloads the ScriptHook VI native table from GitHub (about 1.2 MB). Both are
 checked against fixed SHA-256 fingerprints.
 
 Controllers
-- Player 1 plays with the first controller, player 2 with the next one.
-- Test & Configure in TwinPort shows each controller live, lets you swap
-  players and tests vibration.
+- One controller per player, up to four. Player 1 plays with the first
+  controller, the others join with START.
+- Test & Configure in TwinPort shows the four controllers live, assigns a
+  player with A (a controller already taken swaps places) and tests
+  vibration player by player.
+- Three and four players are supported by the design, not tested yet.
 - In game, F8 or L3 + R3 opens the co-op menu (more players, weapons,
   character, camera, remove a player). RB + D-Pad Left stays free for
   Kerosene.
 
-Player 2 on an Xbox controller
+Players 2 to 4 on an Xbox controller
   Left stick       move, or steer a vehicle
   A                sprint (hold while moving)
   X                jump
@@ -35,8 +38,14 @@ Player 2 on an Xbox controller
 
 Other mods
 - Tick "Load external mods" in TwinPort to load your VODKA mods folder in
-  co-op. Kerosene is not verified with TwinPort 0.3.1 yet.
+  co-op. Kerosene is not verified with TwinPort 0.4.0 yet.
 - Use one camera mod at a time.
+
+Language
+- TwinPort follows the Windows display language (English, French, Spanish,
+  German, Italian, Brazilian Portuguese, Russian, Simplified Chinese).
+  Options > Language chooses another one. The in-game menu uses the same
+  choice, or the game's language when the choice is automatic.
 
 Back to solo or uninstall
 - Choose Solo, then Play: VODKA starts as before.

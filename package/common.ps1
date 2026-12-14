@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$Version = '0.3.1'
+$Version = '0.4.0'
 $ProfileVersion = '0.1.0'
 $Marker = '.vodka-local-coop'
 $LocalSettings = 'local-settings.json'
@@ -23,7 +23,7 @@ function Find-ConfiguredGame {
 }
 
 # The payload is payload\<version>, chosen from the SHA-256 of the reference vodka.exe listed in
-# versions.json. TwinPort 0.3.1 lists VODKA 0.7.3 only.
+# versions.json. This TwinPort lists VODKA 0.7.3 only.
 function Get-CoopPayload($Target, $Reference) {
     $version = Get-VodkaVersion $Target $Reference
     if (!$version) { throw "This TwinPort needs VODKA 0.7.3. Update VODKA, then click Play again. Folder: $Reference" }

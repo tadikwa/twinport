@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (in progress)
+## 0.4.0 (release candidate 1, not released yet)
 
 - Two to four players by design: the launcher shows P1 to P4, assigns each controller with A, never gives one controller to two players (a taken controller swaps places), tests vibration player by player, and shows what each of the four players uses in game. Players 2 to 4 join with START. Three- and four-player sessions are not tested yet.
 - The swap button is gone: assigning a controller that another player holds swaps them.
