@@ -3438,7 +3438,14 @@ void run(void*) {
                     }
                 }
             }
-            const bool solo = clones.empty() && pendingSpawns.empty() && !muteForMenu && !g_demoTarget;
+            // A second controller can join at any moment: its Start must not reach the game (pause menu)
+            // in the frames before the plugin sees it, so only the protagonist's controller is passed on.
+            bool spareController = false;
+            if (route >= coop_input::Route::Controller1) {
+                const auto own = static_cast<std::uint32_t>(route) - static_cast<std::uint32_t>(coop_input::Route::Controller1);
+                for (std::uint32_t pad = 0; pad < 4; ++pad) spareController |= pad != own && padConnected[pad];
+            }
+            const bool solo = clones.empty() && pendingSpawns.empty() && !muteForMenu && !g_demoTarget && !spareController;
             inputBridge.SetRoute(solo ? coop_input::Route::Legacy : route);
         }
 
