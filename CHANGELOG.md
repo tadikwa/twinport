@@ -13,14 +13,19 @@ TwinPort 0.5.0 runs on VODKA 0.7.3 only. It changes the launcher and the in-game
 - Plugging in a second controller no longer lets its START open the game's pause menu when that player joins.
 - Players 3 and 4 join on the first try again when they press START right after the previous player: a refused creation is now tried again on the next tick, where the game accepts it.
 - A key press or mouse click in another window no longer lets player 2's START open the game's pause menu: keyboard activity only counts while the game is in front, and with the keyboard route the other controllers stay with their own players.
+- The shared camera is on by default, in the Smart style, as soon as a second player joins; Classic and Aerial stay in Camera & display. Turning it off or picking a style is remembered in `coop-rules.ini`.
+- Player 1 aims as in solo: while player 1 aims or shoots, the screen switches to the game's own aim camera, so the crosshair, the stance and the bullets agree, close up and at range. The shared camera comes back a moment after the trigger is released. The scripted lock-on of earlier versions no longer steers player 1's shots. Players 2 to 4 keep their assisted aim, with a small crosshair where each of them aims when no target is locked.
+- A player who joins with START keeps that controller: with more controllers plugged in than players, TwinPort no longer hands the new player to another, idle controller a second after they join.
+- The menu footer shows the controller buttons next to the keys (Enter / A, Backspace / B), and the Revive rule explains that a teammate revives a downed player by standing next to them.
 
 Known limitations
 
 - Unlimited ammo applies to players 2 to 4 only; player 1 keeps the game's own ammo.
+- While player 1 aims, the view follows player 1 only, so other players can leave the screen until the trigger is released; the switch is a cut, not a blend.
+- Aiming at a teammate shows the game's own prompts for that person (for example rob); ignore them.
 - The auto-aim of players 2 to 4 may still target mission companions.
 - Remove this player is refused by the game for players who joined with START (as in 0.4.1): the player stays until the game is restarted.
 - While a second controller is plugged in and nobody else has joined, the keyboard does not move player 1 if player 1 is set to a controller.
-- The menu footer shows keyboard keys even with a controller.
 - The 0.4.0 limitations still apply.
 
 ## 0.4.1 (2026-12-14)

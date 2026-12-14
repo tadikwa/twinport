@@ -339,6 +339,13 @@ int main() {
         const auto upstream = coop_rules::parse("friendly_fire = ON\nclone_revive = auto\nhealth_bars = Both\n");
         expect(!upstream.friendlyFire && upstream.autoRevive && upstream.healthBars == coop_health::Mode::Both,
                "Unknown values must keep the default; known ones must apply.");
+        expect(coop_rules::Rules{}.dynamicCamera && coop_rules::Rules{}.cameraStyle == 1,
+               "The shared camera must default to on, Smart style.");
+        expect(coop_rules::parse("camera_style = aerial\n").cameraStyle == 2 && !coop_rules::parse("dynamic_camera = off\n").dynamicCamera,
+               "A saved camera choice must be kept.");
+        rules.cameraStyle = 0;
+        rules.dynamicCamera = false;
+        expect(coop_rules::parse(coop_rules::serialize(rules)) == rules, "Camera off must survive a save and a load.");
     }
     shvi::ui::DrawList reticleList;
     coop_menu::Menu::AppendReticle(reticleList, 0.5f, 0.5f, {80, 235, 255, 235}, "P1");
@@ -366,7 +373,13 @@ int main() {
     expect(same(locked2, foeA), "Sticky auto-aim must hold the current lock while aiming.");
     const Ref locked3 = update_aim_lock(lock, switchMs, prot, Vec3{0, 0, 0}, 0.0f, 0.9f,
                                         1.0f, 0.0f, 0.0f, 1.0f, 40.0f, prot, clones, false, false, 1500, aimDx, aimDy);
-    expect(same(locked3, foeB), "Flicking the right stick must switch auto-aim to another target.");
+    expect(same(locked3, foeA), "A stick pointed at the locked foe must keep it.");
+    const Ref locked4 = update_aim_lock(lock, switchMs, prot, Vec3{8, 0, 0}, 0.0f, 0.9f,
+                                        1.0f, 0.0f, 0.0f, 1.0f, 40.0f, prot, clones, false, false, 1800, aimDx, aimDy);
+    expect(same(locked4, foeB), "A stick pointed at another foe must take that foe.");
+    const Ref locked5 = update_aim_lock(lock, switchMs, prot, Vec3{0, 0, 0}, 0.9f, 0.0f,
+                                        1.0f, 0.0f, 0.0f, 1.0f, 40.0f, prot, clones, false, false, 2100, aimDx, aimDy);
+    expect(!valid(locked5) && aimDy > 0.99f, "A stick pointed at nobody must drop the lock and aim that way.");
     // Controller menu navigation + host_gamepad D-pad/Back/B/RB mapping test
     const auto menuPad = host_gamepad({0x0000000000000A48ull, 0}); // B(0x8) | UP(0x40) | RIGHT(0x200) | RB(0x800)
     expect((menuPad.wButtons & (kXInputB | kXInputDpadUp | kXInputDpadRight | kXInputRightShoulder)) ==

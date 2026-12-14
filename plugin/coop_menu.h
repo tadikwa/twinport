@@ -201,7 +201,7 @@ public:
             .Hint(tr("menu.rules.ammo_hint", "Real: players 2 to 4 use up their ammo like Player 1"));
         Button(rules, tr("menu.rules.revive", "Revive"), {Operation::ToggleRevive})
             .Tag(view.autoRevive ? tr("menu.rules.revive_auto", "Automatic") : tr("menu.rules.revive_manual", "Manual"), kTagOn)
-            .Hint(tr("menu.rules.revive_hint", "Automatic: a downed player comes back after 5 seconds"));
+            .Hint(tr("menu.rules.revive_hint", "Manual: stand next to a downed teammate to revive them. Automatic: they get up after 5 seconds"));
         if (view.hasClones) {
             Button(rules, tr("menu.weapons.copy_all", "Copy Player 1 weapons to all players"), {Operation::CopyWeaponsToAll})
                 .Hint(tr("menu.weapons.copy_all_hint2", "Every player gets the weapons Player 1 carries"));
@@ -463,17 +463,21 @@ public:
                 roundedBorder(x, y, w, h, 0.007f, borderX, borderY, edge);
                 text(key, x + w * 0.5f, footerMid, style.hintScale, font::Regular, ink, Align::Center);
             };
+            // Keyboard and controller keys side by side: the menu opens from either.
+            const auto capWidth = [&](const char* key) { return TextWidth(key, style.hintScale, font::Regular, style) + 0.012f; };
             float backX = left;
             if (hasSelection) {
-                keycap("Enter", left, 0.033f, red, white);
+                const float enterW = capWidth("Enter / A");
+                keycap("Enter / A", left, enterW, red, white);
                 const std::string verb = active->kind == Item::Submenu ? tr("menu.key.open", "Open") : tr("menu.key.run", "Run");
-                const float verbEnd = left + 0.040f + TextWidth(verb, style.hintScale, font::Regular, style);
-                text(verb, left + 0.040f, footerMid, style.hintScale, font::Regular, muted);
-                rect(std::max(left + 0.071f, verbEnd + 0.006f), footerMid - 0.009f, borderX, 0.018f, frame);
-                backX = std::max(left + 0.082f, verbEnd + 0.017f);
+                const float verbEnd = left + enterW + 0.007f + TextWidth(verb, style.hintScale, font::Regular, style);
+                text(verb, left + enterW + 0.007f, footerMid, style.hintScale, font::Regular, muted);
+                rect(verbEnd + 0.006f, footerMid - 0.009f, borderX, 0.018f, frame);
+                backX = verbEnd + 0.017f;
             }
-            keycap("Backspace", backX, 0.053f, red, white);
-            text(tr("menu.key.back", "Back"), backX + 0.061f, footerMid, style.hintScale, font::Regular, muted);
+            const float backW = capWidth("Backspace / B");
+            keycap("Backspace / B", backX, backW, red, white);
+            text(tr("menu.key.back", "Back"), backX + backW + 0.008f, footerMid, style.hintScale, font::Regular, muted);
         }
         return draw;
     }

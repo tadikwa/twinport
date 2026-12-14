@@ -16,11 +16,17 @@ struct Rules {
     bool autoRevive = false;
     bool markers = true;
     coop_health::Mode healthBars = coop_health::kDefaultMode;
+    // Shared camera: on when a second player joins, Smart style unless the player chose otherwise.
+    bool dynamicCamera = true;
+    int cameraStyle = 1;  // index in kCameraStyles, same order as CoopCamera::Style
     bool operator==(const Rules& o) const {
         return friendlyFire == o.friendlyFire && unlimitedAmmo == o.unlimitedAmmo && autoRevive == o.autoRevive &&
-               markers == o.markers && healthBars == o.healthBars;
+               markers == o.markers && healthBars == o.healthBars && dynamicCamera == o.dynamicCamera &&
+               cameraStyle == o.cameraStyle;
     }
 };
+
+inline constexpr const char* kCameraStyles[] = {"classic", "smart", "aerial"};
 
 inline bool parse_switch(const std::string& value, bool fallback) {
     if (value == "on" || value == "1" || value == "true") return true;
@@ -41,6 +47,9 @@ inline Rules parse(const std::string& text) {
     const auto revive = get("clone_revive");
     rules.autoRevive = revive == "auto" ? true : revive == "manual" ? false : rules.autoRevive;
     rules.healthBars = coop_health::parse(get("health_bars"));
+    rules.dynamicCamera = parse_switch(get("dynamic_camera"), rules.dynamicCamera);
+    for (int i = 0; i < 3; ++i)
+        if (get("camera_style") == kCameraStyles[i]) rules.cameraStyle = i;
     return rules;
 }
 
@@ -51,7 +60,9 @@ inline std::string serialize(const Rules& rules) {
            "infinite_ammo = " + on(rules.unlimitedAmmo) + "\n" +
            "clone_revive = " + (rules.autoRevive ? "auto" : "manual") + "\n" +
            "health_bars = " + coop_health::keys[static_cast<std::size_t>(rules.healthBars)] + "\n" +
-           "markers = " + on(rules.markers) + "\n";
+           "markers = " + on(rules.markers) + "\n" +
+           "dynamic_camera = " + on(rules.dynamicCamera) + "\n" +
+           "camera_style = " + kCameraStyles[rules.cameraStyle] + "\n";
 }
 
 }  // namespace coop_rules

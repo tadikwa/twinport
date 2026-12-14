@@ -1804,7 +1804,7 @@ bool is_valid_combat_target(Ref target, Ref self, Vec3 selfPos, float maxRange,
 
 Ref find_combat_target(Ref self, Vec3 selfPos, float aimDx, float aimDy, float maxRange,
                        Ref player, const std::vector<CloneSlot>& clones, bool hasIsDead,
-                       Ref excludeTarget = {}) {
+                       Ref excludeTarget = {}, bool anyDirectionUpClose = true) {
     std::vector<Ref> peds(128);
     int n = shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size()));
     Ref best{};
@@ -1822,8 +1822,9 @@ Ref find_combat_target(Ref self, Vec3 selfPos, float aimDx, float aimDy, float m
         if (d < 0.4f || d > maxRange) continue;
         float dot = clampf((ox * aimDx + oy * aimDy) / d, -1.0f, 1.0f);
         float angDeg = std::acos(dot) * (180.0f / kPi);
-        // 50-degree forward cone at range, 360-degree close-range threat lock within 6m
-        if (angDeg > 50.0f && d > 6.0f) continue;
+        // 50-degree forward cone at range, 360-degree close-range threat lock within 6m; a pointed stick
+        // narrows it to 30 degrees, so the shot goes the way the player points.
+        if (anyDirectionUpClose ? angDeg > 50.0f && d > 6.0f : angDeg > 30.0f) continue;
         float score = angDeg * 1.25f + d * 1.15f;
         if (score < bestScore) {
             bestScore = score;
@@ -1875,9 +1876,13 @@ Ref update_aim_lock(Ref& currentLock, std::uint64_t& lastSwitchMs, Ref self, Vec
                     bool hasForward, bool hasIsDead, std::uint64_t now,
                     float& outAimDx, float& outAimDy, int manualSwitchDir = 0) {
     resolve_aim_direction(self, stickRight, stickUp, camFx, camFy, camRx, camRy, hasForward, outAimDx, outAimDy);
+    const bool pointing = std::hypot(stickRight, stickUp) > 0.6f;
     const bool lockValid = is_valid_combat_target(currentLock, self, selfPos, maxRange + 4.0f, player, clones, hasIsDead);
-    if (!lockValid) {
-        currentLock = find_combat_target(self, selfPos, outAimDx, outAimDy, maxRange, player, clones, hasIsDead);
+    if (!lockValid || (pointing && manualSwitchDir == 0 && now - lastSwitchMs >= 250)) {
+        // No stick: keep the target, or take the nearest threat. A pointed stick takes the target that way, or none.
+        if (pointing) lastSwitchMs = now;
+        currentLock = find_combat_target(self, selfPos, outAimDx, outAimDy, maxRange, player, clones, hasIsDead,
+                                         {}, !pointing);
         return currentLock;
     }
     if (manualSwitchDir != 0) {
@@ -1888,17 +1893,6 @@ Ref update_aim_lock(Ref& currentLock, std::uint64_t& lastSwitchMs, Ref self, Vec
             lastSwitchMs = now;
         }
         return currentLock;
-    }
-    // Allow flicking the right stick left/right to switch to another target
-    if (std::hypot(stickRight, stickUp) > 0.72f && now - lastSwitchMs >= 350) {
-        const Ref switched = std::fabs(stickRight) >= 0.55f
-            ? switch_aim_target_directional(currentLock, stickRight >= 0.0f ? 1 : -1,
-                                            self, selfPos, camRx, camRy, maxRange, player, clones, hasIsDead)
-            : find_combat_target(self, selfPos, outAimDx, outAimDy, maxRange, player, clones, hasIsDead, currentLock);
-        if (valid(switched)) {
-            currentLock = switched;
-            lastSwitchMs = now;
-        }
     }
     return currentLock;
 }
@@ -2368,6 +2362,7 @@ void run(void*) {
                                   has("SET_BLIP_SPRITE") && has("SET_BLIP_COORDS") &&
                                   has("REMOVE_BLIP") && has("DOES_BLIP_EXIST");
     const bool hasInVeh         = has("IS_PED_IN_ANY_VEHICLE");
+    const bool hasControlPressed = has("IS_CONTROL_PRESSED");
     const bool hasGetVehUsing   = has("GET_VEHICLE_PED_IS_USING");
     const bool hasEnterVeh      = has("TASK_ENTER_VEHICLE");
     const bool hasLeaveVeh      = has("TASK_LEAVE_VEHICLE");
@@ -2483,6 +2478,7 @@ void run(void*) {
         if (path.empty() || !coop_input::SavePreferences(path, coop_rules::serialize(rules)))
             api->log("story_probe: co-op rules could not be saved");
     };
+    coopCam.style = rules.cameraStyle;
     // The player and group whose friendly fire we switched off, to give it back when the clones leave.
     Ref ffPlayer{};
     std::uint32_t ffGroup = 0;
@@ -2651,6 +2647,10 @@ void run(void*) {
     std::uint32_t lastHostMask = UINT32_MAX;
     InputDevice protagonistDevice = InputDevice::None; // Automatic
     bool inputPreferencesLoaded = false;
+    // What coop-input.cfg said when last read or written: only a change of the file itself is the launcher's.
+    // A Start drop-in changes slotPreferences in memory and must survive the next re-read.
+    InputDevice fileProtagonist = InputDevice::None;
+    std::array<ClonePreferences, kMaxClones> filePreferences{};
     std::uint64_t lastPreferenceCheckMs = 0, lastLiveStateMs = 0;
     std::string lastLiveState;
     const MoveMode mode = hasWalkTask ? MoveMode::Anim : MoveMode::Direct;
@@ -2681,6 +2681,7 @@ void run(void*) {
     bool prevStart[4]{true, true, true, true};  // Start held while loading must not add a player
     bool coopCamPausedForVeh = false;
     std::uint64_t nextCameraAttemptMs = 0;
+    std::uint64_t p1AimHoldUntilMs = 0;
 
     bool prevJump[static_cast<int>(InputDevice::Count)]{};
     bool prevVehToggle[static_cast<int>(InputDevice::Count)]{};
@@ -2789,6 +2790,8 @@ void run(void*) {
             }
             if (!inputPreferencesLoaded) {
                 read_input_preferences(protagonistDevice, slotPreferences);
+                fileProtagonist = protagonistDevice;
+                filePreferences = slotPreferences;
                 inputPreferencesLoaded = true;
                 api->log("story_probe: shared LARP input ready");
             } else if (tNow - lastPreferenceCheckMs >= 1000) {
@@ -2796,10 +2799,12 @@ void run(void*) {
                 lastPreferenceCheckMs = tNow;
                 InputDevice main = InputDevice::None;
                 std::array<ClonePreferences, kMaxClones> fresh{};
-                if (read_input_preferences(main, fresh) && (main != protagonistDevice || !std::equal(
-                        fresh.begin(), fresh.end(), slotPreferences.begin(), [](const auto& a, const auto& b) {
+                if (read_input_preferences(main, fresh) && (main != fileProtagonist || !std::equal(
+                        fresh.begin(), fresh.end(), filePreferences.begin(), [](const auto& a, const auto& b) {
                             return a.device == b.device && a.autoAssignDevice == b.autoAssignDevice;
                         }))) {
+                    fileProtagonist = main;
+                    filePreferences = fresh;
                     protagonistDevice = main;
                     slotPreferences = fresh;
                     for (auto& clone : clones) {
@@ -3144,6 +3149,9 @@ void run(void*) {
                         slotPreferences[command->slot] = {device, automatic};
                         if (hostRouting && !save_input_preferences(protagonistDevice, slotPreferences)) {
                             set_status("The device assignment could not be saved");
+                        } else if (hostRouting) {
+                            fileProtagonist = protagonistDevice;
+                            filePreferences = slotPreferences;
                         }
                         const auto actor = find_active_clone(clones, command->slot);
                         if (actor != clones.end()) {
@@ -3164,6 +3172,9 @@ void run(void*) {
                         protagonistDevice = device;
                         if (!save_input_preferences(protagonistDevice, slotPreferences)) {
                             set_status("The device assignment could not be saved");
+                        } else {
+                            fileProtagonist = protagonistDevice;
+                            filePreferences = slotPreferences;
                         }
                         if (g_demoTarget) set_demo_target(0);
                         primaryPad = resolve_protagonist();
@@ -3183,6 +3194,8 @@ void run(void*) {
                         break;
                     case coop_menu::Operation::CameraStyle:
                         coopCam.style = (coopCam.style + 1) % 3;
+                        rules.cameraStyle = coopCam.style;
+                        save_rules();
                         break;
                     case coop_menu::Operation::ToggleMarkers:
                         rules.markers = !rules.markers;
@@ -3657,7 +3670,7 @@ void run(void*) {
 
         if (dropInCamera && !clones.empty()) {
             dropInCamera = false;
-            if (coopCam.supported && !dynamicCameraSelected) {
+            if (coopCam.supported && !dynamicCameraSelected && rules.dynamicCamera) {
                 dynamicCameraSelected = true;
                 nextCameraAttemptMs = 0;
                 api->log("story_probe: dynamic camera on for the player who joined");
@@ -3670,6 +3683,8 @@ void run(void*) {
                 coopCam.hasPose = false;
                 if (coopCam.active) coopCam.disable();
                 update_hud_ready(clones, false, winmmPads);
+                rules.dynamicCamera = false;
+                save_rules();
             } else if (!coopCam.supported) {
                 api->log("story_probe: [Ctrl+6] gameplay viewport hook unavailable");
                 set_status("Dynamic camera unavailable for this game build");
@@ -3679,6 +3694,8 @@ void run(void*) {
             } else {
                 dynamicCameraSelected = true;
                 nextCameraAttemptMs = 0;
+                rules.dynamicCamera = true;
+                save_rules();
             }
         }
 
@@ -4056,8 +4073,62 @@ void run(void*) {
         const bool gameplayView = hasGameplayView && A::IS_GAMEPLAY_CAM_RENDERING();
         const bool cinematicView = (hasCinematicView && A::IS_CINEMATIC_CAM_RENDERING()) ||
             (hasIdleCamera && A::IS_CINEMATIC_IDLE_CAM_RENDERING());
+        // Player 1 aims with the game's own aim. The game aims from its own camera, so while it is up the screen
+        // shows that camera: stance, crosshair and bullets agree, as in solo. The shared camera comes back after.
+        // The aim button with a gun in hand also counts: the aim camera alone flickers while the gun comes up,
+        // and each flicker would swap the views. A short hold after release smooths quick taps.
+        const bool p1AimEngaged = valid(player) && !menuBlocksGameplay &&
+            ((hasAimCamActive && A::IS_AIM_CAM_ACTIVE()) ||
+             (hasPlayerFreeAim && A::IS_PLAYER_FREE_AIMING(A::GET_PLAYER_INDEX())) ||
+             (hasControlPressed && A::IS_CONTROL_PRESSED(0, 0xF84FA74Fu /* INPUT_AIM */) &&
+              is_firearm_weapon(clone_current_weapon(player, hasGetCurWpn, hasHeldWpn))));
+        if (p1AimEngaged) p1AimHoldUntilMs = tNow + 350;
+        const bool p1NativeAim = valid(player) && tNow < p1AimHoldUntilMs;
+        if (p1NativeAim) nextCameraAttemptMs = 0;
+#ifdef TWINPORT_TEST_HOOKS
+        {   static bool lastP1NativeAim = false;
+            if (p1NativeAim != lastP1NativeAim) {
+                lastP1NativeAim = p1NativeAim;
+                api->log(p1NativeAim ? "story_probe: test P1 native aim on" : "story_probe: test P1 native aim off");
+            }
+            // What the game itself says is under player 1's crosshair, where it points, and whether player 2 got hit.
+            if (!clones.empty() && valid(clones[0].actor) && valid(player)) {
+                static bool lastOnP2 = false;
+                static int lastP2Health = -1;
+                static std::uint64_t lastBearingLogMs = 0;
+                const bool onP2 = A::IS_PLAYER_FREE_AIMING_AT_ENTITY(A::GET_PLAYER_INDEX(), clones[0].actor);
+                if (onP2 != lastOnP2) {
+                    lastOnP2 = onP2;
+                    api->log(onP2 ? "story_probe: test P1 crosshair on P2" : "story_probe: test P1 crosshair off P2");
+                }
+                const int h = A::GET_ENTITY_HEALTH(clones[0].actor);
+                if (h != lastP2Health) {
+                    char line[96];
+                    std::snprintf(line, sizeof(line), "story_probe: test P2 health %d -> %d", lastP2Health, h);
+                    lastP2Health = h;
+                    api->log(line);
+                }
+                if (p1NativeAim && tNow - lastBearingLogMs >= 250) {
+                    lastBearingLogMs = tNow;
+                    const Vec3 cc = A::GET_FINAL_RENDERED_CAM_COORD();
+                    const Vec3 cr = A::GET_FINAL_RENDERED_CAM_ROT(2);
+                    const Vec3 t = A::GET_ENTITY_COORDS(clones[0].actor, true);
+                    const float camYaw = cr.z * 180.0f / kPi;  // this game returns camera rotations in radians
+                    const float toYaw = std::atan2(-(t.x - cc.x), t.y - cc.y) * 180.0f / kPi;
+                    float d = toYaw - camYaw;
+                    while (d > 180.0f) d -= 360.0f;
+                    while (d < -180.0f) d += 360.0f;
+                    const float dist = std::sqrt((t.x - cc.x) * (t.x - cc.x) + (t.y - cc.y) * (t.y - cc.y));
+                    char line[128];
+                    std::snprintf(line, sizeof(line), "story_probe: test P2 bearing %.1f deg (left +) pitch %.1f dist %.1f",
+                                  d, cr.x * 180.0f / kPi, dist);
+                    api->log(line);
+                }
+            }
+        }
+#endif
         const bool useDynamicCamera = dynamicCameraSelected && !pauseForVehicle && groupPositions.size() >= 2 &&
-            (gameplayView || cinematicView) && (!hasScreenFade || A::IS_SCREEN_FADED_IN());
+            !p1NativeAim && (gameplayView || cinematicView) && (!hasScreenFade || A::IS_SCREEN_FADED_IN());
         if (coopCam.active && !useDynamicCamera) {
             coopCam.disable();
         }
@@ -4082,7 +4153,10 @@ void run(void*) {
                 A::DISABLE_CONTROL_ACTION(0, joaat("INPUT_VEH_CIN_CAM"), true);
                 A::DISABLE_CONTROL_ACTION(0, 0x53296B75u /* INPUT_INSPECT_ZOOM */, true);
             }
-            if (hasSetCtrlVal && (cinematicView || (tNow - lastIdleCamPokeMs >= 6000))) {
+            // Player 1's right stick aims while LT is held: it must not also turn the shared camera, or the aim
+            // (taken relative to the camera) keeps turning with it.
+            const bool p1StickAiming = protCombat.wasAiming && !protCombat.usingKeyboard;
+            if (hasSetCtrlVal && !p1StickAiming && (cinematicView || (tNow - lastIdleCamPokeMs >= 6000))) {
                 A::SET_CONTROL_VALUE_NEXT_FRAME(0, 0xA987235Fu /* INPUT_LOOK_LR */, 0.35f);
                 A::SET_CONTROL_VALUE_NEXT_FRAME(0, 0xD2047988u /* INPUT_LOOK_UD */, 0.15f);
                 lastIdleCamPokeMs = tNow;
@@ -4093,7 +4167,7 @@ void run(void*) {
             const bool lookingBehind = followGameplayOrbit && hasLookBehind && A::IS_GAMEPLAY_CAM_LOOKING_BEHIND();
             coopCam.canProbe = hasShapeTest;
             coopCam.probeIgnore = player;
-            coopCam.update(groupPositions, dt, followGameplayOrbit && finite(grot), grot, lookingBehind);
+            coopCam.update(groupPositions, dt, followGameplayOrbit && finite(grot) && !p1StickAiming, grot, lookingBehind);
             if (!wasRendering && coopCam.renderConfirmed) {
                 update_hud_ready(clones, true, winmmPads);
             }
@@ -4156,8 +4230,28 @@ void run(void*) {
         const bool protDeadNow = valid(player) && ((hasIsDead && A::IS_ENTITY_DEAD(player)) ||
                                                    (hasPedDead && A::IS_PED_DEAD_OR_DYING(player, true)));
         const std::uint32_t protCurWpn = valid(player) ? clone_current_weapon(player, hasGetCurWpn, hasHeldWpn) : 0;
-        const bool protCustomAimActive = coopCam.active && !menuBlocksGameplay && !g_demoTarget &&
+        // Player 1 keeps the game's own aim (see p1NativeAim): the scripted lock-on below no longer runs for them.
+        const bool protCustomAimActive = false && coopCam.active && !menuBlocksGameplay && !g_demoTarget &&
                                          protOnFoot && !protDeadNow && finite(ppos) && is_firearm_weapon(protCurWpn);
+#ifdef TWINPORT_TEST_HOOKS
+        {   // Test build only: what player 1's aim does, once a second.
+            static std::uint64_t lastAimLogMs = 0;
+            if (tNow - lastAimLogMs >= 1000) {
+                lastAimLogMs = tNow;
+                char line[300];
+                std::snprintf(line, sizeof(line),
+                    "story_probe: test aim ctrl=%d norm=%.2f aimcam=%d free=%d cam=%d menu=%d foot=%d dead=%d wpn=%08X active=%d aiming=%d kb=%d pad=%d lock=%d tgt=%.1f %.1f %.1f",
+                    has("IS_CONTROL_PRESSED") && A::IS_CONTROL_PRESSED(0, 0xF84FA74Fu),
+                    has("GET_CONTROL_NORMAL") ? A::GET_CONTROL_NORMAL(0, 0xF84FA74Fu) : -1.0f,
+                    hasAimCamActive && A::IS_AIM_CAM_ACTIVE(),
+                    hasPlayerFreeAim && A::IS_PLAYER_FREE_AIMING(A::GET_PLAYER_INDEX()),
+                    coopCam.active, menuBlocksGameplay, protOnFoot, protDeadNow, protCurWpn, protCustomAimActive,
+                    protCombat.wasAiming, autoProtUsesKeyboard, static_cast<int>(primaryPad), valid(protCombat.aimLock),
+                    protCombat.lastAimTarget.x, protCombat.lastAimTarget.y, protCombat.lastAimTarget.z);
+                api->log(line);
+            }
+        }
+#endif
         if (protCustomAimActive) {
             // Suppress native aim/attack inputs & player firing while Dynamic camera is active:
             // eliminates the white center crosshair, stops the native aim cam from pointing at the sky,
@@ -4185,6 +4279,9 @@ void run(void*) {
                 pMoveRight = (key_down(kVkD) ? 1.0f : 0.0f) - (key_down(kVkA) ? 1.0f : 0.0f);
                 pAimInput = !ctrl && key_down(kVkRButton);
                 pFireInput = !ctrl && key_down(kVkLButton);
+                // The mouse turns the camera: aim where it looks, as in solo (0.5 = a direction, below the
+                // 0.6 that would re-pick the target every 250 ms and undo Q/E).
+                pStickU = 0.5f;
                 switchLeftDown = !ctrl && key_down('Q');
                 switchRightDown = !ctrl && key_down('E');
             } else if (protActiveDev == InputDevice::Pad0 || protActiveDev == InputDevice::Pad1 ||
@@ -4224,6 +4321,10 @@ void run(void*) {
             if (pAimInput || pFireInput) {
                 const bool freshAim = !protCombat.wasAiming;
                 protCombat.wasAiming = true;
+                if (hasDisableControl && protActiveDev != InputDevice::Keyboard) {
+                    A::DISABLE_CONTROL_ACTION(0, 0xA987235Fu /* INPUT_LOOK_LR */, true);
+                    A::DISABLE_CONTROL_ACTION(0, 0xD2047988u /* INPUT_LOOK_UD */, true);
+                }
                 float pAimDx = camFx, pAimDy = camFy;
                 const Ref target = update_aim_lock(
                     protCombat.aimLock, protCombat.lastSwitchMs, player, ppos,
@@ -4286,6 +4387,21 @@ void run(void*) {
             protCombat.targetingModeSet = false;
         }
 
+#ifdef TWINPORT_TEST_HOOKS
+        // Test build only, never shipped: player 1's first LT arms them so the aim can be checked.
+        static bool testArmedP1 = false;
+        for (std::size_t pad = 0; pad < kControllerSlots.size(); ++pad) {
+            if (!testArmedP1 && kControllerSlots[pad] == primaryPad && padConnected[pad] &&
+                padStates[pad].Gamepad.bLeftTrigger > 100 && hasGiveWpnCol && valid(player)) {
+                A::_GIVE_WEAPON_COLLECTION_TO_PED(player, 0x0541F4BDu, 0x066532DDu);
+                // Draw it too: with a holstered gun, LT only looks around ("Inspect") and never aims.
+                const std::uint32_t best = hasBestWpn ? A::GET_BEST_PED_WEAPON(player, false, true) : 0;
+                if (hasSetWeapon && is_firearm_weapon(best)) A::SET_CURRENT_PED_WEAPON(player, best, true, 0, false, false, 4);
+                testArmedP1 = true;
+                api->log("story_probe: test hook armed player 1");
+            }
+        }
+#endif
         const bool realAmmo = hasAmmoStock && !rules.unlimitedAmmo;
         for (std::size_t i = 0; i < clones.size(); ++i) {
             auto& c = clones[i];
@@ -5009,13 +5125,27 @@ void run(void*) {
                     coop_menu::Menu::AppendReticle(reticles, sx, sy, color, tag);
                 }
             };
+            // With nothing locked, the mark sits where the shot goes, so every player sees their aim.
+            const auto append_aim_reticle = [&](Vec3 at, shvi::ui::Color color, const char* tag) {
+                float sx = 0.0f, sy = 0.0f;
+                if (finite(at) && (at.x != 0.0f || at.y != 0.0f) &&
+                    A::GET_SCREEN_COORD_FROM_WORLD_COORD(at, shvi_p2u(&sx), shvi_p2u(&sy)) &&
+                    sx >= 0.02f && sx <= 0.98f && sy >= 0.02f && sy <= 0.98f) {
+                    color.a = 150;
+                    coop_menu::Menu::AppendReticle(reticles, sx, sy, color, tag);
+                }
+            };
             if (coopCam.active && valid(protCombat.aimLock)) {
                 append_lock_reticle(protCombat.aimLock, {80, 235, 255, 235},
                                     protCombat.usingKeyboard ? "P1 [Q/E]" : "P1 [LB/RB]");
+            } else if (coopCam.active && protCombat.wasAiming) {
+                append_aim_reticle(protCombat.lastAimTarget, {80, 235, 255, 235}, "P1");
             }
             for (const auto& c : clones) {
                 if (c.wasAiming && valid(c.lastAimLock) && c.slotId < 3) {
                     append_lock_reticle(c.lastAimLock, kCloneColors[c.slotId], kCloneTags[c.slotId]);
+                } else if (c.wasAiming && c.slotId < 3 && !(hasInVeh && A::IS_PED_IN_ANY_VEHICLE(c.actor, false, false, true))) {
+                    append_aim_reticle(c.lastAimTarget, kCloneColors[c.slotId], kCloneTags[c.slotId]);
                 }
                 if (c.underCloseAttack && valid(c.actor) && A::DOES_ENTITY_EXIST(c.actor) && c.slotId < 3) {
                     const Vec3 cp = A::GET_ENTITY_COORDS(c.actor, true);
