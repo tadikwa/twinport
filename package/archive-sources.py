@@ -1,66 +1,73 @@
-"""Archive prepared public sources and build scripts for the bundled binaries."""
+"""Write the complete corresponding source ZIP of a TwinPort release (see BUILD.md).
+
+Usage: python -I package/archive-sources.py <work> <output.zip>
+<work> holds the prepared checkouts the release was built from: vodka/ (0.7.0),
+vodka-071/ (0.7.1), deps/<name>/ and vendor/. The TwinPort files come from this
+repository's HEAD, so commit first.
+"""
 
 import argparse
 from pathlib import Path
 import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile
 
-
 ROOT = Path(__file__).resolve().parents[1]
-DOCUMENTS = (
-    "README.md", "PROGRESS.md", "TECHNIQUE.md", "TESTS.md", "CHANGELOG.md",
-    "BUILD.md", "LICENSE", "THIRD_PARTY_NOTICES.md",
-)
-DIRECTORIES = ("package", "patches", "integration", "licenses")
+CORES = ("vodka", "vodka-071")
 CPP_DEPENDENCIES = ("scripthook-vi", "minhook", "imgui", "zycore", "zydis")
+# Game data or prebuilt binaries never belong in a source archive.
+FORBIDDEN = {".rpf", ".xvc", ".msixvc", ".asi", ".exe", ".dll", ".pdb", ".zip"}
 
 
-def archive_tree(archive, directory, prefix):
-    for path in sorted(directory.rglob("*")):
-        if path.is_file():
-            archive.write(path, f"{prefix}/{path.relative_to(directory).as_posix()}")
+def git_files(directory, *args):
+    out = subprocess.check_output(["git", "-C", str(directory), "ls-files", "-z", *args])
+    return [name for name in out.decode().split("\0") if name]
 
 
-def archive_checkout(archive, directory, prefix):
-    paths = subprocess.check_output(
-        ["git", "-C", str(directory), "ls-files", "-z", "--cached",
-         "--others", "--exclude-standard"],
-    ).decode().split("\0")
-    for name in paths:
-        if not name or (prefix == "vodka" and name == ".cargo/config.toml"):
+def add(archive, path, name):
+    if path.suffix.casefold() in FORBIDDEN:
+        raise ValueError(f"Unexpected file {name}")
+    archive.write(path, name)
+
+
+def add_checkout(archive, directory, prefix, skip=()):
+    for name in git_files(directory, "--cached", "--others", "--exclude-standard"):
+        if name.startswith(skip) or name == ".cargo/config.toml":
             continue
         path = directory / name
         if path.is_file():
-            if path.suffix.casefold() in {".rpf", ".xvc", ".msixvc", ".asi"}:
-                raise ValueError(f"Unexpected payload {prefix}/{name}")
-            archive.write(path, f"{prefix}/{name}")
+            add(archive, path, f"{prefix}/{name}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("work", type=Path, help="directory with prepared checkouts and vendor")
-    parser.add_argument("output", type=Path, help="new source ZIP")
+    parser.add_argument("work", type=Path)
+    parser.add_argument("output", type=Path)
     args = parser.parse_args()
     work = args.work.resolve(strict=True)
-    vodka = work / "vodka"
-    cargo_config = (vodka / ".cargo/config.toml").read_text(encoding="utf-8")
-    cargo_config += '\n[source.crates-io]\nreplace-with = "vendored-sources"\n'
-    cargo_config += '\n[source.vendored-sources]\ndirectory = "../vendor"\n'
-    with ZipFile(args.output, "x", ZIP_DEFLATED, compresslevel=5) as archive:
-        for name in DOCUMENTS:
-            archive.write(ROOT / name, name)
-        for name in DIRECTORIES:
-            archive_tree(archive, ROOT / name, name)
-        archive_checkout(archive, vodka, "vodka")
+    if subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"]).strip():
+        raise SystemExit("Commit TwinPort first: the archive takes its files from HEAD.")
+    top = args.output.stem
+    with ZipFile(args.output, "x", ZIP_DEFLATED, compresslevel=6) as archive:
+        for name in git_files(ROOT):
+            if not name.startswith("kit/build/"):
+                archive.writestr(f"{top}/{name}", subprocess.check_output(
+                    ["git", "-C", str(ROOT), "show", f"HEAD:{name}"]))
+        for core in CORES:
+            config = (work / core / ".cargo/config.toml").read_text(encoding="utf-8")
+            config += ('\n[source.crates-io]\nreplace-with = "vendored-sources"\n'
+                       '\n[source.vendored-sources]\ndirectory = "../vendor"\n')
+            add_checkout(archive, work / core, f"{top}/{core}", skip=(".github/",))
+            archive.writestr(f"{top}/{core}/.cargo/config.toml", config)
         for name in CPP_DEPENDENCIES:
-            archive_checkout(archive, work / "deps" / name, f"deps/{name}")
-        archive.writestr("vodka/.cargo/config.toml", cargo_config)
-        archive_tree(archive, work / "vendor", "vendor")
+            add_checkout(archive, work / "deps" / name, f"{top}/deps/{name}")
+        for path in sorted((work / "vendor").rglob("*")):
+            if path.is_file():
+                archive.write(path, f"{top}/vendor/{path.relative_to(work / 'vendor').as_posix()}")
     with ZipFile(args.output) as archive:
         names = archive.namelist()
         if archive.testzip() is not None or len(names) != len(set(names)):
             raise ValueError("Invalid archive or duplicate names")
-        print(f"{args.output.name}: {len(names)} files, {args.output.stat().st_size} bytes")
+    print(f"{args.output.name}: {len(names)} files, {args.output.stat().st_size} bytes")
 
 
 if __name__ == "__main__":
