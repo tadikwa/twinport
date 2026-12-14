@@ -34,7 +34,7 @@ Player 2 on an Xbox controller
 
 Other mods
 - Tick "Load external mods" in TwinPort to load your VODKA mods folder in
-  co-op. Kerosene 0.11.0 was tested: F4 opens Kerosene, F8 opens co-op.
+  co-op. Kerosene is not verified with TwinPort 0.3.0 yet.
 - Use one camera mod at a time.
 
 Back to solo or uninstall
