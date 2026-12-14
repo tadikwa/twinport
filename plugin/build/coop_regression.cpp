@@ -178,9 +178,14 @@ int main() {
         expect(coop_input::SavePreferences(coop_input::PreferencesPath(), "coop-input-v1\n9\n2\n-1\n-1\n") &&
                !read_input_preferences(main, prefs),
             "A damaged assignment file must be ignored.");
-        expect(live_input_state(InputDevice::Pad1, InputDevice::Pad0) ==
-               "coop-input-live-v1\n" + std::to_string(_getpid()) + "\n3\n2\n",
-            "The in-game state must use the launcher's encoding.");
+        expect(live_input_state({InputDevice::Pad1, InputDevice::Pad0, InputDevice::Pad3, InputDevice::None}) ==
+               "coop-input-live-v1\n" + std::to_string(_getpid()) + "\n3\n2\n5\n0\n",
+            "The in-game state must list players 1-4 in the launcher's encoding.");
+        expect(coop_input::SavePreferences(coop_input::PreferencesPath(), "coop-input-v1\n2\n2\n4\n2\n") &&
+               read_input_preferences(main, prefs) && main == InputDevice::Pad0 &&
+               prefs[0].device == InputDevice::None && prefs[0].autoAssignDevice &&
+               prefs[1].device == InputDevice::Pad2 && prefs[2].device == InputDevice::None,
+            "A controller chosen for two players must stay with the first one.");
         std::error_code error;
         std::filesystem::remove_all(dir, error);
     }

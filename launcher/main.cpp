@@ -68,6 +68,7 @@ struct Line { std::wstring text; COLORREF color; };
 static HINSTANCE g_inst;
 static HWND g_main, g_popup, g_about;
 static int g_scale = 1;
+static const int PLAYERS = 4;  // P1-P4: XInput's 4 slots; the runner shares 4 host pads with the plugin
 static std::wstring g_pkg;              // folder of this exe = package root with the scripts
 static std::wstring g_vodkaOverride;    // folder picked with Setup
 static std::map<std::wstring, std::wstring> g_status;
@@ -339,7 +340,8 @@ static void SmallButton(HDC dc, RECT r, const std::wstring &label, bool down, bo
     Fill(dc, r.left, r.top, r.right, r.bottom, C_FACE);
     if (down) Pushed(dc, r); else Raised(dc, r);
     RECT t = r; if (down) OffsetRect(&t, 1, 1);
-    Text(dc, label, t, fUi, C_BLACK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    t.left += 3; t.right -= 3;
+    Text(dc, label, t, fUi, C_BLACK, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if (focus) FocusRect(dc, Inset(r, 3));
 }
 
@@ -467,11 +469,11 @@ static void PaintMain(HDC dc) {
     DrawCombo(dc, ID_RUNTIME, RuntimeText());
     Text(dc, T("launcher.profile", "Profile:"), RECT{17, 216, 130, 238}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
     DrawCombo(dc, ID_PROFILE, ProfileText());
-    for (int p = 0; p < 2; p++) {
-        int y = 242 + p * 24;
-        Text(dc, TF("launcher.player_n", "Player {0}:", {std::to_wstring(p + 1)}), RECT{17, y, 100, y + 22}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
-        Sunken(dc, RECT{102, y, 285, y + 22});
-        Text(dc, PlayerText(p), RECT{108, y, 282, y + 22}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    for (int p = 0; p < PLAYERS; p++) {
+        int x = 17 + (p % 2) * 136, y = 242 + (p / 2) * 24;  // P1 P2 / P3 P4, the in-game badge tags
+        Text(dc, L"P" + std::to_wstring(p + 1), RECT{x, y, x + 22, y + 22}, fUiBold, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+        Sunken(dc, RECT{x + 22, y, x + 132, y + 22});
+        Text(dc, PlayerText(p), RECT{x + 27, y, x + 129, y + 22}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
     Text(dc, T("launcher.status", "Status:"), RECT{17, 290, 100, 312}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
     Sunken(dc, RECT{102, 290, 285, 312});
@@ -880,7 +882,7 @@ static void OnScriptDone(int task, DWORD code) {
         if (!g_playRequested) ReportStatus();  // after Play, keep the "click Play in VODKA" hint in view
     } else {
         g_error = code != 0;
-        if (code == 0 && task == TASK_PLAY) { g_playRequested = true; Log(L"[OK] " + T("launcher.log.opened", "VODKA launcher opened: click Play")); Log(L"[..] " + T("launcher.log.join", "In game, player 2 presses START to join")); }
+        if (code == 0 && task == TASK_PLAY) { g_playRequested = true; Log(L"[OK] " + T("launcher.log.opened", "VODKA launcher opened: click Play")); Log(L"[..] " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join")); }
         if (code == 0 && task == TASK_VERIFY) Log(L"[OK] " + T("launcher.log.verified", "Co-op files verified"));
         if (code == 0 && task == TASK_UNINSTALL) Log(L"[OK] " + T("launcher.log.restored", "Solo restored: this folder can be removed"));
         if (code != 0) Log(L"[!!] " + TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), C_TERM_ERR);
@@ -892,7 +894,8 @@ static void OnScriptDone(int task, DWORD code) {
 // ---------------------------------------------------------------- live checks: controllers and processes
 // ---------------------------------------------------------------- controllers: XInput, assignment file, Game Controllers window
 // The plugin reads coop-input.cfg (package root) every second and writes what the game really uses to
-// coop-input-live.txt. Values: -1 auto, 0 none, 1 keyboard, 2-5 = XInput slot 0-3. Player 2 is the first clone.
+// coop-input-live.txt. Values: -1 auto, 0 none, 1 keyboard, 2-5 = XInput slot 0-3. Player n+2 is clone slot n.
+// Up to 4 players: XInput has 4 slots and the runner shares 4 host pads; the game itself sees one pad (player 1).
 typedef DWORD(WINAPI *XInputGetStateFn)(DWORD, XINPUT_STATE *);
 typedef DWORD(WINAPI *XInputSetStateFn)(DWORD, XINPUT_VIBRATION *);
 typedef DWORD(WINAPI *XInputBatteryFn)(DWORD, BYTE, XINPUT_BATTERY_INFORMATION *);
@@ -903,7 +906,7 @@ static XINPUT_STATE g_ps[4];
 static bool g_conn[4], g_resp[4], g_prevA[4];
 static BYTE g_kind[4];
 static int g_pref[4] = {-1, -1, -1, -1};
-static int g_live[2] = {-1, -1};
+static int g_live[PLAYERS] = {-1, -1, -1, -1};
 static bool g_liveValid;
 static HWND g_ctl;
 static int g_assignFor = -1, g_vibStep = -1, g_ctlHot = -1, g_ctlPressed = -1;
@@ -1052,7 +1055,11 @@ static void ReadPrefs() {
     std::vector<int> v = Numbers(ReadSmall(g_pkg + L"\\coop-input.cfg"), "coop-input-v1");
     if (v.size() < 4) return;
     for (int i = 0; i < 4; i++) if (v[i] < -1 || v[i] > 5) return;
-    for (int i = 0; i < 4; i++) g_pref[i] = v[i];
+    // A device chosen twice (hand-edited file): the later player falls back to auto, as the plugin reads it.
+    for (int i = 0; i < 4; i++) {
+        g_pref[i] = v[i];
+        for (int j = 0; j < i; j++) if (v[i] >= 1 && g_pref[j] == v[i]) g_pref[i] = -1;
+    }
 }
 static void SavePrefs() {
     char buf[96];
@@ -1087,17 +1094,20 @@ static void ReadLive() {
         }
     }
     g_liveValid = ok;
-    g_live[0] = ok ? v[1] : -1;
-    g_live[1] = ok ? v[2] : -1;
+    for (int p = 0; p < PLAYERS; p++) g_live[p] = ok && v.size() > (size_t)p + 1 ? v[p + 1] : -1;  // 0.3.1 plugins list 2 players
 }
-// Slot a player gets: the explicit choice, else the first connected pad the other player does not hold, as the plugin does.
+// Slot a player gets: the explicit choice, else the first connected pad no other player has chosen and no
+// earlier automatic player takes, as the plugin does.
 static int Slot(int p) {
     int v = g_pref[p];
     if (v >= 2) return v - 2;
     if (v != -1) return -1;
-    int other = g_pref[1 - p] >= 2 ? g_pref[1 - p] - 2 : -1;
-    if (p == 1 && other < 0) other = Slot(0);
-    for (int i = 0; i < XUSER_MAX_COUNT; i++) if (g_conn[i] && i != other) return i;
+    bool taken[XUSER_MAX_COUNT]{};
+    for (int q = 0; q < PLAYERS; q++) {
+        int s = q == p ? -1 : g_pref[q] >= 2 ? g_pref[q] - 2 : q < p ? Slot(q) : -1;
+        if (s >= 0) taken[s] = true;
+    }
+    for (int i = 0; i < XUSER_MAX_COUNT; i++) if (g_conn[i] && !taken[i]) return i;
     return -1;
 }
 static int Effective(int p) { int s = Slot(p); return s >= 0 ? s + 2 : g_pref[p]; }
@@ -1109,18 +1119,21 @@ static std::wstring PlayerText(int p) {
     if (!g_xinput) return T("launcher.xinput_missing", "XInput unavailable");
     int v = g_pref[p], s = Slot(p);
     std::wstring t = v == 0 || v == 1 ? DeviceName(v)
-                   : s < 0 ? T("launcher.player.auto_disconnected", "Disconnected (auto)")
-                   : DeviceName(s + 2) + (g_conn[s] ? T("launcher.player.connected", ": Connected") : T("launcher.player.disconnected", ": Disconnected"));
-    if (g_liveValid) t += g_live[p] == Effective(p) ? T("launcher.player.in_game", ", in game") : TF("launcher.player.game_uses", ", game: {0}", {DeviceName(g_live[p])});
-    return t;
+                   : s < 0 ? (p == 0 ? T("launcher.player.auto_disconnected", "Disconnected (auto)") : T("launcher.pads.waiting", "waiting"))
+                   : DeviceName(s + 2) + (g_conn[s] ? L"" : T("launcher.player.disconnected", ": Disconnected"));
+    if (!g_liveValid) return t;
+    if (g_live[p] == Effective(p)) return t + T("launcher.player.in_game", ", in game");
+    // Players 2-4 are not in the game until they press START on their controller.
+    if (p > 0 && g_live[p] == 0 && s >= 0 && g_conn[s]) return t + T("launcher.player.press_start", ", START to join");
+    return t + TF("launcher.player.game_uses", ", game: {0}", {DeviceName(g_live[p])});
 }
 static void PollPads() {
     if (!LoadXInput()) return;
-    int before[6] = {g_pref[0], g_pref[1], g_pref[2], g_pref[3], g_live[0], g_live[1]};
+    int before[8] = {g_pref[0], g_pref[1], g_pref[2], g_pref[3], g_live[0], g_live[1], g_live[2], g_live[3]};
     bool changed = ScanPads(true);
     ReadPrefs();
     ReadLive();
-    int after[6] = {g_pref[0], g_pref[1], g_pref[2], g_pref[3], g_live[0], g_live[1]};
+    int after[8] = {g_pref[0], g_pref[1], g_pref[2], g_pref[3], g_live[0], g_live[1], g_live[2], g_live[3]};
     changed = changed || memcmp(before, after, sizeof before);
     int n = 0;
     for (bool c : g_conn) n += c;
@@ -1132,18 +1145,17 @@ static void PollPads() {
     if (changed) { InvalidateRect(g_main, nullptr, FALSE); if (g_ctl) InvalidateRect(g_ctl, nullptr, FALSE); }
 }
 
-static const int CW = 600, CH = 362;
+static const int CW = 600, CH = 538;
 static const RECT CTL_CLOSE = {CW - 22, 6, CW - 6, 20};
+// Buttons: Assign P1-P4 (0-3), vibration (4), refresh (5), close (6). Hit code 7 = the X, 8 = the title bar.
+enum { BTN_VIBRATE = PLAYERS, BTN_REFRESH, BTN_CLOSE, BTN_COUNT, HIT_X = BTN_COUNT, HIT_TITLE };
 static std::wstring CtlButtonText(int i) {
-    switch (i) {
-    case 0: case 1: return TF("launcher.pads.assign", "Assign Player {0}", {std::to_wstring(i + 1)});
-    case 2: return T("launcher.pads.swap", "Swap Players");
-    case 3: return T("launcher.pads.vibrate", "Test Vibration");
-    case 4: return T("launcher.pads.refresh", "Refresh");
-    default: return T("launcher.pads.close", "Close");
-    }
+    if (i < PLAYERS) return TF("launcher.pads.assign", "Assign P{0}", {std::to_wstring(i + 1)});
+    if (i == BTN_VIBRATE) return T("launcher.pads.vibrate", "Vibrate");
+    if (i == BTN_REFRESH) return T("launcher.pads.refresh", "Refresh");
+    return T("launcher.pads.close", "Close");
 }
-static RECT CtlButton(int i) { return RECT{10 + i * 97, 328, 10 + i * 97 + 92, 352}; }
+static RECT CtlButton(int i) { return RECT{10 + i * 83, CH - 32, 10 + i * 83 + 79, CH - 8}; }
 
 static void PadButton(HDC dc, RECT r, const wchar_t *label, bool down, COLORREF lit) {
     Fill(dc, r.left, r.top, r.right, r.bottom, down ? lit : C_FACE);
@@ -1198,12 +1210,12 @@ static void PaintControllers(HDC dc) {
     Fill(dc, 3, 3, CW - 3, 23, C_NAVY);
     Text(dc, T("launcher.pads.title", "Game Controllers"), RECT{8, 3, CW - 30, 23}, fUiBold, C_WHITE, DT_VCENTER | DT_SINGLELINE);
     RECT c = CTL_CLOSE;
-    bool down = g_ctlPressed == 6 && g_ctlHot == 6;
+    bool down = g_ctlPressed == HIT_X && g_ctlHot == HIT_X;
     Fill(dc, c.left, c.top, c.right, c.bottom, C_FACE);
     if (down) Pushed(dc, c); else Raised(dc, c);
     for (int i = 0; i < 6; i++) { int x = c.left + 4 + down, y = c.top + 3 + down; Fill(dc, x + i, y + i, x + i + 2, y + i + 1, C_BLACK); Fill(dc, x + 5 - i, y + i, x + 7 - i, y + i + 1, C_BLACK); }
-    for (int p = 0; p < 2; p++) {
-        RECT box{10 + p * 294, 34, 296 + p * 294, 206};
+    for (int p = 0; p < PLAYERS; p++) {
+        RECT box{10 + (p % 2) * 294, 34 + (p / 2) * 180, 296 + (p % 2) * 294, 206 + (p / 2) * 180};
         Etched(dc, box);
         int s = Slot(p);
         std::wstring title = L" " + TF("launcher.pads.box", "Player {0}: {1}", {std::to_wstring(p + 1),
@@ -1214,18 +1226,18 @@ static void PaintControllers(HDC dc) {
         Text(dc, title, RECT{box.left + 8, box.top - 7, box.right, box.top + 7}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
         DrawPad(dc, box.left + 10, box.top + 14, s);
     }
-    RECT list{10, 212, 590, 290};
+    RECT list{10, 392, 590, 470};
     Sunken(dc, list);
     Fill(dc, list.left + 2, list.top + 2, list.right - 2, list.bottom - 2, C_WHITE);
-    static const int COL[] = {16, 72, 160, 262, 392, 492};
+    static const int COL[] = {16, 86, 166, 272, 392, 492};
     const std::wstring HEAD[] = {T("launcher.pads.col_slot", "Slot"), T("launcher.pads.col_windows", "Windows"), T("launcher.pads.col_input", "Input"),
                                  T("launcher.pads.col_type", "Reported type"), T("launcher.pads.col_launcher", "Launcher"), T("launcher.pads.col_game", "In game")};
-    for (int k = 0; k < 6; k++) Text(dc, HEAD[k], RECT{COL[k], 215, k < 5 ? COL[k + 1] - 4 : 588, 229}, fUiBold, C_BLACK, DT_SINGLELINE | DT_END_ELLIPSIS);
+    for (int k = 0; k < 6; k++) Text(dc, HEAD[k], RECT{COL[k], list.top + 3, k < 5 ? COL[k + 1] - 4 : 588, list.top + 17}, fUiBold, C_BLACK, DT_SINGLELINE | DT_END_ELLIPSIS);
     for (int i = 0; i < XUSER_MAX_COUNT; i++) {
-        int y = 231 + i * 14;
+        int y = list.top + 19 + i * 14;
         std::wstring kind = g_kind[i] == BATTERY_TYPE_WIRED ? T("launcher.pads.wired", "wired") : g_kind[i] == BATTERY_TYPE_ALKALINE || g_kind[i] == BATTERY_TYPE_NIMH ? T("launcher.pads.battery", "battery") : T("launcher.pads.unknown", "unknown");
         std::wstring who, game;
-        for (int p = 0; p < 2; p++) {
+        for (int p = 0; p < PLAYERS; p++) {
             const std::wstring n = std::to_wstring(p + 1);
             if (Slot(p) == i) who += who.empty() ? TF("launcher.pads.player", "Player {0}", {n}) : L", " + n;
             if (g_liveValid && g_live[p] == i + 2) game += game.empty() ? TF("launcher.pads.player", "Player {0}", {n}) : L", " + n;
@@ -1238,19 +1250,22 @@ static void PaintControllers(HDC dc) {
     std::wstring msg = g_ctlMsg;
     if (msg.empty())
         msg = g_liveValid ? T("launcher.pads.live", "Game running: changes apply within a second.") : T("launcher.pads.offline", "Game not running: the assignment is used at the next start.");
-    Text(dc, msg, RECT{12, 296, 588, 320}, fUi, g_assignFor >= 0 ? C_NAVY : C_BLACK, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    for (int i = 0; i < 6; i++) SmallButton(dc, CtlButton(i), CtlButtonText(i), g_ctlPressed == i && g_ctlHot == i, i == 5);
+    Text(dc, msg, RECT{12, 476, 588, 500}, fUi, g_assignFor >= 0 ? C_NAVY : C_BLACK, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    for (int i = 0; i < BTN_COUNT; i++) SmallButton(dc, CtlButton(i), CtlButtonText(i), g_ctlPressed == i && g_ctlHot == i, i == BTN_CLOSE);
 }
 static void Vibrate(int slot, bool on) {
     if (slot < 0 || !g_xinputSet) return;
     XINPUT_VIBRATION v{(WORD)(on ? 40000 : 0), (WORD)(on ? 40000 : 0)};
     g_xinputSet((DWORD)slot, &v);
 }
+// One player at a time, half a second each, so every player can tell which controller is theirs.
 static void VibrationStep() {
-    int a = Slot(0), b = Slot(1);
-    if (g_vibStep == 0) { Vibrate(a, true); g_ctlMsg = a < 0 ? TF("launcher.vib.none", "Player {0} has no controller.", {L"1"}) : TF("launcher.vib.on", "Vibrating Player {0} ({1})...", {L"1", DeviceName(a + 2)}); }
-    if (g_vibStep == 1) { Vibrate(a, false); Vibrate(b, true); g_ctlMsg = b < 0 ? TF("launcher.vib.none", "Player {0} has no controller.", {L"2"}) : TF("launcher.vib.on", "Vibrating Player {0} ({1})...", {L"2", DeviceName(b + 2)}); }
-    if (g_vibStep == 2) { Vibrate(b, false); g_vibStep = -1; KillTimer(g_ctl, 2); g_ctlMsg = T("launcher.vib.done", "Vibration test done."); return; }
+    if (g_vibStep > 0) Vibrate(Slot(g_vibStep - 1), false);
+    if (g_vibStep == PLAYERS) { g_vibStep = -1; KillTimer(g_ctl, 2); g_ctlMsg = T("launcher.vib.done", "Vibration test done."); return; }
+    int s = Slot(g_vibStep);
+    const std::wstring n = std::to_wstring(g_vibStep + 1);
+    if (s >= 0 && g_conn[s]) { Vibrate(s, true); g_ctlMsg = TF("launcher.vib.on", "Vibrating Player {0} ({1})...", {n, DeviceName(s + 2)}); }
+    else g_ctlMsg = TF("launcher.vib.none", "Player {0} has no controller.", {n});
     g_vibStep++;
 }
 static void CloseControllers() {
@@ -1270,30 +1285,24 @@ static void Assigned(const std::wstring &what) {
     InvalidateRect(g_main, nullptr, FALSE);
 }
 static void ControllerAction(int i) {
-    if (i == 0 || i == 1) {
+    if (i < PLAYERS) {
         g_assignFor = i;
         g_assignStart = GetTickCount();
         for (int k = 0; k < XUSER_MAX_COUNT; k++) g_prevA[k] = g_conn[k] && (g_ps[k].Gamepad.wButtons & XINPUT_GAMEPAD_A);
         g_ctlMsg = TF("launcher.pads.press_a", "Press A on the controller for Player {0} (Esc cancels).", {std::to_wstring(i + 1)});
-    } else if (i == 2) {
-        g_assignFor = -1;
-        int a = Effective(0), b = Effective(1);
-        g_pref[0] = b;
-        g_pref[1] = a;
-        Assigned(TF("launcher.pads.swapped", "Players swapped: Player 1 = {0}, Player 2 = {1}.", {DeviceName(b), DeviceName(a)}));
-    } else if (i == 3) {
+    } else if (i == BTN_VIBRATE) {
         if (g_vibStep < 0) { g_vibStep = 0; VibrationStep(); SetTimer(g_ctl, 2, 500, nullptr); }
-    } else if (i == 4) {
+    } else if (i == BTN_REFRESH) {
         g_assignFor = -1;
         ScanPads(true);
         std::wstring released;
-        for (int p = 0; p < 2; p++)
-            if (g_pref[p] >= 2 && !g_conn[g_pref[p] - 2]) { g_pref[p] = -1; released += L" Player " + std::to_wstring(p + 1) + L" back to auto."; }
+        for (int p = 0; p < PLAYERS; p++)
+            if (g_pref[p] >= 2 && !g_conn[g_pref[p] - 2]) { g_pref[p] = -1; released += L" " + TF("launcher.pads.back_to_auto", "Player {0} back to auto.", {std::to_wstring(p + 1)}); }
         int n = 0;
         for (bool c : g_conn) n += c;
-        if (!released.empty()) Assigned(std::to_wstring(n) + L" controller(s)." + released);
-        else g_ctlMsg = std::to_wstring(n) + L" controller(s) detected.";
-    } else if (i == 5 || i == 6) {
+        if (!released.empty()) Assigned(PadCount(n) + L"." + released);
+        else g_ctlMsg = PadCount(n);
+    } else if (i == BTN_CLOSE || i == HIT_X) {
         CloseControllers();
         return;
     }
@@ -1307,13 +1316,19 @@ static void ControllersTick() {
         for (int k = 0; k < XUSER_MAX_COUNT && g_assignFor >= 0; k++) {
             bool a = g_conn[k] && (g_ps[k].Gamepad.wButtons & XINPUT_GAMEPAD_A);
             if (a && !g_prevA[k]) {
-                int p = g_assignFor, other = 1 - p;
+                int p = g_assignFor, other = -1;
                 g_assignFor = -1;
-                if (g_pref[other] == k + 2)
-                    g_ctlMsg = TF("launcher.pads.taken", "{0} is already Player {1}: use Swap Players.", {DeviceName(k + 2), std::to_wstring(other + 1)});
-                else {
+                for (int q = 0; q < PLAYERS; q++) if (q != p && g_pref[q] == k + 2) other = q;
+                if (other < 0) {
                     g_pref[p] = k + 2;
                     Assigned(TF("launcher.pads.assigned", "Player {0} = {1}.", {std::to_wstring(p + 1), DeviceName(k + 2)}));
+                } else {
+                    // Never two players on one controller: the player who had it takes the other's old one.
+                    int old = Effective(p);
+                    g_pref[p] = k + 2;
+                    g_pref[other] = old == k + 2 ? -1 : old;
+                    Assigned(TF("launcher.pads.swapped", "Swapped: Player {0} = {1}, Player {2} = {3}.",
+                                {std::to_wstring(p + 1), DeviceName(k + 2), std::to_wstring(other + 1), DeviceName(g_pref[other])}));
                 }
             }
             g_prevA[k] = a;
@@ -1324,9 +1339,9 @@ static void ControllersTick() {
 }
 static int ControllersHit(LPARAM l) {
     POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
-    for (int i = 0; i < 6; i++) { RECT r = CtlButton(i); if (PtInRect(&r, p)) return i; }
-    if (PtInRect(&CTL_CLOSE, p)) return 6;
-    if (p.y < 23) return 7;
+    for (int i = 0; i < BTN_COUNT; i++) { RECT r = CtlButton(i); if (PtInRect(&r, p)) return i; }
+    if (PtInRect(&CTL_CLOSE, p)) return HIT_X;
+    if (p.y < 23) return HIT_TITLE;
     return -1;
 }
 static LRESULT CALLBACK ControllersProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -1337,7 +1352,7 @@ static LRESULT CALLBACK ControllersProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_NCHITTEST: {
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         ScreenToClient(h, &p);
-        return ControllersHit(MAKELPARAM(p.x, p.y)) == 7 ? HTCAPTION : HTCLIENT;
+        return ControllersHit(MAKELPARAM(p.x, p.y)) == HIT_TITLE ? HTCAPTION : HTCLIENT;
     }
     case WM_LBUTTONDOWN: g_ctlPressed = g_ctlHot = ControllersHit(l); SetCapture(h); return 0;
     case WM_MOUSEMOVE: g_ctlHot = ControllersHit(l); return 0;
@@ -1345,7 +1360,7 @@ static LRESULT CALLBACK ControllersProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         ReleaseCapture();
         int hit = ControllersHit(l), was = g_ctlPressed;
         g_ctlPressed = -1;
-        if (hit == was && hit >= 0 && hit <= 6) ControllerAction(hit);
+        if (hit == was && hit >= 0 && hit <= HIT_X) ControllerAction(hit);
         return 0;
     }
     case WM_KEYDOWN:
@@ -1424,7 +1439,7 @@ static void Command(int cmd) {
         if (!Enabled(ID_PLAY)) return;
         Log(g_coop ? (g_mods ? L"> " + T("launcher.log.coop_mods", "Co-op with external mods") : L"> " + T("launcher.coop", "Co-op")) : L"> " + T("launcher.solo", "Solo"));
         if (g_coop && g_pads >= 0 && g_pads < 2)
-            Log(L"[!!] " + TF("launcher.log.one_pad", "{0} controller: Player 2 can join later (Parsec too)", {std::to_wstring(g_pads)}), C_TERM_WARN);
+            Log(L"[!!] " + TF("launcher.log.one_pad", "{0} controller: players 2 to 4 can join later (Parsec too)", {std::to_wstring(g_pads)}), C_TERM_WARN);
         g_task = TASK_PLAY;
         RunScript(TASK_PLAY, L"switch-mode.ps1",
                   (g_coop ? std::wstring(L"-Mode Coop -ExternalMods ") + (g_mods ? L"On" : L"Off") : std::wstring(L"-Mode Solo")) + VodkaArg());

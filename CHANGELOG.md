@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 (in progress)
+
+- Two to four players by design: the launcher shows P1 to P4, assigns each controller with A, never gives one controller to two players (a taken controller swaps places), tests vibration player by player, and shows what each of the four players uses in game. Players 2 to 4 join with START. Three- and four-player sessions are not tested yet.
+- The swap button is gone: assigning a controller that another player holds swaps them.
+- TwinPort speaks English, French, Spanish, German, Italian, Brazilian Portuguese, Russian and Simplified Chinese, chosen automatically or in Options > Language. Translations live in `lang/` and are open to corrections.
+- Player colours, map blips, edge arrows with distance, a distance warning, and Smart and Aerial camera styles next to the classic one.
+- Player 2 jumps and vaults reliably, interacts without shoving passers-by, and reloads on RB.
+
 ## 0.3.1 (not released yet)
 
 TwinPort follows VODKA 0.7.3. VODKA 0.7.1 and 0.7.2 are no longer supported.

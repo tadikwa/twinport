@@ -454,19 +454,23 @@ bool read_input_preferences(InputDevice& protagonist, std::array<ClonePreference
     for (std::size_t slot = 0; slot < clones.size(); ++slot) {
         const auto device = input_preference_device(devices[slot]);
         const auto id = static_cast<int>(device);
-        if (device != InputDevice::None && used[id]) continue;
+        if (device != InputDevice::None && used[id]) {  // one controller per player: the later one goes automatic
+            clones[slot] = {};
+            continue;
+        }
         clones[slot] = {device, devices[slot] == -1};
         used[id] = device != InputDevice::None;
     }
     return true;
 }
 
-// The assignment the game really uses, for the launcher: pid, player 1, player 2 (clone 1),
-// in the preference encoding (0 none, 1 keyboard, 2-5 controller slot 1-4).
-std::string live_input_state(InputDevice protagonist, InputDevice clone1) {
-    return "coop-input-live-v1\n" + std::to_string(_getpid()) + "\n" +
-        std::to_string(input_preference_value(protagonist, false)) + "\n" +
-        std::to_string(input_preference_value(clone1, false)) + "\n";
+// The assignment the game really uses, for the launcher: pid, then players 1-4 (player n+2 is clone
+// slot n), in the preference encoding (0 none, 1 keyboard, 2-5 controller slot 1-4). Players 3-4 were
+// appended after 0.3.1: older launchers read the first two and ignore the rest.
+std::string live_input_state(const std::array<InputDevice, kMaxClones + 1>& players) {
+    std::string state = "coop-input-live-v1\n" + std::to_string(_getpid()) + "\n";
+    for (const auto device : players) state += std::to_string(input_preference_value(device, false)) + "\n";
+    return state;
 }
 
 bool save_input_preferences(InputDevice protagonist, const std::array<ClonePreferences, kMaxClones>& clones) {
@@ -2811,15 +2815,19 @@ void run(void*) {
         }
         if (hostRouting && tNow - lastLiveStateMs >= 1000 && !coop_input::LiveStatePath().empty()) {
             lastLiveStateMs = tNow;
-            const auto first = find_active_clone(clones, 0);
-            const auto p1 = has_main_device() ? primaryPad : InputDevice::None;
-            const auto p2 = first != clones.end() ? first->device : InputDevice::None;
-            const auto state = live_input_state(p1, p2);
+            std::array<InputDevice, kMaxClones + 1> players{};
+            players[0] = has_main_device() ? primaryPad : InputDevice::None;
+            for (std::size_t slot = 0; slot < kMaxClones; ++slot) {
+                const auto clone = find_active_clone(clones, slot);
+                players[slot + 1] = clone != clones.end() ? clone->device : InputDevice::None;
+            }
+            const auto state = live_input_state(players);
             if (state != lastLiveState && coop_input::SavePreferences(coop_input::LiveStatePath(), state)) {
                 lastLiveState = state;
-                char line[96];
-                std::snprintf(line, sizeof(line), "story_probe: in-game assignment player1=%d player2=%d",
-                              input_preference_value(p1, false), input_preference_value(p2, false));
+                char line[120];
+                std::snprintf(line, sizeof(line), "story_probe: in-game assignment player1=%d player2=%d player3=%d player4=%d",
+                              input_preference_value(players[0], false), input_preference_value(players[1], false),
+                              input_preference_value(players[2], false), input_preference_value(players[3], false));
                 api->log(line);
             }
         }

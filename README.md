@@ -13,9 +13,9 @@
 
 1. Extract the `TwinPort` folder next to `vodka.exe`.
 2. Open `TwinPort\TwinPort.exe`, click **Play**, then **Play** in VODKA.
-3. Player 2 presses **START** in game.
+3. Players 2, 3 and 4 press **START** in game.
 
-You need VODKA 0.7.3 and two controllers. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
+You need VODKA 0.7.3 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
 <p align="center">
   <img src="assets/screenshots/launcher.png" alt="TwinPort launcher, Co-op mode on VODKA 0.7.3" width="49%">
@@ -24,9 +24,9 @@ You need VODKA 0.7.3 and two controllers. TwinPort is not code-signed: if SmartS
 
 ## In game
 
-- Player 2 presses **START** on the second controller: a second character appears and the camera follows you both. That START never pauses the game.
+- Players 2 to 4 press **START** on their own controller: their character appears and the camera keeps everyone in view. That START never pauses the game.
 - **F8** or **L3 + R3** opens the co-op menu. RB + D-Pad Left stays free for Kerosene.
-- **Test & Configure** in TwinPort shows every controller live and swaps player 1 and player 2.
+- **Test & Configure** in TwinPort shows the four player slots and every controller live. Assign a controller to P1 to P4 with A; a controller already taken swaps places, so no two players ever share one.
 - **Back to solo:** choose **Solo**, then **Play**. **Uninstall:** Tools > Restore Solo and uninstall.
 
 Your saves, settings and mods stay where they are.
@@ -36,9 +36,10 @@ Your saves, settings and mods stay where they are.
 | | |
 |--|--|
 | Two players on VODKA 0.7.3 | Being tested |
+| Players 3 and 4 | Supported by the design, not tested yet |
 | Other VODKA versions | Refused |
 | Kerosene and other mods (**Load external mods**) | Not verified with 0.3.1 yet |
-| Players 3 and 4, Parsec | Not tested yet |
+| Parsec | Not tested yet |
 
 ## Credits and licences
 
