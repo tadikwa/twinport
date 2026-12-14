@@ -2,7 +2,7 @@
 
 ## 0.3.0 (unreleased)
 
-TwinPort becomes what it was made for: local co-op for GTA VI on VODKA 0.7.0 and 0.7.1.
+TwinPort becomes what it was made for: local co-op for GTA VI on VODKA 0.7.1. VODKA 0.7.0 is no longer supported.
 
 - Install in three steps: unzip into the VODKA folder, click Play, player 2 presses START.
 - Drop-in: a free controller pressing START joins as the next player, and the shared camera turns on.

@@ -5,13 +5,12 @@
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
 | `TwinPort.exe` | `launcher/` | MIT |
-| `payload/0.7.0/vodka-coop.exe` | `vodka/`: VODKA [`ad61e45`](https://github.com/skuza-oss/vodka/tree/ad61e45734ef790fe2de3f16e425eb566e48fc2d) (0.7.0) + `patches/vodka-0.7.0-coop.patch`, already applied | GPL-3.0-or-later |
 | `payload/0.7.1/vodka-coop.exe` | `vodka-071/`: VODKA [`0585b40`](https://github.com/skuza-oss/vodka/tree/0585b4086b34ce767e0e2e16274ddab240ceba9a), tag `v0.7.1` (0.7.1) + `patches/vodka-0.7.1-coop.patch`, already applied | GPL-3.0-or-later |
-| `payload/*/shvi/shvi_core.dll` | `deps/scripthook-vi/` + `deps/minhook/` (patched), `deps/imgui/`, `deps/zycore/`, `deps/zydis/` | GPL-3.0-or-later, BSD-2-Clause, MIT |
-| `payload/*/shvi/plugins/story_probe.asi` | `plugin/` with the ScriptHook VI SDK of `deps/scripthook-vi/` | GPL-3.0-or-later |
+| `payload/0.7.1/shvi/shvi_core.dll` | `deps/scripthook-vi/` + `deps/minhook/` (patched), `deps/imgui/`, `deps/zycore/`, `deps/zydis/` | GPL-3.0-or-later, BSD-2-Clause, MIT |
+| `payload/0.7.1/shvi/plugins/story_probe.asi` | `plugin/` with the ScriptHook VI SDK of `deps/scripthook-vi/` | GPL-3.0-or-later |
 | `app/*.ps1` | `package/` (shipped as source) | GPL-3.0-or-later |
 
-`vendor/` holds every Rust crate pinned by the two `Cargo.lock` files, so the build runs offline. Upstream revisions of the C/C++ dependencies:
+`vendor/` holds every Rust crate pinned by `vodka-071/Cargo.lock`, so the build runs offline. Upstream revisions of the C/C++ dependencies:
 
 | Dependency | Revision |
 |---|---|
@@ -21,31 +20,31 @@
 | Zycore | [`0b2432ce`](https://github.com/zyantific/zycore-c/tree/0b2432ced0884fd152b471d97ecf0258ff4d859f) |
 | Zydis | [`a2278f1d`](https://github.com/zyantific/zydis/tree/a2278f1d254e492f6a6b39f6cb5d1f5d515659dc) |
 
-The VODKA folders leave out upstream's `.github/` folder (CI files and an image), which the build does not use.
+The VODKA folder leaves out upstream's `.github/` folder (CI files and an image), which the build does not use.
 
 ## Tools
 
-Windows x64, Visual Studio Build Tools with MSVC and the Windows SDK 10.0.26100.0 (DXC included), CMake 3.24+, Ninja, Rust 1.98.1 (`rust-toolchain.toml`).
+Windows x64, Visual Studio Build Tools with MSVC and the Windows SDK 10.0.26100.0 (DXC included), CMake 3.24+, Ninja, Rust 1.98.1 (`rust-toolchain.toml`). Release 0.3.0 used MSVC 14.51 (Build Tools 18) for the ScriptHook core and the plugin, and MSVC 14.44 (Build Tools 2022) for the launcher and to link the VODKA cores.
 
 ## Commands
 
-Open a Developer PowerShell x64 in the extracted archive. The two VODKA cores are built from drive `Z:` with the folder names and build IDs below, as the release was: the cores keep a fallback path to their build folder.
+Open a Developer PowerShell x64 in the extracted archive. The VODKA core is built from drive `Z:` with the folder names and build ID below, as the release was: the core keeps a fallback path to its build folder.
 
 ```powershell
 $root = (Get-Location).Path
 subst Z: $root
 $env:DXC = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe'
 $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
+$env:CARGO_TARGET_DIR = 'Z:\rust-release-071'
+$env:VODKA_BUILD_ID = '0.1.4-local-coop+vodka.0.7.1'
+# The release read the crates from Cargo's cache: the third remap gives vendor/ the same path in the binary.
 $env:CARGO_ENCODED_RUSTFLAGS = @('--remap-path-prefix=Z:\=/build/vodka-coop/', '--remap-path-prefix=Z:/=/build/vodka-coop/',
+  '--remap-path-prefix=Z:\vodka-071\..\vendor=/build/vodka-coop/cargo-home\registry\src\index.crates.io-1949cf8c6b5b557f',
   '-C', 'link-arg=/PDBALTPATH:vodka-coop.pdb') -join [char]31
-foreach ($core in @(@('vodka', 'rust-private-free', '0.1.3-local-coop+vodka.0.7.0'),
-                    @('vodka-071', 'rust-release-071', '0.1.4-local-coop+vodka.0.7.1'))) {
-  $env:CARGO_TARGET_DIR = "Z:\$($core[1])"; $env:VODKA_BUILD_ID = $core[2]
-  Push-Location "Z:\$($core[0])"
-  cargo build --locked --offline --release -p larp --target x86_64-pc-windows-msvc
-  cargo test --locked --offline --release -p larp-hle --lib modules::gameinput --target x86_64-pc-windows-msvc
-  Pop-Location
-}
+Push-Location Z:\vodka-071
+cargo build --locked --offline --release -p larp --target x86_64-pc-windows-msvc
+cargo test --locked --offline --release -p larp-hle --lib modules::gameinput --target x86_64-pc-windows-msvc
+Pop-Location
 subst Z: /D
 
 $flags = @('-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_TRY_COMPILE_CONFIGURATION=Release',
@@ -62,16 +61,23 @@ ctest --test-dir "$root/out/plugin" --output-on-failure --no-tests=error
 powershell -ExecutionPolicy Bypass -File tools\build-launcher.ps1
 ```
 
-Outputs: `rust-private-free\…\release\vodka.exe` (0.7.0 core), `rust-release-071\…\release\vodka.exe` (0.7.1 core), `out\core\shvi_core.dll`, `out\plugin\story_probe.asi`, `build\launcher\TwinPort.exe`.
+Outputs: `rust-release-071\…\release\vodka.exe` (VODKA 0.7.1 core), `out\core\shvi_core.dll`, `out\plugin\story_probe.asi`, `build\launcher\TwinPort.exe`.
+
+## Comparing with the release
+
+Rebuilt from this archive on 2026-12-14, with the tools above:
+
+- **VODKA 0.7.1 core**: same size as the released `vodka-coop.exe`. Only the link timestamp and the PDB identifier differ (24 bytes).
+- **TwinPort.exe**: only the PE timestamp differs.
+- **shvi_core.dll and story_probe.asi**: same size and same sources, but the code layout differs, because MSVC hashes the source path into internal names. Built from the release's original folder, the plugin differs from the release only by its timestamp.
 
 ## Assembling the download
 
-`package/stage.ps1` builds the `TwinPort` folder, once per VODKA version on the same destination. It takes the binaries above and an official VODKA release (zip or extracted folder), whose fingerprints it checks. It records the SHA-256 of the native table and of VODKA's shader replacements without copying them: TwinPort fetches them on the player's machine at first launch.
+`package/stage.ps1` builds the `TwinPort` folder for VODKA 0.7.1. It takes the binaries above and the official VODKA 0.7.1 release (zip or extracted folder), whose fingerprints it checks. It records the SHA-256 of the native table and of VODKA's shader replacements without copying them: TwinPort fetches them on the player's machine at first launch.
 
 ```powershell
-foreach ($v in '0.7.0', '0.7.1') {
-  package\stage.ps1 -Destination dist\stage\TwinPort -VodkaVersion $v -UpstreamZip <official vodka-win64.zip for $v> `
-    -HostExe <vodka.exe built for $v> -CoreDll out\core\shvi_core.dll -PluginAsi out\plugin\story_probe.asi `
-    -NativeTable <native_table_full.json from ScriptHook VI 78032d49> -LauncherExe build\launcher\TwinPort.exe
-}
+package\stage.ps1 -Destination dist\stage\TwinPort -UpstreamZip <official VODKA 0.7.1 vodka-win64.zip> `
+  -HostExe rust-release-071\x86_64-pc-windows-msvc\release\vodka.exe -CoreDll out\core\shvi_core.dll `
+  -PluginAsi out\plugin\story_probe.asi -NativeTable <native_table_full.json from ScriptHook VI 78032d49> `
+  -LauncherExe build\launcher\TwinPort.exe
 ```

@@ -22,15 +22,12 @@ function Find-ConfiguredGame {
     }
 }
 
-# Portable packages keep one payload per supported VODKA version: payload\<version>, chosen
-# from the SHA-256 of the reference vodka.exe listed in versions.json. Older packages have one payload.
+# The payload is payload\<version>, chosen from the SHA-256 of the reference vodka.exe listed in
+# versions.json. TwinPort 0.3.0 lists VODKA 0.7.1 only.
 function Get-CoopPayload($Target, $Reference) {
-    $payload = Join-Path $Target 'payload'
-    $versions = Join-Path $Target 'versions.json'
-    if (!(Test-Path -LiteralPath $versions -PathType Leaf)) { return $payload }
     $version = Get-VodkaVersion $Target $Reference
-    if (!$version) { throw "VODKA version not supported by this TwinPort: $Reference" }
-    Join-Path $payload $version
+    if (!$version) { throw "This TwinPort needs VODKA 0.7.1. Update VODKA, then click Play again. Folder: $Reference" }
+    Join-Path (Join-Path $Target 'payload') $version
 }
 
 function Get-VodkaVersion($Target, $Reference) {

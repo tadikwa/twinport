@@ -11,6 +11,8 @@
 
 TwinPort adds a second player to [VODKA](https://github.com/skuza-oss/vodka), the PC runner for GTA VI. Player 2 grabs a controller, presses START and joins your game. No network, no split screen: both players share the screen with a camera that follows them both.
 
+**You need** VODKA 0.7.1, already installed and working, and two controllers. TwinPort is an independent mod: it is not made by the VODKA authors.
+
 ## Install
 
 1. Unzip the `TwinPort` folder into your VODKA folder (the one with `vodka.exe`).
@@ -26,8 +28,7 @@ That's it. Open the VODKA launcher once before, so it knows your game folder. Tw
 | VODKA | Status |
 |-------|--------|
 | 0.7.1 | Supported |
-| 0.7.0 | Supported |
-| Other versions | Refused: TwinPort checks the fingerprints of `vodka.exe` and of the game build before it starts |
+| 0.7.0 and other versions | Refused: TwinPort checks the fingerprints of `vodka.exe` and of the game build before it starts |
 
 | With | Status |
 |------|--------|
@@ -79,7 +80,7 @@ Choose **Solo** in TwinPort, then **Play**: VODKA starts exactly as before. To u
 | `package/` | The scripts that check, complete and switch the install | GPL-3.0-or-later |
 | `kit/` | The generic controller kit from TwinPort 0.1 (`twinport.h`, demo) | MIT |
 
-The download holds TwinPort.exe, two patched VODKA cores (0.7.0 and 0.7.1), the patched ScriptHook VI core, the co-op plugin and the licenses. It holds no game file, no save and no VODKA file. Each release comes with the matching source archive.
+The download holds TwinPort.exe, the patched VODKA 0.7.1 core, the patched ScriptHook VI core, the co-op plugin and the licenses. It holds no game file, no save and no file from the VODKA release. Each release comes with the matching source archive, and [BUILD.md](BUILD.md) explains how to rebuild every binary from it.
 
 ## Credits
 

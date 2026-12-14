@@ -8,7 +8,7 @@ TwinPort 0.3.0 - local co-op for GTA VI on VODKA
 TwinPort is not code-signed: if Windows SmartScreen warns, click
 "More info" then "Run anyway".
 
-Works with VODKA 0.7.0 and 0.7.1, with the game build VODKA already runs.
+Works with VODKA 0.7.1 only, with the game build VODKA already runs.
 Open the VODKA launcher once before, so it knows your game folder.
 
 The first time, TwinPort copies the shader files from your VODKA folder and
