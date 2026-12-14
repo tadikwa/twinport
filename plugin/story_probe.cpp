@@ -318,6 +318,8 @@ struct CloneSlot {
     std::uint64_t lastVehPosMs = 0;
     std::uint64_t deadSinceMs = 0;
     std::uint64_t reviveGraceUntilMs = 0;
+    std::uint64_t reviveHelpSinceMs = 0;  // a teammate stands beside this downed player since then
+    int revivePercent = 0;
     bool isDowned = false;
     std::uint64_t enteredVehAtMs = 0;
     std::uint64_t lastWalkTaskMs = 0;
@@ -2504,18 +2506,20 @@ void run(void*) {
     };
 
     // Stand a downed player back up beside player 1, with the same appearance (menu or automatic revive).
-    const auto revive_clone = [&](CloneSlot& c, Ref curPlayer) {
+    const auto revive_clone = [&](CloneSlot& c, Ref curPlayer, bool inPlace) {
         if (hasResurrect) A::RESURRECT_PED(c.actor);
         else if (hasRevive) A::REVIVE_INJURED_PED(c.actor);
         if (hasSetHealth) A::SET_ENTITY_HEALTH(c.actor, 200, Ref{}, false, false);
         if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, false, false);
-        const Vec3 respawnPos = spot_near_player(curPlayer, hasForward, static_cast<int>(c.slotId));
+        const Vec3 respawnPos = inPlace ? Vec3{NAN, NAN, NAN} : spot_near_player(curPlayer, hasForward, static_cast<int>(c.slotId));
         if (finite(respawnPos)) {
             A::SET_ENTITY_COORDS(c.actor, respawnPos, false, false, false, false, -1.0f);
         }
         lock_clone_ai(c.actor, curPlayer, c.usesNpcAppearance);
         c.isDowned = false;
         c.deadSinceMs = 0;
+        c.reviveHelpSinceMs = 0;
+        c.revivePercent = 0;
         c.reviveGraceUntilMs = now_ms() + 1000;
         c.wasMoving = false;
         c.wasInVeh = false;
@@ -2926,10 +2930,17 @@ void run(void*) {
         const auto request_remove = [&](std::size_t slotId) {
             const auto selected = find_active_clone(clones, slotId);
             if (selected == clones.end()) return false;
+            char line[112];
             if (!release_actor(*selected, false)) {
+                // shortcut: the game script that created the clone refuses DELETE_PED; hiding it instead froze
+                // the game on the next join (2026-12-14), so the player stays until a safe release is found.
+                std::snprintf(line, sizeof(line), "story_probe: remove player %zu refused by the game", slotId + 2);
+                api->log(line);
                 set_status("The game could not remove that clone");
                 return false;
             }
+            std::snprintf(line, sizeof(line), "story_probe: player %zu removed", slotId + 2);
+            api->log(line);
             clones.erase(selected);
             if (g_demoTarget == slotId + 1) set_demo_target(0);
             update_hud_ready(clones, coopCam.renderConfirmed, winmmPads);
@@ -3096,11 +3107,11 @@ void run(void*) {
                         break;
                     case coop_menu::Operation::Revive: {
                         const auto actor = find_active_clone(clones, command->slot);
-                        if (actor != clones.end()) revive_clone(*actor, player);
+                        if (actor != clones.end()) revive_clone(*actor, player, false);
                         break;
                     }
                     case coop_menu::Operation::ReviveAll:
-                        for (auto& c : clones) if (c.isDowned) revive_clone(c, player);
+                        for (auto& c : clones) if (c.isDowned) revive_clone(c, player, false);
                         break;
                     case coop_menu::Operation::ToggleFriendlyFire:
                         rules.friendlyFire = !rules.friendlyFire;
@@ -3806,7 +3817,11 @@ void run(void*) {
             } else {
                 for (int i = 0; i < static_cast<int>(clones.size()); ++i) {
                     auto& c = clones[i];
-                    if (c.isDowned) continue; // Keep downed clones dead until revived manually from Co-op menu
+                    if (c.isDowned) {
+                        // The team respawns together: a downed player stands up again beside player 1.
+                        if (autoRespawnBring) revive_clone(c, player, false);
+                        continue;
+                    }
                     Vec3 target = spot_near_player(player, hasForward, static_cast<int>(c.slotId));
                     if (finite(target)) {
                         if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, true, true);
@@ -4270,6 +4285,12 @@ void run(void*) {
 
             // Keep downed clones dead until the player manually revives them from the Co-op menu
             // (reviving uses RESURRECT_PED on the exact same entity, preserving any stolen NPC skin).
+#ifdef TWINPORT_TEST_HOOKS
+            // Test build only, never shipped: holding BACK on controller N+1 knocks player N+1 down.
+            if (!c.isDowned && c.slotId < 3 && padConnected[c.slotId + 1] &&
+                (padStates[c.slotId + 1].Gamepad.wButtons & kXInputBack) != 0 && hasSetHealth)
+                A::SET_ENTITY_HEALTH(c.actor, 0, Ref{}, false, false);
+#endif
             bool isDead = (hasIsDead && A::IS_ENTITY_DEAD(c.actor)) ||
                           (hasPedDead && A::IS_PED_DEAD_OR_DYING(c.actor, true));
             if (isDead) {
@@ -4282,12 +4303,27 @@ void run(void*) {
                     c.lastAimLock = {};
                     clear_clone_veh_target(c);
                     char msg[96];
-                    std::snprintf(msg, sizeof(msg), "Clone %zu is downed - revive from Co-op menu", c.slotId + 1);
+                    std::snprintf(msg, sizeof(msg), "Player %zu is down: stand beside them to revive", c.slotId + 2);
                     set_status(msg);
-                    api->log("story_probe: clone downed, waiting for manual revive from Co-op menu");
-                } else if (rules.autoRevive && tNow - c.deadSinceMs >= kAutoReviveDelayMs &&
-                           valid(player) && !(hasIsDead && A::IS_ENTITY_DEAD(player))) {
-                    revive_clone(c, player);
+                    api->log("story_probe: player down, waiting for a teammate or the Co-op menu");
+                    continue;
+                }
+                // A living teammate on foot beside the downed player stands them back up on the spot.
+                const bool p1Alive = valid(player) && !(hasIsDead && A::IS_ENTITY_DEAD(player));
+                bool helped = false;
+                if (finite(clonePositions[i])) {
+                    const float r2 = coop_health::kReviveRange * coop_health::kReviveRange;
+                    helped = p1Alive && !playerInVeh && finite(ppos) && dist_sq(ppos, clonePositions[i]) < r2;
+                    for (std::size_t j = 0; !helped && j < clones.size(); ++j)
+                        helped = j != i && !clones[j].isDowned && !cloneInVehList[j] && finite(clonePositions[j]) &&
+                                 dist_sq(clonePositions[j], clonePositions[i]) < r2;
+                }
+                c.revivePercent = coop_health::revive_step(c.reviveHelpSinceMs, helped, tNow);
+                if (c.revivePercent >= 100) {
+                    revive_clone(c, player, true);
+                    api->log("story_probe: player revived by a teammate");
+                } else if (rules.autoRevive && tNow - c.deadSinceMs >= kAutoReviveDelayMs && p1Alive) {
+                    revive_clone(c, player, false);
                 }
                 continue;
             } else if (c.isDowned && tNow >= c.reviveGraceUntilMs) {
@@ -4884,7 +4920,10 @@ void run(void*) {
                     if (c.slotId >= 3) continue;
                     const bool cInVeh = idx < cloneInVehList.size() && cloneInVehList[idx];
                     if (c.isDowned) {
-                        const std::string downLbl = trf("hud.down", "P{0} DOWN", {std::to_string(c.slotId + 2)});
+                        const std::string who = std::to_string(c.slotId + 2);
+                        const std::string downLbl = c.revivePercent > 0
+                            ? trf("hud.reviving", "REVIVING P{0} {1}%", {who, std::to_string(c.revivePercent)})
+                            : trf("hud.down", "P{0} DOWN", {who});
                         append_head_badge(c.actor, cInVeh, {245, 95, 95, 245}, downLbl.c_str(), gauges[c.slotId + 1]);
                     } else {
                         append_head_badge(c.actor, cInVeh, kCloneColors[c.slotId], kCloneTags[c.slotId], gauges[c.slotId + 1]);

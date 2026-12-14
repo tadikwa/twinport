@@ -6,14 +6,20 @@ TwinPort 0.5.0 runs on VODKA 0.7.3 only. It changes the launcher and the in-game
 
 - New in-game menu: Players, Revive players, Regroup team, Camera & display, Co-op rules, Options (with an Advanced page) and About & credits. Each player has a sheet with their controller, weapon and character; frequent actions sit on the first level. Black and Matrix green, with red keys.
 - Co-op rules, saved in `coop-rules.ini` for the next session: friendly fire between players (off by default), real or unlimited ammo for players 2 to 4, manual or automatic revive (5 seconds after going down), health bars in a corner, above heads, both or off, and team markers.
+- Revive a downed teammate by standing beside them: three seconds on foot within three metres stands them up on the spot, with REVIVING P2 40% over their head. Player 1 or any other player can do it; the menu and the automatic revive still work.
+- When player 1 dies or is arrested and comes back, downed teammates come back with them, beside player 1.
 - Player 1 takes damage from other people normally again once every other player has left.
 - Players 2 to 4 no longer turn a story mission character into an ordinary one.
+- Plugging in a second controller no longer lets its START open the game's pause menu when that player joins.
 
 Known limitations
 
 - Unlimited ammo applies to players 2 to 4 only; player 1 keeps the game's own ammo.
 - The auto-aim of players 2 to 4 may still target mission companions.
-- Not tried in game yet at this stage; the 0.4.0 limitations still apply.
+- Remove this player is refused by the game for players who joined with START (as in 0.4.1): the player stays until the game is restarted.
+- While a second controller is plugged in and nobody else has joined, the keyboard does not move player 1 if player 1 is set to a controller.
+- The menu footer shows keyboard keys even with a controller.
+- The 0.4.0 limitations still apply.
 
 ## 0.4.1 (2026-12-14)
 

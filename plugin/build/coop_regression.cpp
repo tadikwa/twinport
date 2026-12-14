@@ -54,6 +54,15 @@ void expect(bool condition, const char* failure) {
 }
 
 int main() {
+    {
+        std::uint64_t since = 0;
+        expect(coop_health::revive_step(since, false, 1000) == 0 && since == 0, "nobody beside a downed player: no revive");
+        expect(coop_health::revive_step(since, true, 1000) == 0 && coop_health::revive_step(since, true, 2500) == 50,
+               "standing beside a downed player fills the revive over three seconds");
+        expect(coop_health::revive_step(since, false, 2600) == 0 && coop_health::revive_step(since, true, 2700) == 0,
+               "stepping away starts the revive again");
+        expect(coop_health::revive_step(since, true, 5700) == 100, "three seconds beside them revives");
+    }
     expect(jump_still_running(200, false) && jump_still_running(1200, true),
         "Movement must wait for the take-off and for as long as the clone is in the air or climbing.");
     expect(!jump_still_running(400, false) && !jump_still_running(2000, true),
@@ -311,6 +320,15 @@ int main() {
     const auto assign = menu.Handle(Action::Select);
     expect(assign && assign->operation == coop_menu::Operation::Assign && assign->slot == 1,
            "Assignment must target the selected clone slot.");
+    view.clones[1].state = coop_menu::SlotState::Active;
+    menu.Update(view);
+    menu.Handle(Action::Back);  // Player 3 sheet
+    menu.Handle(Action::Back);  // Players
+    menu.Handle(Action::Select);
+    for (int i = 0; i < 3; ++i) menu.Handle(Action::Down);  // Controller, Weapon, Character, Remove
+    const auto remove = menu.Handle(Action::Select);
+    expect(remove && remove->operation == coop_menu::Operation::Remove && remove->slot == 1,
+           "Remove this player must target the selected clone slot.");
     {
         coop_rules::Rules rules;
         rules.friendlyFire = rules.unlimitedAmmo = rules.autoRevive = true;
