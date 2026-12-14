@@ -2,6 +2,12 @@
 
 <h3 align="center">Two controllers. One world.</h3>
 
+<p align="center">
+  <a href="https://github.com/tadikwa/twinport/releases/tag/v0.1.0"><b>Download 0.1.0</b></a> ·
+  <a href="INTEGRATION.md">Integration guide</a> ·
+  <a href="LICENSE">MIT License</a>
+</p>
+
 TwinPort is a small local co-op kit for Windows games:
 
 - **TwinPort.exe**, a retro control panel where two players see their controllers, press A to claim one, swap seats and test vibration.
@@ -17,7 +23,7 @@ Local co-op code tends to rebuild the same small things: who holds which pad, wh
 
 ## Try it in one minute
 
-1. Download `TwinPort-0.1.0-win64.zip` from Releases and unzip it anywhere.
+1. Download `TwinPort-0.1.0-win64.zip` from the [0.1.0 release](https://github.com/tadikwa/twinport/releases/tag/v0.1.0) and unzip it anywhere.
 2. Start `TwinPort.exe`, then `minimal-game.exe` from the same folder.
 3. The panel shows **Linked**. Press **Swap Players** or open **Pads**: the demo switches players within a second and prints each button press per player.
 
@@ -41,9 +47,15 @@ int pad = twinport_pad_for(&cfg, 0, connected);  /* 0-3, or -1 */
 
 Optionally write `twinport-live.txt` when your devices change, so the panel can show **in game**, and remove it on exit. [INTEGRATION.md](INTEGRATION.md) has the file formats, the rules and snippets for other languages.
 
+## The Pads window
+
+Each player sees their own pad live: sticks, triggers and buttons. The table shows what Windows detects, which player TwinPort assigned, and what the game reports it really uses.
+
+<p align="center"><img src="assets/screenshots/controllers.png" alt="TwinPort Game Controllers window with Pad 1 and Pad 2 assigned and confirmed in game"></p>
+
 ## Features
 
-- Player 1 and Player 2 assignment: press A on a pad, or Auto, Keyboard or None.
+- Player 1 and Player 2 assignment: press A on a pad to claim it, or leave Auto to take the first free pad. The file format also has Keyboard and None for your own tools.
 - Swap Players in one click, applied live by the game.
 - Live view of every pad: sticks, triggers, buttons, vibration test.
 - A pad that is unplugged keeps its seat; Refresh hands the seat back to auto.
@@ -76,6 +88,6 @@ It builds `build\TwinPort.exe`, `build\minimal-game.exe` and the tests, then run
 
 ## License
 
-MIT, see [LICENSE](LICENSE). TwinPort ships no third-party code. The interface uses the MS Sans Serif and Fixedsys fonts that come with Windows; they are not included.
+MIT, see [LICENSE](LICENSE). Made by Bird TADIKWA. TwinPort ships no third-party code. The interface uses the MS Sans Serif and Fixedsys fonts that come with Windows; they are not included.
 
-<sub>A little experiment by Tadikwa.</sub>
+<p align="center"><img src="assets/screenshots/about.png" alt="About TwinPort" width="330"><br><sub>A little experiment by Tadikwa.</sub></p>
