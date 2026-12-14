@@ -36,10 +36,10 @@ You need VODKA 0.7.3 and one controller per player. TwinPort is not code-signed:
 | Two players on VODKA 0.7.3 | Tested |
 | Players 3 and 4 | Supported by the design, not tested yet |
 | Other VODKA versions | Refused |
-| Kerosene (**Load external mods**) | Shortcuts kept apart, not fully verified yet |
+| Kerosene (**Load external mods**) | Loads once the game is on screen when the box is ticked; shortcuts kept apart, not fully verified yet |
 | Parsec | Not tested yet |
 
-Known limitations: jumping for players 2 to 4 is unreliable. The jump button is X, as in 0.3; A is sprint and only makes small hops. It will be reworked in a later version. Teammates are not shown on the map. ViceMenu also uses RB + D-Pad Right.
+Known limitations: jumping for players 2 to 4 is unreliable. The jump button is X, as in 0.3; A is sprint and only makes small hops. It will be reworked in a later version. Teammates are not shown on the map. ViceMenu also uses RB + D-Pad Right. PlayStation controllers (DualShock 4, DualSense) are not read natively in co-op: TwinPort reads controllers as Xbox (XInput) controllers. A tool that presents them as Xbox controllers, such as DS4Windows, may work but is not tested. Players 3 and 4 are not tested yet.
 
 ## Credits and licences
 

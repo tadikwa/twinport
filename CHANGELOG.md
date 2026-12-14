@@ -17,6 +17,7 @@ Known limitations
 - Jumping for players 2 to 4 is unreliable: the jump button is X, as in 0.3; A is sprint and only makes small hops. It will be reworked in a later version.
 - Teammates are not shown on the map: map markers froze the game when a player joined, so they are off until they can run safely.
 - ViceMenu also opens with RB + D-Pad Right.
+- PlayStation controllers (DualShock 4, DualSense) are not read natively in co-op: TwinPort reads controllers as Xbox (XInput) controllers. A tool that presents them as Xbox controllers, such as DS4Windows, may work but is not tested.
 - Three- and four-player sessions, Parsec and Kerosene in co-op are not fully verified yet.
 
 ## 0.3.1 (not released, folded into 0.4.0)
