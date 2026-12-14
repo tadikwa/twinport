@@ -30,7 +30,9 @@ Controllers
 Co-op rules (in-game menu, saved for the next session)
 - Friendly fire between players: off by default.
 - Ammo for players 2 to 4: real (shots use their stock) or unlimited.
-- Revive: manual from the menu, or automatic 5 seconds after going down.
+- Revive: stand beside a downed teammate for 3 seconds to stand them up.
+  The rule adds the menu (manual) or an automatic revive 5 seconds after going
+  down. Downed teammates also come back when player 1 respawns.
 - Health bars: in a corner, above heads, both, or off.
 
 Players 2 to 4 on an Xbox controller
