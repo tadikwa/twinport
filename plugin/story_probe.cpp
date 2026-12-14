@@ -284,6 +284,7 @@ struct CloneInput {
     bool jumpPressed = false;
     bool vehTogglePressed = false;
     bool interactPressed = false;
+    bool reloadPressed = false;
     bool accel = false;
     bool reverse = false;
     bool steerLeft = false;
@@ -1074,6 +1075,8 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
     bool vehDown = false;
     bool wpnDown = false;
     bool interactDown = false;
+    bool reloadDown = false;
+    static bool prevReload[static_cast<int>(InputDevice::Count)]{};
 
     if (dev == InputDevice::Keyboard) {
         bool w = key_down(kVkW);
@@ -1103,6 +1106,7 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
         vehDown       = !ctrl && key_down(kVkF);
         wpnDown       = !ctrl && key_down(kVkTab);
         interactDown  = !ctrl && key_down('E');
+        reloadDown    = !ctrl && key_down('R');
     } else if (dev == InputDevice::Pad0 || dev == InputDevice::Pad1 ||
                dev == InputDevice::Pad2 || dev == InputDevice::Pad3) {
         const int slot = dev == InputDevice::Pad0 ? 0 : dIdx - 1;
@@ -1132,6 +1136,7 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
             vehDown       = (gp.wButtons & kXInputY) != 0;
             wpnDown       = (gp.wButtons & kXInputLeftShoulder) != 0;
             interactDown  = (gp.wButtons & kXInputB) != 0;
+            reloadDown    = (gp.wButtons & kXInputRightShoulder) != 0;  // handbrake in a vehicle, reload on foot
         }
     } else if (dev == InputDevice::Joy0 || dev == InputDevice::Joy1 ||
                dev == InputDevice::Joy2 || dev == InputDevice::Joy3) {
@@ -1164,6 +1169,7 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
             vehDown       = (b & (1u << 3)) != 0;
             wpnDown       = (b & (1u << 4)) != 0;
             interactDown  = (b & (1u << 2)) != 0;
+            reloadDown    = (b & (1u << 5)) != 0;
         }
     }
 
@@ -1179,6 +1185,8 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
     prevJump[dIdx]        = jumpDown;
     prevVehToggle[dIdx]   = vehDown;
     prevWeaponCycle[dIdx] = wpnDown;
+    in.reloadPressed      = reloadDown && !prevReload[dIdx];
+    prevReload[dIdx]      = reloadDown;
     return in;
 }
 
@@ -2173,6 +2181,9 @@ void run(void*) {
     const bool hasInAir         = has("IS_ENTITY_IN_AIR");
     const bool hasClimbing      = has("IS_PED_CLIMBING");
     const bool hasFalling       = has("IS_PED_FALLING");
+    const bool hasJumping       = has("IS_PED_JUMPING");
+    const bool hasVaulting      = has("IS_PED_VAULTING");
+    const bool hasMakeReload    = has("MAKE_PED_RELOAD");
     const bool hasInVeh         = has("IS_PED_IN_ANY_VEHICLE");
     const bool hasGetVehUsing   = has("GET_VEHICLE_PED_IS_USING");
     const bool hasEnterVeh      = has("TASK_ENTER_VEHICLE");
@@ -4094,10 +4105,14 @@ void run(void*) {
                 if (cloneRagdoll || cloneInMelee || in.jumpPressed || in.interactPressed) {
                     closeAttacker = find_combat_target(c.actor, cpos, camFx, camFy, 2.4f, player, clones, hasIsDead);
                 }
-                c.underCloseAttack = cloneRagdoll || cloneInMelee ||
-                    (valid(closeAttacker) && hasHumanPed && !A::IS_PED_HUMAN(closeAttacker));
-                const bool breakFreeRequested = (c.underCloseAttack && (in.jumpPressed || in.interactPressed)) ||
-                    (in.interactPressed && valid(closeAttacker));
+                // Only an animal or a ped fighting this clone counts: B next to a shopkeeper or a passer-by
+                // must stay an interaction, never a shove with damage.
+                const bool attackerHostile = valid(closeAttacker) &&
+                    ((hasHumanPed && !A::IS_PED_HUMAN(closeAttacker)) ||
+                     (hasInCombat && A::IS_PED_IN_COMBAT(closeAttacker, c.actor)));
+                if (!attackerHostile) closeAttacker = {};
+                c.underCloseAttack = cloneRagdoll || cloneInMelee || attackerHostile;
+                const bool breakFreeRequested = c.underCloseAttack && (in.jumpPressed || in.interactPressed);
                 if (breakFreeRequested && (tNow - c.lastBreakFreeMs >= 450)) {
                     c.lastBreakFreeMs = tNow;
                     if (hasClearTaskImm) A::CLEAR_PED_TASKS_IMMEDIATELY(c.actor, true, true);
@@ -4369,6 +4384,10 @@ void run(void*) {
                 cycle_clone_weapon(c, c.slotId + 1, hasGiveWpnCol, hasHasWeapon, hasSetWeapon, hasGetCurWpn,
                                    hasBestWpn, hasHeldWpn, hasSetAmmoByType, hasRecAmmo, hasRefill);
             }
+            if (in.reloadPressed && hasMakeReload &&
+                is_firearm_weapon(clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn))) {
+                A::MAKE_PED_RELOAD(c.actor);
+            }
 
             // --- Aiming, strafing and firing on foot (always-on clone auto-aim) ---
             if ((in.aim || in.fire) && finite(cpos)) {
@@ -4457,7 +4476,9 @@ void run(void*) {
                 const bool airborne = since < 2000 &&
                     ((hasInAir && A::IS_ENTITY_IN_AIR(c.actor)) ||
                      (hasClimbing && A::IS_PED_CLIMBING(c.actor)) ||
-                     (hasFalling && A::IS_PED_FALLING(c.actor)));
+                     (hasFalling && A::IS_PED_FALLING(c.actor)) ||
+                     (hasJumping && A::IS_PED_JUMPING(c.actor)) ||
+                     (hasVaulting && A::IS_PED_VAULTING(c.actor)));
                 if (jump_still_running(since, airborne)) continue;
                 if (since < 2600) c.lastJumpMs = tNow - 2600; // ended: query the natives only once
             }
