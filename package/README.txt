@@ -1,4 +1,4 @@
-TwinPort 0.4.0 RC1 - local co-op for GTA VI on VODKA
+TwinPort 0.4.0 RC2 - local co-op for GTA VI on VODKA
 ====================================================
 
 1. Unzip this TwinPort folder into your VODKA folder (the one with vodka.exe).

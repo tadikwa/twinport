@@ -2327,7 +2327,10 @@ void run(void*) {
     const bool hasShapeTest     = has("START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE") &&
                                   has("GET_SHAPE_TEST_RESULT") && has("IS_ENTITY_A_PED");
     bool logCurrentLanguage = has("GET_CURRENT_LANGUAGE");
-    const bool hasBlips         = has("BLIP_ADD_FOR_COORDS") && has("_0x62918CED7CBC0752") &&
+    // shortcut: map blips off for 0.4.0. BLIP_ADD_FOR_COORDS faulted inside the engine from our tick and the game hung
+    // (RC1 test, 2026-12-14). Turn back on once natives run inside a game script thread, as ViceHook does.
+    constexpr bool kMapBlips = false;
+    const bool hasBlips         = kMapBlips && has("BLIP_ADD_FOR_COORDS") && has("_0x62918CED7CBC0752") &&
                                   has("SET_BLIP_SPRITE") && has("SET_BLIP_COORDS") &&
                                   has("REMOVE_BLIP") && has("DOES_BLIP_EXIST");
     const bool hasInVeh         = has("IS_PED_IN_ANY_VEHICLE");

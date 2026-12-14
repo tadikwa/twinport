@@ -258,7 +258,7 @@ public:
         }
         Button(camera, tr("menu.markers", "Player markers"), {Operation::ToggleMarkers})
             .Tag(view.markersEnabled ? tr("common.on", "On") : tr("common.off", "Off"), view.markersEnabled ? kTagOn : kTagMuted)
-            .Hint(tr("menu.markers.hint", "Map blips, arrows for players off screen, distance warning"));
+            .Hint(tr("menu.markers.hint", "Arrows for players off screen, distance warning"));
 
         auto& testing = menu_->AddPage(tr("menu.testing", "Testing"));
         testingRootIndex_ = static_cast<int>(root.Items().size());
