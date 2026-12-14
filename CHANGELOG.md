@@ -1,21 +1,32 @@
 # Changelog
 
-## 0.4.0 (release candidate 2, not released yet)
+## 0.4.0 (2026-12-14)
+
+TwinPort 0.4.0 runs on VODKA 0.7.3 only.
 
 - Two to four players by design: the launcher shows P1 to P4, assigns each controller with A, never gives one controller to two players (a taken controller swaps places), tests vibration player by player, and shows what each of the four players uses in game. Players 2 to 4 join with START. Three- and four-player sessions are not tested yet.
 - The swap button is gone: assigning a controller that another player holds swaps them.
 - TwinPort speaks English, French, Spanish, German, Italian, Brazilian Portuguese, Russian and Simplified Chinese, chosen automatically or in Options > Language. Translations live in `lang/` and are open to corrections.
 - Player colours, edge arrows with distance, a distance warning, and Smart and Aerial camera styles next to the classic one.
-- Player 2 jumps and vaults reliably, interacts without shoving passers-by, and reloads on RB.
+- Players 2 to 4 interact without shoving passers-by and reload on RB.
+- The TwinPort menu opens with F8 or RB + D-Pad Right. L3 + R3 is left to the game, which shows the stamina gauge with it; RB + D-Pad Left stays Kerosene's.
+- The launcher reminds the menu shortcut when the game starts.
 
-## 0.3.1 (not released yet)
+Known limitations
+
+- Jumping for players 2 to 4 is unreliable: the jump button is X, as in 0.3; A is sprint and only makes small hops. It will be reworked in a later version.
+- Teammates are not shown on the map: map markers froze the game when a player joined, so they are off until they can run safely.
+- ViceMenu also opens with RB + D-Pad Right.
+- Three- and four-player sessions, Parsec and Kerosene in co-op are not fully verified yet.
+
+## 0.3.1 (not released, folded into 0.4.0)
 
 TwinPort follows VODKA 0.7.3. VODKA 0.7.1 and 0.7.2 are no longer supported.
 
 - VODKA 0.7.3 core with the same co-op patch (controller routing, ScriptHook VI start, shared camera, deferred external mods).
 - Clear message if your VODKA folder lacks some of VODKA's shader binding files (an older updater can skip them).
 - License texts added for `fast-bcpack` (new in VODKA 0.7.3) and `iced-x86`.
-- The co-op menu opens with F8 or L3 + R3 only: RB + D-Pad Left is left to Kerosene.
+- The co-op menu opens with F8 or L3 + R3 only: RB + D-Pad Left is left to Kerosene (0.4.0 moves it to RB + D-Pad Right).
 - Buttons still held when the co-op menu closes no longer reach the game or the other players.
 
 ## 0.3.0 (2026-12-14)

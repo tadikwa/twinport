@@ -155,8 +155,11 @@ int main() {
     expect(!standardMenu.poll(gameplayPads, gameplayConnected, legacyPads, 10).toggleMenu,
         "RB+D-Pad Left belongs to Kerosene and must never open co-op.");
     gameplayPads[0].Gamepad.wButtons = kXInputLeftThumb | kXInputRightThumb;
-    expect(standardMenu.poll(gameplayPads, gameplayConnected, legacyPads, 20).toggleMenu,
-        "Clicking both sticks must open co-op.");
+    expect(!standardMenu.poll(gameplayPads, gameplayConnected, legacyPads, 20).toggleMenu,
+        "L3+R3 shows the game's stamina gauge and must not open co-op.");
+    gameplayPads[0].Gamepad.wButtons = kXInputRightShoulder | kXInputDpadRight;
+    expect(standardMenu.poll(gameplayPads, gameplayConnected, legacyPads, 30).toggleMenu,
+        "RB+D-Pad Right must open co-op.");
     for (std::size_t slot = 0; slot < kControllerSlots.size(); ++slot) {
         expect(input_preference_device(input_preference_value(kControllerSlots[slot], false)) == kControllerSlots[slot],
             "Saved controller numbers must round-trip in physical host order.");
@@ -335,17 +338,17 @@ int main() {
     const Ref locked3 = update_aim_lock(lock, switchMs, prot, Vec3{0, 0, 0}, 0.0f, 0.9f,
                                         1.0f, 0.0f, 0.0f, 1.0f, 40.0f, prot, clones, false, false, 1500, aimDx, aimDy);
     expect(same(locked3, foeB), "Flicking the right stick must switch auto-aim to another target.");
-    // Controller menu navigation + host_gamepad D-pad/Back/B/L3/R3 mapping test
-    const auto menuPad = host_gamepad({0x0000000000003048ull, 0}); // B(0x8) | UP(0x40) | L3(0x1000) | R3(0x2000)
-    expect((menuPad.wButtons & (kXInputB | kXInputDpadUp | kXInputLeftThumb | kXInputRightThumb)) ==
-           (kXInputB | kXInputDpadUp | kXInputLeftThumb | kXInputRightThumb),
-           "host_gamepad must decode B, D-Pad Up, L3, and R3 for controller menu navigation.");
+    // Controller menu navigation + host_gamepad D-pad/Back/B/RB mapping test
+    const auto menuPad = host_gamepad({0x0000000000000A48ull, 0}); // B(0x8) | UP(0x40) | RIGHT(0x200) | RB(0x800)
+    expect((menuPad.wButtons & (kXInputB | kXInputDpadUp | kXInputDpadRight | kXInputRightShoulder)) ==
+           (kXInputB | kXInputDpadUp | kXInputDpadRight | kXInputRightShoulder),
+           "host_gamepad must decode B, D-Pad Up, D-Pad Right and RB for controller menu navigation.");
     GamepadMenuPoller poller{};
     XInputState menuPads[4]{};
     menuPads[0].Gamepad = menuPad;
     const bool menuConn[4]{true, false, false, false};
     const auto ev1 = poller.poll(menuPads, menuConn, joy, 1000);
-    expect(ev1.toggleMenu && ev1.up && ev1.back, "L3+R3 must toggle menu and D-pad/B must trigger edge events.");
+    expect(ev1.toggleMenu && ev1.up && ev1.back, "RB+D-Pad Right must toggle menu and D-pad/B must trigger edge events.");
     const auto ev2 = poller.poll(menuPads, menuConn, joy, 1050);
     expect(!ev2.toggleMenu && !ev2.up && !ev2.back, "Held menu buttons must not immediately repeat.");
     const auto ev3 = poller.poll(menuPads, menuConn, joy, 1350);

@@ -1,12 +1,12 @@
-# Building TwinPort 0.3.1 from source
+# Building TwinPort 0.4.0 from source
 
-`TwinPort-0.3.1-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.3.1-win64.zip`:
+`TwinPort-0.4.0-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.4.0-win64.zip`:
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
 | `TwinPort.exe` | `launcher/` | MIT |
 | `payload/0.7.3/vodka-coop.exe` | `vodka-073/`: VODKA [`8ae22b0`](https://github.com/skuza-oss/vodka/tree/8ae22b02f19c15bf0da60a8f0d4fb076004e88f7), tag `v0.7.3` (0.7.3) + `patches/vodka-0.7.3-coop.patch`, already applied | GPL-3.0-or-later |
-| `payload/0.7.3/shvi/shvi_core.dll` | `deps/scripthook-vi/` + `deps/minhook/` (patched), `deps/imgui/`, `deps/zycore/`, `deps/zydis/` | GPL-3.0-or-later, BSD-2-Clause, MIT |
+| `payload/0.7.3/shvi/shvi_core.dll` | `deps/scripthook-vi/` and `deps/minhook/` (both patched), `deps/imgui/`, `deps/zycore/`, `deps/zydis/` | GPL-3.0-or-later, BSD-2-Clause, MIT |
 | `payload/0.7.3/shvi/plugins/story_probe.asi` | `plugin/` with the ScriptHook VI SDK of `deps/scripthook-vi/` | GPL-3.0-or-later |
 | `app/*.ps1` | `package/` (shipped as source) | GPL-3.0-or-later |
 
@@ -20,11 +20,11 @@
 | Zycore | [`0b2432ce`](https://github.com/zyantific/zycore-c/tree/0b2432ced0884fd152b471d97ecf0258ff4d859f) |
 | Zydis | [`a2278f1d`](https://github.com/zyantific/zydis/tree/a2278f1d254e492f6a6b39f6cb5d1f5d515659dc) |
 
-The VODKA folder leaves out upstream's `.github/` folder (CI files and an image), which the build does not use.
+The patched folders hold the patches already applied. The VODKA folder leaves out upstream's `.github/` folder (CI files and an image), which the build does not use.
 
 ## Tools
 
-Windows x64, Visual Studio Build Tools with MSVC and the Windows SDK 10.0.26100.0 (DXC included), CMake 3.24+, Ninja, Rust 1.98.1 (`rust-toolchain.toml`). Release 0.3.1 used MSVC 14.51 (Build Tools 18) for the ScriptHook core and the plugin, and MSVC 14.44 (Build Tools 2022) for the launcher and to link the VODKA cores.
+Windows x64, Visual Studio Build Tools with MSVC and the Windows SDK 10.0.26100.0 (DXC included), CMake 3.24+, Ninja, Rust 1.98.1 (`rust-toolchain.toml`). Release 0.4.0 used MSVC 14.51 (Build Tools 18) for the ScriptHook core and the plugin, and MSVC 14.44 (Build Tools 2022) for the launcher and to link the VODKA cores.
 
 ## Commands
 
@@ -35,8 +35,8 @@ $root = (Get-Location).Path
 subst Z: $root
 $env:DXC = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe'
 $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
-$env:CARGO_TARGET_DIR = 'Z:\rust-release-073'
-$env:VODKA_BUILD_ID = '0.3.1-twinport+vodka.0.7.2'
+$env:CARGO_TARGET_DIR = 'Z:\rust-release-073-040'
+$env:VODKA_BUILD_ID = '0.4.0-twinport+vodka.0.7.3'
 # The release read the crates from Cargo's cache: the third remap gives vendor/ the same path in the binary.
 $env:CARGO_ENCODED_RUSTFLAGS = @('--remap-path-prefix=Z:\=/build/vodka-coop/', '--remap-path-prefix=Z:/=/build/vodka-coop/',
   '--remap-path-prefix=Z:\vodka-073\..\vendor=/build/vodka-coop/cargo-home\registry\src\index.crates.io-1949cf8c6b5b557f',
@@ -61,11 +61,11 @@ ctest --test-dir "$root/out/plugin" --output-on-failure --no-tests=error
 powershell -ExecutionPolicy Bypass -File tools\build-launcher.ps1
 ```
 
-Outputs: `rust-release-073\…\release\vodka.exe` (VODKA 0.7.3 core), `out\core\shvi_core.dll`, `out\plugin\story_probe.asi`, `build\launcher\TwinPort.exe`.
+Outputs: `rust-release-073-040\…\release\vodka.exe` (VODKA 0.7.3 core), `out\core\shvi_core.dll`, `out\plugin\story_probe.asi`, `build\launcher\TwinPort.exe`.
 
 ## Comparing with the release
 
-Not checked yet for 0.3.1: the rebuild from the source archive is compared with the released binaries before publication. For 0.3.0, only timestamps, the PDB identifier and the MSVC code layout (which hashes the source path) differed.
+Not checked yet for 0.4.0: the rebuild from the source archive is compared with the released binaries before publication. For 0.3.0, only timestamps, the PDB identifier and the MSVC code layout (which hashes the source path) differed.
 
 ## Assembling the download
 

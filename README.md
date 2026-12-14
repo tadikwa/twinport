@@ -5,11 +5,11 @@
 <p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.3</b></p>
 
 <p align="center">
-  <a href="https://github.com/tadikwa/twinport/releases/download/v0.3.1/TwinPort-0.3.1-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.3.1 (Windows x64, 9.1 MB)" width="420"></a><br>
-  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.3.1">Release notes, sources and SHA-256</a></sub>
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.4.0/TwinPort-0.4.0-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.4.0 (Windows x64, 9.3 MB)" width="420"></a><br>
+  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.4.0">Release notes, sources and SHA-256</a></sub>
 </p>
 
-## Quick start
+## Install
 
 1. Extract the `TwinPort` folder next to `vodka.exe`.
 2. Open `TwinPort\TwinPort.exe`, click **Play**, then **Play** in VODKA.
@@ -17,29 +17,29 @@
 
 You need VODKA 0.7.3 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
-<p align="center">
-  <img src="assets/screenshots/launcher.png" alt="TwinPort launcher, Co-op mode on VODKA 0.7.3" width="49%">
-  <img src="assets/screenshots/controllers.png" alt="TwinPort controller manager" width="49%">
-</p>
+**Updating from 0.3.x:** close TwinPort and VODKA, extract the new `TwinPort` folder over the old one and replace the files. Your saves, settings, caches and mods are not touched. Tick **Load external mods** again if you used it.
+
+<p align="center"><img src="assets/screenshots/controllers.png" alt="TwinPort controller manager with four player slots" width="60%"></p>
 
 ## In game
 
-- Players 2 to 4 press **START** on their own controller: their character appears and the camera keeps everyone in view. That START never pauses the game.
-- **F8** or **L3 + R3** opens the co-op menu. RB + D-Pad Left stays free for Kerosene.
-- **Test & Configure** in TwinPort shows the four player slots and every controller live. Assign a controller to P1 to P4 with A; a controller already taken swaps places, so no two players ever share one.
+- Players 2 to 4 press **START** on their own controller to join. That START never pauses the game.
+- **F8** or **RB + D-Pad Right** opens the TwinPort menu: players, weapons, character, camera. RB + D-Pad Left stays Kerosene's.
+- **Test & Configure** shows every controller live and assigns them to P1 to P4 with A.
+- TwinPort speaks English, French, Spanish, German, Italian, Brazilian Portuguese, Russian and Simplified Chinese.
 - **Back to solo:** choose **Solo**, then **Play**. **Uninstall:** Tools > Restore Solo and uninstall.
-
-Your saves, settings and mods stay where they are.
 
 ## Status
 
 | | |
 |--|--|
-| Two players on VODKA 0.7.3 | Being tested |
+| Two players on VODKA 0.7.3 | Tested |
 | Players 3 and 4 | Supported by the design, not tested yet |
 | Other VODKA versions | Refused |
-| Kerosene and other mods (**Load external mods**) | Not verified with 0.3.1 yet |
+| Kerosene (**Load external mods**) | Shortcuts kept apart, not fully verified yet |
 | Parsec | Not tested yet |
+
+Known limitations: jumping for players 2 to 4 is unreliable. The jump button is X, as in 0.3; A is sprint and only makes small hops. It will be reworked in a later version. Teammates are not shown on the map. ViceMenu also uses RB + D-Pad Right.
 
 ## Credits and licences
 

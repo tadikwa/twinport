@@ -1429,8 +1429,8 @@ struct GamepadMenuPoller {
             const std::uint16_t b = gp.wButtons;
             const float lx = normalize_stick(gp.sThumbLX, kXInputLeftDeadzone);
             const float ly = normalize_stick(gp.sThumbLY, kXInputLeftDeadzone);
-            // L3+R3 only: RB+D-Pad Left belongs to Kerosene.
-            toggle |= ((b & kXInputLeftThumb) != 0) && ((b & kXInputRightThumb) != 0);
+            // RB + D-Pad Right (0.4.0): L3+R3 shows the stamina gauge, RB + D-Pad Left belongs to Kerosene.
+            toggle |= ((b & kXInputRightShoulder) != 0) && ((b & kXInputDpadRight) != 0);
             up     |= ((b & kXInputDpadUp) != 0) || (!dpadOnlyNav && ly > 0.55f);
             down   |= ((b & kXInputDpadDown) != 0) || (!dpadOnlyNav && ly < -0.55f);
             left   |= ((b & kXInputDpadLeft) != 0) || ((b & kXInputLeftShoulder) != 0) || (!dpadOnlyNav && lx < -0.55f);
@@ -1451,7 +1451,7 @@ struct GamepadMenuPoller {
             const bool povDown  = povActive && (pov >= 13500 && pov <= 22500);
             const bool povLeft  = povActive && (pov >= 22500 && pov <= 31500);
             // DS4/DualSense: bit1=Cross, bit2=Circle, bit4=L1, bit5=R1, bit10=L3, bit11=R3
-            toggle |= ((b & (1u << 10)) != 0) && ((b & (1u << 11)) != 0);
+            toggle |= ((b & (1u << 5)) != 0) && povRight;
             up     |= povUp || (!dpadOnlyNav && ly > 0.55f);
             down   |= povDown || (!dpadOnlyNav && ly < -0.55f);
             left   |= povLeft || ((b & (1u << 4)) != 0) || (!dpadOnlyNav && lx < -0.55f);
@@ -2284,7 +2284,7 @@ void run(void*) {
     const bool canSuppressMenuControls = has("UI_DISABLE_MENU_CONTROLS");
     const auto requestPedOwner = shvi_engine_hash("VI_COOP_REQUEST_PED_OWNER");
     const bool canWaitForPedOwner = api->native_exists(requestPedOwner);
-    api->log(menuAvailable ? "story_probe: F8 opens the Co-op menu" :
+    api->log(menuAvailable ? "story_probe: F8 or RB + D-Pad Right opens the Co-op menu" :
                              "story_probe: in-game menu requires the ScriptHook overlay");
     for (const auto name : {"PLAYER_PED_ID", "GET_ENTITY_COORDS", "SET_ENTITY_COORDS",
             "GET_ENTITY_MODEL", "DOES_ENTITY_EXIST", "GET_PLAYER_INDEX", "IS_PLAYER_PLAYING",
@@ -3306,7 +3306,7 @@ void run(void*) {
         }
         const bool testingLiveControl = menu.IsOpen() && menu.IsOnTestingPage();
         const bool menuBlocksGameplay = menu.IsOpen() && !testingLiveControl;
-        // Buttons still held when the menu closes (B, A, L3+R3, Enter) must not reach the game or a clone.
+        // Buttons still held when the menu closes (B, A, RB + D-Pad Right, Enter) must not reach the game or a clone.
         if (menuWasBlocking && !menuBlocksGameplay) {
             menuReleaseGuard = true;
             std::fill(std::begin(prevJump), std::end(prevJump), true);

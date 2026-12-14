@@ -20,7 +20,7 @@
 #include "art.h"
 #include "../plugin/twinport_i18n.h"
 
-#define VERSION_TEXT L"0.4.0-rc2"
+#define VERSION_TEXT L"0.4.0"
 static const int W = 676, H = 470;
 
 // ---------------------------------------------------------------- colors and fonts
@@ -882,7 +882,7 @@ static void OnScriptDone(int task, DWORD code) {
         if (!g_playRequested) ReportStatus();  // after Play, keep the "click Play in VODKA" hint in view
     } else {
         g_error = code != 0;
-        if (code == 0 && task == TASK_PLAY) { g_playRequested = true; Log(L"[OK] " + T("launcher.log.opened", "VODKA launcher opened: click Play")); Log(L"[..] " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join")); }
+        if (code == 0 && task == TASK_PLAY) { g_playRequested = true; Log(L"[OK] " + T("launcher.log.opened", "VODKA launcher opened: click Play")); Log(L"[..] " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join")); Log(L"[..] " + T("launcher.log.menu", "In game, F8 or RB + D-Pad Right opens the TwinPort menu")); }
         if (code == 0 && task == TASK_VERIFY) Log(L"[OK] " + T("launcher.log.verified", "Co-op files verified"));
         if (code == 0 && task == TASK_UNINSTALL) Log(L"[OK] " + T("launcher.log.restored", "Solo restored: this folder can be removed"));
         if (code != 0) Log(L"[!!] " + TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), C_TERM_ERR);
