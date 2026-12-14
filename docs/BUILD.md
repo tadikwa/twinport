@@ -1,8 +1,8 @@
-# Building TwinPort 0.4.1 from source
+# Building TwinPort 0.5.0 from source
 
-`TwinPort-0.4.1-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.4.1-win64.zip`:
+`TwinPort-0.5.0-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.5.0-win64.zip`:
 
-TwinPort 0.4.1 only changes the launcher and the plugin: `vodka-coop.exe` and `shvi_core.dll` are the 0.4.0 binaries, so the runner still reports the build ID `0.4.0-twinport+vodka.0.7.3`.
+TwinPort 0.5.0 only changes the launcher and the plugin: `vodka-coop.exe` and `shvi_core.dll` are the 0.4.0 binaries, so the runner still reports the build ID `0.4.0-twinport+vodka.0.7.3`.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
@@ -67,7 +67,7 @@ Outputs: `rust-release-073-040\…\release\vodka.exe` (VODKA 0.7.3 core), `out\c
 
 ## Comparing with the release
 
-Not checked yet for 0.4.1: the rebuild from the source archive is compared with the released binaries before publication. For 0.3.0, only timestamps, the PDB identifier and the MSVC code layout (which hashes the source path) differed.
+Not checked yet for 0.5.0: the rebuild from the source archive is compared with the released binaries before publication. For 0.3.0, only timestamps, the PDB identifier and the MSVC code layout (which hashes the source path) differed.
 
 ## Assembling the download
 

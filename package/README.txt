@@ -1,4 +1,4 @@
-TwinPort 0.4.1 - local co-op for GTA VI on VODKA
+TwinPort 0.5.0 - local co-op for GTA VI on VODKA
 ================================================
 
 1. Unzip this TwinPort folder into your VODKA folder (the one with vodka.exe).
@@ -22,21 +22,28 @@ Controllers
   player with A (a controller already taken swaps places) and tests
   vibration player by player.
 - Three and four players are supported by the design, not tested yet.
-- In game, F8 or RB + D-Pad Right opens the TwinPort menu (more players,
-  weapons, character, camera, remove a player). RB + D-Pad Left stays
-  Kerosene's. ViceMenu uses RB + D-Pad Right too.
+- In game, F8 or RB + D-Pad Right opens the TwinPort menu: players (each
+  with their controller, weapon and character), revive, regroup, camera,
+  co-op rules and options. RB + D-Pad Left stays Kerosene's. ViceMenu uses
+  RB + D-Pad Right too.
+
+Co-op rules (in-game menu, saved for the next session)
+- Friendly fire between players: off by default.
+- Ammo for players 2 to 4: real (shots use their stock) or unlimited.
+- Revive: manual from the menu, or automatic 5 seconds after going down.
+- Health bars: in a corner, above heads, both, or off.
 
 Players 2 to 4 on an Xbox controller
   Left stick       move, or steer a vehicle
   A                sprint (hold while moving)
-  X                jump (unreliable in 0.4.1: A only makes small hops)
+  X                jump (unreliable: A only makes small hops)
   Y                enter or leave a vehicle
   B                pick up an item, break free from a close attack
   LT, right stick  aim
   RT               attack, or accelerate in a vehicle
   LB               change weapon
 
-Update from TwinPort 0.3
+Update from an earlier TwinPort
 - Close TwinPort and VODKA, then unzip this TwinPort folder over the old
   one and replace the files. Saves, settings, caches and mods stay as they
   are. The first Play prepares the VODKA 0.7.3 files once. Tick "Load
@@ -45,7 +52,7 @@ Update from TwinPort 0.3
 
 Other mods
 - Tick "Load external mods" in TwinPort to load your VODKA mods folder in
-  co-op. Kerosene is not fully verified with TwinPort 0.4.1 yet.
+  co-op. Kerosene is not fully verified with TwinPort 0.5.0 yet.
 - Use one camera mod at a time.
 
 Language

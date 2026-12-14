@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$Version = '0.4.1'
+$Version = '0.5.0'
 $ProfileVersion = '0.1.0'
 $Marker = '.vodka-local-coop'
 $LocalSettings = 'local-settings.json'

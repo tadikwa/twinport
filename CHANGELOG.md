@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0 (not released yet)
+
+TwinPort 0.5.0 runs on VODKA 0.7.3 only. It changes the launcher and the in-game plugin; `vodka-coop.exe` and `shvi_core.dll` are the 0.4.0 binaries.
+
+- New in-game menu: Players, Revive players, Regroup team, Camera & display, Co-op rules, Options (with an Advanced page) and About & credits. Each player has a sheet with their controller, weapon and character; frequent actions sit on the first level. Black and Matrix green, with red keys.
+- Co-op rules, saved in `coop-rules.ini` for the next session: friendly fire between players (off by default), real or unlimited ammo for players 2 to 4, manual or automatic revive (5 seconds after going down), health bars in a corner, above heads, both or off, and team markers.
+- Player 1 takes damage from other people normally again once every other player has left.
+- Players 2 to 4 no longer turn a story mission character into an ordinary one.
+
+Known limitations
+
+- Unlimited ammo applies to players 2 to 4 only; player 1 keeps the game's own ammo.
+- The auto-aim of players 2 to 4 may still target mission companions.
+- Not tried in game yet at this stage; the 0.4.0 limitations still apply.
+
 ## 0.4.1 (2026-12-14)
 
 TwinPort 0.4.1 runs on VODKA 0.7.3 only. It only changes the in-game menu's identity; everything else is as in 0.4.0, known limitations included.
