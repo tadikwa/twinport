@@ -297,9 +297,10 @@ int main() {
     using shvi::ui::Action;
     menu.Handle(Action::Open);
     expect(!menu.Layout().empty(), "Opening the co-op menu must produce draw commands.");
+    menu.Handle(Action::Select);  // Players
     menu.Handle(Action::Down);
     menu.Handle(Action::Down);
-    menu.Handle(Action::Select);
+    menu.Handle(Action::Select);  // Player 3 sheet
     const auto create = menu.Handle(Action::Select);
     expect(create && create->operation == coop_menu::Operation::Create && create->slot == 1,
            "Create must target the selected clone slot.");
@@ -307,10 +308,20 @@ int main() {
     menu.Update(view);
     expect(!menu.Handle(Action::Select), "A pending clone must not offer a second create command.");
     menu.Handle(Action::Down);
-    menu.Handle(Action::Select);
     const auto assign = menu.Handle(Action::Select);
     expect(assign && assign->operation == coop_menu::Operation::Assign && assign->slot == 1,
            "Assignment must target the selected clone slot.");
+    {
+        coop_rules::Rules rules;
+        rules.friendlyFire = rules.unlimitedAmmo = rules.autoRevive = true;
+        rules.markers = false;
+        rules.healthBars = coop_health::Mode::Overhead;
+        expect(coop_rules::parse(coop_rules::serialize(rules)) == rules, "Co-op rules must survive a save and a load.");
+        expect(coop_rules::parse("") == coop_rules::Rules{}, "An absent rules file must give the defaults.");
+        const auto upstream = coop_rules::parse("friendly_fire = ON\nclone_revive = auto\nhealth_bars = Both\n");
+        expect(!upstream.friendlyFire && upstream.autoRevive && upstream.healthBars == coop_health::Mode::Both,
+               "Unknown values must keep the default; known ones must apply.");
+    }
     shvi::ui::DrawList reticleList;
     coop_menu::Menu::AppendReticle(reticleList, 0.5f, 0.5f, {80, 235, 255, 235}, "P1");
     expect(reticleList.size() == 5, "Reticle helper must emit 4 crosshair ticks and 1 label.");
