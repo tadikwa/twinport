@@ -23,10 +23,10 @@ function Find-ConfiguredGame {
 }
 
 # The payload is payload\<version>, chosen from the SHA-256 of the reference vodka.exe listed in
-# versions.json. TwinPort 0.3.1 lists VODKA 0.7.2 only.
+# versions.json. TwinPort 0.3.1 lists VODKA 0.7.3 only.
 function Get-CoopPayload($Target, $Reference) {
     $version = Get-VodkaVersion $Target $Reference
-    if (!$version) { throw "This TwinPort needs VODKA 0.7.2. Update VODKA, then click Play again. Folder: $Reference" }
+    if (!$version) { throw "This TwinPort needs VODKA 0.7.3. Update VODKA, then click Play again. Folder: $Reference" }
     Join-Path (Join-Path $Target 'payload') $version
 }
 
@@ -49,9 +49,9 @@ function Complete-CoopPayload($Payload, $Reference, $Hashes) {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
             Invoke-WebRequest -UseBasicParsing -Uri $NativeTableUrl -OutFile $part
         } elseif ($file.Name -like 'shader-replace/*' -and $Reference) {
-            # The VODKA 0.7.1 updater leaves out the 0.7.2 shader binding files (.cbvs, .srvs, .tsrvs, .tuavs).
+            # An older VODKA updater can leave out shader binding files (.cbvs, .srvs, .tsrvs, .tuavs).
             if (!(Test-Path -LiteralPath (Join-Path $Reference $file.Name) -PathType Leaf)) {
-                throw "Your VODKA folder is missing $($file.Name). The VODKA 0.7.1 updater skips some 0.7.2 shader files: run VODKA-Setup.exe or extract the full official vodka-win64.zip 0.7.2 into your VODKA folder (saves and settings are kept), then click Play again."
+                throw "Your VODKA folder is missing $($file.Name). Run VODKA-Setup.exe or extract the full official vodka-win64.zip 0.7.3 into your VODKA folder (saves and settings are kept), then click Play again."
             }
             Copy-Item -LiteralPath (Join-Path $Reference $file.Name) -Destination $part
         } else { continue }

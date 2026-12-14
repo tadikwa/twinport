@@ -4,7 +4,7 @@ TwinPort's own launcher, kit and tools are under the MIT License, see [LICENSE](
 
 ## VODKA integration
 
-TwinPort includes a modified VODKA 0.7.2 host, built from [VODKA 0.7.2](https://github.com/skuza-oss/vodka/tree/eeb86aeed707beb080e1be68b2aec411ac8d9cbd) by skuza and contributors, GPL-3.0-or-later. It adapts the [VODKA 0.6.0 port](https://github.com/ToxiCreep/4PlayersCoopVodka0.6.0/tree/e286764ef06fbf6617b51c8a7445fc7889b4a43d) by ToxiCreep, which integrated the ScriptHook and input patches by vyksav on 2026-12-11. The changes are in [patches/](patches) (`vodka-0.7.2-coop.patch`); the source archive published with each release holds the patched host, licenses and build scripts.
+TwinPort includes a modified VODKA 0.7.3 host, built from [VODKA 0.7.3](https://github.com/skuza-oss/vodka/tree/8ae22b02f19c15bf0da60a8f0d4fb076004e88f7) by skuza and contributors, GPL-3.0-or-later. It adapts the [VODKA 0.6.0 port](https://github.com/ToxiCreep/4PlayersCoopVodka0.6.0/tree/e286764ef06fbf6617b51c8a7445fc7889b4a43d) by ToxiCreep, which integrated the ScriptHook and input patches by vyksav on 2026-12-11. The changes are in [patches/](patches) (`vodka-0.7.3-coop.patch`); the source archive published with each release holds the patched host, licenses and build scripts.
 
 ## 4PlayersCoop
 
@@ -15,7 +15,7 @@ The co-op plugin in [plugin/](plugin) is a port of [4PlayersCoop](https://github
 - **LarpCity / LARP** by its contributors, based on CNF LARP and VIctory. The historical co-op mod used [LarpCity v1.2.4](https://github.com/larpcity/larp/tree/00af3db58c7dd218888584cac1f94c7232286f49), under GPL-3.0-or-later. See the [upstream credits](https://github.com/larpcity/larp/blob/00af3db58c7dd218888584cac1f94c7232286f49/README.md#credits-contributors--license) and [license text](licenses/LARP-GPL-3.0.txt).
 - **D3D12 Memory Allocator 3.3.0**, Advanced Micro Devices, Inc. and contributors, under MIT. The upstream notices also credit Microsoft DirectX Graphics Samples and AMD Vulkan Memory Allocator. See [license](licenses/D3D12MA-MIT.txt) and [notices](licenses/D3D12MA-NOTICES.txt).
 - **NVIDIA Image Scaling**, NVIDIA Corporation and affiliates, under MIT. See [license](licenses/NIS-MIT.txt).
-- **Rust dependencies** are pinned by the upstream `Cargo.lock`. Examples include `iced-x86` (MIT), `mimalloc` and `libmimalloc-sys` (MIT), `opus-pure` (BSD-3-Clause), `zlib-rs` (Zlib), and crates with MIT, Apache-2.0, Unicode-3.0, CC0, MIT-0 or Unlicense terms or options. The build source bundle includes the pinned crates, their manifests and license files. The binary distribution includes their notices and license texts under `licenses/rust/`, including notices for build dependencies.
+- **Rust dependencies** are pinned by the upstream `Cargo.lock`. Examples include `iced-x86` (MIT), `mimalloc` and `libmimalloc-sys` (MIT), `opus-pure` (BSD-3-Clause), `fast-bcpack` (MIT or Apache-2.0, with its own notices for bcpack-rs, Microsoft silicon-rans and bcdec), `zlib-rs` (Zlib), and crates with MIT, Apache-2.0, Unicode-3.0, CC0, MIT-0 or Unlicense terms or options. The build source bundle includes the pinned crates, their manifests and license files. The binary distribution includes their notices and license texts under `licenses/rust/`, including notices for build dependencies.
 - **Rust standard library**, from Rust `1.98.1`. See the [toolchain's library copyright and license notices](licenses/Rust-1.98.1-COPYRIGHT-library.html).
 
 ## ScriptHook VI

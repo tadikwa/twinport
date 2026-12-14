@@ -2,10 +2,11 @@
 
 ## 0.3.1 (not released yet)
 
-TwinPort follows VODKA 0.7.2. VODKA 0.7.1 is no longer supported.
+TwinPort follows VODKA 0.7.3. VODKA 0.7.1 and 0.7.2 are no longer supported.
 
-- VODKA 0.7.2 core with the same co-op patch (controller routing, ScriptHook VI start, shared camera, deferred external mods).
-- Clear message if your VODKA folder lacks the new 0.7.2 shader binding files (the old 0.7.1 updater skips them).
+- VODKA 0.7.3 core with the same co-op patch (controller routing, ScriptHook VI start, shared camera, deferred external mods).
+- Clear message if your VODKA folder lacks some of VODKA's shader binding files (an older updater can skip them).
+- License texts added for `fast-bcpack` (new in VODKA 0.7.3) and `iced-x86`.
 - The co-op menu opens with F8 or L3 + R3 only: RB + D-Pad Left is left to Kerosene.
 - Buttons still held when the co-op menu closes no longer reach the game or the other players.
 

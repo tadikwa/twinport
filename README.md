@@ -2,7 +2,7 @@
 
 <h3 align="center">Bring couch co-op back.</h3>
 
-<p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.2</b></p>
+<p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.3</b></p>
 
 <p align="center">
   <a href="https://github.com/tadikwa/twinport/releases/download/v0.3.1/TwinPort-0.3.1-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.3.1 (Windows x64, 9.1 MB)" width="420"></a><br>
@@ -15,10 +15,10 @@
 2. Open `TwinPort\TwinPort.exe`, click **Play**, then **Play** in VODKA.
 3. Player 2 presses **START** in game.
 
-You need VODKA 0.7.2 and two controllers. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
+You need VODKA 0.7.3 and two controllers. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
 <p align="center">
-  <img src="assets/screenshots/launcher.png" alt="TwinPort launcher, Co-op mode on VODKA 0.7.2" width="49%">
+  <img src="assets/screenshots/launcher.png" alt="TwinPort launcher, Co-op mode on VODKA 0.7.3" width="49%">
   <img src="assets/screenshots/controllers.png" alt="TwinPort controller manager" width="49%">
 </p>
 
@@ -35,7 +35,7 @@ Your saves, settings and mods stay where they are.
 
 | | |
 |--|--|
-| Two players on VODKA 0.7.2 | Being tested |
+| Two players on VODKA 0.7.3 | Being tested |
 | Other VODKA versions | Refused |
 | Kerosene and other mods (**Load external mods**) | Not verified with 0.3.1 yet |
 | Players 3 and 4, Parsec | Not tested yet |
