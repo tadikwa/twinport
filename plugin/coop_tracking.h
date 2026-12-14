@@ -1,0 +1,103 @@
+#pragma once
+
+// Following the other players: the arrow on the screen edge for a player out of view, the distance
+// text, and the camera distance that keeps every player in frame. Pure maths, checked by coop_regression.
+
+#include <shvi/vi_ui.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace coop_tracking {
+
+constexpr float kAspect = 16.0f / 9.0f;  // the overlay's layout aspect
+
+struct EdgeMarker {
+    float x = 0.5f, y = 0.5f;         // arrow tip, screen units (0..1, y down)
+    float dirX = 0.0f, dirY = -1.0f;  // unit direction on screen, square units
+};
+
+// localRight / localAhead: the player's offset in the camera's horizontal frame. Ahead is up on screen,
+// so a player behind the camera gets an arrow on the bottom edge, never a mirrored one at the top.
+inline EdgeMarker edge_marker(float localRight, float localAhead, float inset = 0.07f) {
+    float px = localRight, py = -localAhead;
+    const float length = std::hypot(px, py);
+    if (length < 1e-4f) { px = 0.0f; py = 1.0f; }
+    else { px /= length; py /= length; }
+    const float nx = px / kAspect;
+    const float half = 0.5f - inset;
+    float t = 1e9f;
+    if (std::fabs(nx) > 1e-6f) t = std::min(t, half / std::fabs(nx));
+    if (std::fabs(py) > 1e-6f) t = std::min(t, half / std::fabs(py));
+    return {0.5f + nx * t, 0.5f + py * t, px, py};
+}
+
+inline std::string distance_text(float meters) {
+    char text[24];
+    if (!(meters >= 0.0f)) meters = 0.0f;
+    if (meters < 999.5f) std::snprintf(text, sizeof(text), "%d m", static_cast<int>(meters + 0.5f));
+    else std::snprintf(text, sizeof(text), "%.1f km", meters / 1000.0f);
+    return text;
+}
+
+// A chevron of small squares (the overlay draws rectangles and text only), outlined in dark for
+// daylight, with "P2 42 m" just inside the screen.
+inline void append_edge_arrow(shvi::ui::DrawList& out, const EdgeMarker& m, shvi::ui::Color color,
+                              const std::string& label) {
+    using Cmd = shvi::ui::DrawCmd;
+    constexpr float kDot = 0.0046f, kStep = 0.0040f, kSpread = 0.72f;
+    constexpr int kDots = 5;
+    const float c = std::cos(kSpread), s = std::sin(kSpread);
+    const shvi::ui::Color shade{10, 12, 16, 170};
+    for (int pass = 0; pass < 2; ++pass) {
+        const float size = pass == 0 ? kDot * 1.7f : kDot;
+        for (int side = -1; side <= 1; side += 2) {
+            const float bx = -m.dirX, by = -m.dirY;  // the two arms run back from the tip
+            const float ax = bx * c - side * by * s, ay = side * bx * s + by * c;
+            for (int k = 0; k < kDots; ++k) {
+                const float px = m.x + ax * kStep * k / kAspect, py = m.y + ay * kStep * k;
+                out.push_back({Cmd::Rect, px - size * 0.5f / kAspect, py - size * 0.5f, size / kAspect, size,
+                               pass == 0 ? shade : color, {}});
+            }
+        }
+    }
+    Cmd text{};
+    text.kind = Cmd::Text;
+    text.x = std::clamp(m.x - m.dirX * 0.048f / kAspect, 0.05f, 0.95f);
+    text.y = std::clamp(m.y - m.dirY * 0.048f - 0.011f, 0.03f, 0.94f);
+    text.scale = 0.24f;
+    text.font = shvi::ui::font::Bold;
+    text.color = color;
+    text.align = shvi::ui::Align::Center;
+    text.text = label;
+    out.push_back(std::move(text));
+}
+
+// Distance back from `center` that fits every point in the view, for a camera at yaw (forward on the
+// ground = (-sin yaw, cos yaw), as CoopCamera orbits) looking down by `pitch`. margin < 1 keeps the
+// points inside that share of the half-screen. fovDeg is vertical.
+template <class V>
+float frame_distance(const std::vector<V>& points, V center, float yaw, float pitch, float fovDeg,
+                     float aspect, float margin) {
+    const float hx = -std::sin(yaw), hy = std::cos(yaw);
+    const float cp = std::cos(pitch), sp = std::sin(pitch);
+    const float fx = hx * cp, fy = hy * cp, fz = -sp;  // forward, camera to center
+    const float rx = hy, ry = -hx;                     // right, horizontal
+    const float ux = ry * fz, uy = -rx * fz, uz = rx * fy - ry * fx;  // up = right x forward
+    const float tanV = std::tan(fovDeg * 0.5f * 3.14159265f / 180.0f) * margin;
+    const float tanH = tanV * aspect;
+    float need = 0.0f;
+    for (const V& p : points) {
+        const float ox = p.x - center.x, oy = p.y - center.y, oz = p.z - center.z;
+        const float depth = ox * fx + oy * fy + oz * fz;
+        const float side = std::fabs(ox * rx + oy * ry);
+        const float height = std::fabs(ox * ux + oy * uy + oz * uz);
+        need = std::max(need, std::max(side / tanH, height / tanV) - depth);
+    }
+    return need;
+}
+
+}  // namespace coop_tracking

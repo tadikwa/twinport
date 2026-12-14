@@ -2,6 +2,7 @@
 #include "coop_camera_view.h"
 #include "coop_menu.h"
 #include "coop_input_bridge.h"
+#include "coop_tracking.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -632,6 +633,12 @@ struct CoopCamera {
     float timeWithoutViewport = 0.0f;
     bool renderConfirmed = false;
     CoopCameraView renderedView{};
+    enum Style { Classic, Smart, Aerial };
+    int style = Classic;
+    bool canProbe = false;   // set by the caller: the shape-test natives exist
+    Ref probeIgnore{};
+    float obstacleRadius = 1e9f;
+    float probeTimer = 0.0f;
 
 
     void enable(const std::vector<Vec3>& positions, Vec3 gameplayCamPos, float gameplayFov,
@@ -710,22 +717,42 @@ struct CoopCamera {
             userPitchOffset = clampf(-gameplayRotRad.x - 0.20f, -0.30f, 0.55f);
         }
 
-        // San Andreas Co-Op style zoom & elevation curve, orbited by the protagonist's camera
-        float effSpread = clampf(groupSpread, 0.0f, 24.0f);
-        float baseDist   = clampf(5.8f + effSpread * 1.45f, 5.8f, 34.0f);
-        float baseHeight = clampf(2.5f + effSpread * 0.72f, 2.5f, 19.5f);
-        float targetFov  = clampf(55.0f + effSpread * 0.45f, 55.0f, 68.0f);
-
-        float targetRadius = std::hypot(baseDist, baseHeight);
-        float basePitch    = std::atan2(baseHeight, baseDist);
-        float targetPitch  = clampf(basePitch + userPitchOffset, 0.10f, 1.15f);
-
         Vec3 desiredLook{groupCenter.x, groupCenter.y, groupCenter.z + 0.65f};
+        float effSpread = clampf(groupSpread, 0.0f, 24.0f);
+        float targetRadius, targetPitch, targetFov;
+        if (style == Classic) {
+            // San Andreas Co-Op style zoom & elevation curve, orbited by the protagonist's camera
+            float baseDist   = clampf(5.8f + effSpread * 1.45f, 5.8f, 34.0f);
+            float baseHeight = clampf(2.5f + effSpread * 0.72f, 2.5f, 19.5f);
+            targetFov    = clampf(55.0f + effSpread * 0.45f, 55.0f, 68.0f);
+            targetRadius = std::hypot(baseDist, baseHeight);
+            targetPitch  = clampf(std::atan2(baseHeight, baseDist) + userPitchOffset, 0.10f, 1.15f);
+        } else {
+            // Smart: the distance that frames everyone, higher as the group spreads, pulled in front of
+            // walls. Aerial: looking almost straight down from high enough to see the whole group.
+            const bool aerial = style == Aerial;
+            targetFov   = aerial ? 50.0f : clampf(52.0f + effSpread * 0.35f, 52.0f, 64.0f);
+            targetPitch = aerial ? 1.22f : clampf(0.36f + effSpread * 0.014f + userPitchOffset, 0.10f, 1.15f);
+            const float fit = coop_tracking::frame_distance(positions, desiredLook, yawRad, targetPitch,
+                                                            targetFov, coop_tracking::kAspect, 0.78f);
+            targetRadius = aerial ? clampf(fit * 1.05f, 18.0f, 150.0f) : clampf(fit, 5.5f, 60.0f);
+            if (!aerial && canProbe) {
+                probeTimer -= dt;
+                if (probeTimer <= 0.0f) {
+                    probeTimer = 0.1f;
+                    obstacleRadius = obstacle_distance(desiredLook, targetRadius, targetPitch);
+                }
+                targetRadius = std::min(targetRadius, obstacleRadius);
+            }
+        }
 
         float posAlpha   = 1.0f - std::exp(-5.5f * dt);
         float pitchAlpha = 1.0f - std::exp(-12.0f * dt);
         lookAt = lerp_vec3(lookAt, desiredLook, posAlpha);
-        currentRadius = currentRadius + (targetRadius - currentRadius) * posAlpha;
+        // Closing in on a wall is fast, so the camera does not sit inside it for half a second
+        const float radiusAlpha = targetRadius < currentRadius - 0.5f && style == Smart
+            ? 1.0f - std::exp(-14.0f * dt) : posAlpha;
+        currentRadius = currentRadius + (targetRadius - currentRadius) * radiusAlpha;
         currentPitch  = currentPitch  + (targetPitch  - currentPitch)  * pitchAlpha;
         fov = fov + (targetFov - fov) * posAlpha;
 
@@ -740,6 +767,28 @@ struct CoopCamera {
         };
 
         publish_view(dt);
+    }
+
+    // First solid thing on the line from the group to where the camera wants to be, less a margin.
+    float obstacle_distance(Vec3 from, float radius, float pitch) const {
+        const float fx = -std::sin(yawRad), fy = std::cos(yawRad);
+        const float horiz = radius * std::cos(pitch), vert = radius * std::sin(pitch);
+        const Vec3 to{from.x - fx * horiz, from.y - fy * horiz, from.z + vert};
+        const std::int32_t handle = A::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, probeIgnore, 7);
+        // 16-byte cells as Kerosene reads them (status 2 = done; hit flag in the low byte)
+        alignas(16) std::uint64_t hit[2] = {}, end[2] = {}, normal[2] = {}, entity[2] = {};
+        if (A::GET_SHAPE_TEST_RESULT(handle, shvi_p2u(hit), shvi_p2u(end), shvi_p2u(normal), shvi_p2u(entity), false) != 2 ||
+            !(hit[0] & 0xFF)) {
+            return 1e9f;
+        }
+        Ref hitRef{};
+        std::memcpy(&hitRef, entity, std::min(sizeof(hitRef), sizeof(entity)));
+        if (valid(hitRef) && A::IS_ENTITY_A_PED(hitRef)) return 1e9f;  // a player or passer-by in the way
+        Vec3 at{};
+        std::memcpy(&at, end, 3 * sizeof(float));
+        if (!finite(at)) return 1e9f;
+        const float d = std::sqrt(dist_sq(from, at));
+        return std::max(2.0f, d - 0.4f);
     }
 
     void publish_view(float dt) {
@@ -1203,6 +1252,43 @@ std::uint32_t joaat(const char* s) {
     h ^= (h >> 11);
     h += (h << 15);
     return h;
+}
+
+// Teammate blips on the map and minimap. GTA VI blips are RDR2-style (a style hash first); the recipe,
+// the attach hash and the removal by pointer come from Kerosene (MIT, ACDevkit), tested there in game.
+struct TeamBlip {
+    std::int32_t id = 0;
+    Ref owner{};
+    bool pinned = false;
+};
+
+void remove_team_blip(TeamBlip& b) {
+    if (b.id && A::DOES_BLIP_EXIST(b.id)) {
+        alignas(16) std::uint64_t cell[2] = {static_cast<std::uint32_t>(b.id), 0};  // a bare id would be read as an address
+        A::REMOVE_BLIP(shvi_p2u(cell));
+    }
+    b = {};
+}
+
+void update_team_blip(TeamBlip& b, Ref owner, const char* style) {
+    if (b.id && (!same(b.owner, owner) || !A::DOES_BLIP_EXIST(b.id))) remove_team_blip(b);
+    const Vec3 pos = A::GET_ENTITY_COORDS(owner, true);
+    if (!finite(pos)) return;
+    if (b.id) {
+        if (!b.pinned) A::SET_BLIP_COORDS(b.id, pos);
+        return;
+    }
+    const auto make = [&] {
+        b.id = A::BLIP_ADD_FOR_COORDS(joaat(style), pos);  // made where the player is, so it never shows elsewhere
+        if (b.id) A::SET_BLIP_SPRITE(b.id, joaat("blip_npc"), false);
+    };
+    make();
+    if (!b.id) return;
+    b.owner = owner;
+    const std::int32_t got = shvi::nativedb::_UNNAMED::_0x62918CED7CBC0752(b.id, owner, static_cast<std::int32_t>(0x48C76438u), 0, true);
+    if (got != 0 && got != -1) b.id = got;
+    b.pinned = A::DOES_BLIP_EXIST(b.id);
+    if (!b.pinned) make();  // the failed pin took the blip with it: a point blip moved every update
 }
 
 struct CloneWeaponEntry {
@@ -2184,6 +2270,11 @@ void run(void*) {
     const bool hasJumping       = has("IS_PED_JUMPING");
     const bool hasVaulting      = has("IS_PED_VAULTING");
     const bool hasMakeReload    = has("MAKE_PED_RELOAD");
+    const bool hasShapeTest     = has("START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE") &&
+                                  has("GET_SHAPE_TEST_RESULT") && has("IS_ENTITY_A_PED");
+    const bool hasBlips         = has("BLIP_ADD_FOR_COORDS") && has("_0x62918CED7CBC0752") &&
+                                  has("SET_BLIP_SPRITE") && has("SET_BLIP_COORDS") &&
+                                  has("REMOVE_BLIP") && has("DOES_BLIP_EXIST");
     const bool hasInVeh         = has("IS_PED_IN_ANY_VEHICLE");
     const bool hasGetVehUsing   = has("GET_VEHICLE_PED_IS_USING");
     const bool hasEnterVeh      = has("TASK_ENTER_VEHICLE");
@@ -2443,6 +2534,9 @@ void run(void*) {
     std::uint64_t lastAiLockMs = 0;
     std::uint64_t lastTickMs = now_ms();
     bool dynamicCameraSelected = false;
+    bool markersEnabled = true;
+    TeamBlip teamBlips[3];
+    std::uint64_t nextBlipUpdateMs = 0;
     bool dropInCamera = false;              // turn the dynamic camera on once a dropped-in clone exists
     bool prevStart[4]{true, true, true, true};  // Start held while loading must not add a player
     bool coopCamPausedForVeh = false;
@@ -2762,6 +2856,9 @@ void run(void*) {
                 view.hasClones = !clones.empty();
                 view.cameraAvailable = coopCam.supported && (view.hasClones || dynamicCameraSelected);
                 view.cameraSelected = dynamicCameraSelected;
+                view.cameraStyle = coopCam.style == CoopCamera::Smart ? "Smart"
+                    : coopCam.style == CoopCamera::Aerial ? "Aerial" : "Classic";
+                view.markersEnabled = markersEnabled;
                 view.borrowingEnabled = borrowingEnabled;
                 view.aimAvailable = hasAimedEntity;
                 view.clonePickupsEnabled = clonePickupsEnabled;
@@ -2923,6 +3020,12 @@ void run(void*) {
                         break;
                     case coop_menu::Operation::Camera:
                         g_reqToggleCam.store(true);
+                        break;
+                    case coop_menu::Operation::CameraStyle:
+                        coopCam.style = (coopCam.style + 1) % 3;
+                        break;
+                    case coop_menu::Operation::ToggleMarkers:
+                        markersEnabled = !markersEnabled;
                         break;
                     case coop_menu::Operation::Transfer:
                         if (!clones.empty() && has_main_device()) {
@@ -3812,6 +3915,8 @@ void run(void*) {
             const bool followGameplayOrbit = gameplayView && !cinematicView && hasCamRot;
             const Vec3 grot = followGameplayOrbit ? A::GET_GAMEPLAY_CAM_ROT(2) : Vec3{};
             const bool lookingBehind = followGameplayOrbit && hasLookBehind && A::IS_GAMEPLAY_CAM_LOOKING_BEHIND();
+            coopCam.canProbe = hasShapeTest;
+            coopCam.probeIgnore = player;
             coopCam.update(groupPositions, dt, followGameplayOrbit && finite(grot), grot, lookingBehind);
             if (!wasRendering && coopCam.renderConfirmed) {
                 update_hud_ready(clones, true, winmmPads);
@@ -4521,6 +4626,18 @@ void run(void*) {
             }
         }
 
+        // Teammate blips: one per clone slot, in the colour of its badge where the game has one
+        if (hasBlips && tNow >= nextBlipUpdateMs) {
+            nextBlipUpdateMs = tNow + 250;
+            constexpr const char* kBlipStyles[3] = {"blip_style_companion", "blip_style_activity", "blip_style_objective"};
+            for (std::size_t s = 0; s < 3; ++s) {
+                Ref owner{};
+                for (const auto& c : clones) if (c.slotId == s) owner = c.actor;
+                if (markersEnabled && valid(owner) && A::DOES_ENTITY_EXIST(owner)) update_team_blip(teamBlips[s], owner, kBlipStyles[s]);
+                else if (teamBlips[s].id) remove_team_blip(teamBlips[s]);
+            }
+        }
+
         // Draw overhead player badges (anchored to exact skel_head bone), lock-on reticles, and break-free prompts
         if (menuAvailable && !menu.IsOpen() && hasScreenCoord) {
             shvi::ui::DrawList reticles;
@@ -4567,7 +4684,7 @@ void run(void*) {
 
             constexpr shvi::ui::Color kCloneColors[3] = {
                 {95, 245, 130, 245},
-                {255, 185, 70, 245},
+                {190, 160, 255, 245},  // lavender, as the P3 blip
                 {245, 110, 235, 245},
             };
             constexpr const char* kCloneTags[3] = {"P2", "P3", "P4"};
@@ -4585,6 +4702,45 @@ void run(void*) {
                     } else {
                         append_head_badge(c.actor, cInVeh, kCloneColors[c.slotId], kCloneTags[c.slotId]);
                     }
+                }
+            }
+
+            // Arrows on the screen edge for players out of view, and a warning past 80 m from P1
+            if (markersEnabled && (!clones.empty() || coopCam.active)) {
+                const auto append_offscreen = [&](Ref ped, shvi::ui::Color color, const char* tag, bool withDistance) {
+                    if (!valid(ped) || !A::DOES_ENTITY_EXIST(ped)) return;
+                    const Vec3 pos = A::GET_ENTITY_COORDS(ped, true);
+                    if (!finite(pos)) return;
+                    float sx = 0.0f, sy = 0.0f;
+                    if (A::GET_SCREEN_COORD_FROM_WORLD_COORD(Vec3{pos.x, pos.y, pos.z + 0.3f}, shvi_p2u(&sx), shvi_p2u(&sy)) &&
+                        sx >= 0.03f && sx <= 0.97f && sy >= 0.04f && sy <= 0.96f) return;
+                    const float dx = pos.x - activeCamPos.x, dy = pos.y - activeCamPos.y;
+                    const auto marker = coop_tracking::edge_marker(dx * camRx + dy * camRy, dx * camFx + dy * camFy);
+                    std::string label = tag;
+                    if (withDistance && finite(ppos)) label += " " + coop_tracking::distance_text(std::sqrt(dist_sq(ppos, pos)));
+                    coop_tracking::append_edge_arrow(reticles, marker, color, label);
+                };
+                append_offscreen(player, {90, 235, 255, 245}, "P1", false);
+                float warnY = 0.085f;
+                for (const auto& c : clones) {
+                    if (c.slotId >= 3) continue;
+                    append_offscreen(c.actor, kCloneColors[c.slotId], kCloneTags[c.slotId], true);
+                    if (!valid(c.actor) || !finite(ppos)) continue;
+                    const Vec3 cp = A::GET_ENTITY_COORDS(c.actor, true);
+                    const float meters = finite(cp) ? std::sqrt(dist_sq(ppos, cp)) : 0.0f;
+                    if (meters <= 80.0f) continue;
+                    std::string warn = std::string(kCloneTags[c.slotId]) + " is far away: " + coop_tracking::distance_text(meters);
+                    shvi::ui::DrawCmd text{};
+                    text.kind = shvi::ui::DrawCmd::Text;
+                    text.x = 0.5f;
+                    text.y = warnY;
+                    text.scale = 0.28f;
+                    text.font = shvi::ui::font::Bold;
+                    text.color = kCloneColors[c.slotId];
+                    text.align = shvi::ui::Align::Center;
+                    text.text = std::move(warn);
+                    reticles.push_back(std::move(text));
+                    warnY += 0.03f;
                 }
             }
 

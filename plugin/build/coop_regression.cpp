@@ -58,6 +58,25 @@ int main() {
         "Movement must wait for the take-off and for as long as the clone is in the air or climbing.");
     expect(!jump_still_running(400, false) && !jump_still_running(2000, true),
         "Movement must resume after landing, and after two seconds at most.");
+    {
+        namespace T = coop_tracking;
+        const auto ahead = T::edge_marker(0.0f, 10.0f), behind = T::edge_marker(0.0f, -10.0f);
+        const auto right = T::edge_marker(10.0f, 0.0f), behindLeft = T::edge_marker(-3.0f, -10.0f);
+        expect(ahead.y < 0.1f && std::fabs(ahead.x - 0.5f) < 1e-3f, "a player ahead gets an arrow at the top");
+        expect(behind.y > 0.9f && std::fabs(behind.x - 0.5f) < 1e-3f, "a player behind gets an arrow at the bottom");
+        expect(right.x > 0.9f && std::fabs(right.y - 0.5f) < 1e-3f, "a player on the right gets an arrow on the right");
+        expect(behindLeft.y > 0.9f && behindLeft.x < 0.5f, "behind and left stays bottom left, not mirrored");
+        expect(T::distance_text(42.4f) == "42 m" && T::distance_text(1234.0f) == "1.2 km" &&
+               T::distance_text(-1.0f) == "0 m", "distance text");
+        const Vec3 center{0, 0, 0, 0};
+        const std::vector<Vec3> close{{1, 0, 0, 0}, {-1, 0, 0, 0}}, wide{{20, 0, 0, 0}, {-20, 0, 0, 0}};
+        const float nearD = T::frame_distance(close, center, 0.0f, 0.4f, 55.0f, T::kAspect, 0.8f);
+        const float farD = T::frame_distance(wide, center, 0.0f, 0.4f, 55.0f, T::kAspect, 0.8f);
+        expect(farD > nearD * 10.0f && farD > 20.0f, "framing backs away as the players spread");
+        // a point at the computed distance projects exactly on the margin
+        const float tanH = std::tan(55.0f * 0.5f * 3.14159265f / 180.0f) * 0.8f * T::kAspect;
+        expect(std::fabs(20.0f / farD - tanH) < 1e-3f, "framing puts the outermost player on the margin");
+    }
     expect(test_input_page(), "The plugin must use a supported, coherent host input page and update its route.");
     const auto pad = host_gamepad({0x0000800100ff1020, 0x7fff0000});
     expect(pad.wButtons == (kXInputLeftThumb | kXInputY) &&

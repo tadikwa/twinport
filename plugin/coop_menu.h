@@ -14,7 +14,7 @@ enum class Operation {
     Create, Remove, Revive, Assign, AssignProtagonist, Reunite, Camera, Transfer, SetTestingTarget,
     ToggleAppearance, BorrowNearby, BorrowAimed, BorrowQuickNearest, SetCloneCharacter,
     CopyWeaponsToClone, CopyWeaponsToAll, CycleCloneWeapon, SetCloneWeapon,
-    ToggleClonePickups, ToggleSharePickups
+    ToggleClonePickups, ToggleSharePickups, CameraStyle, ToggleMarkers
 };
 enum class SlotState { Empty, Creating, Active, Failed };
 
@@ -74,6 +74,8 @@ struct View {
     bool hasClones = false;
     bool cameraAvailable = false;
     bool cameraSelected = false;
+    std::string cameraStyle;
+    bool markersEnabled = true;
     bool borrowingEnabled = true;
     bool aimAvailable = false;
     bool clonePickupsEnabled = true;
@@ -86,6 +88,7 @@ struct View {
         return protagonist == other.protagonist && protagonistDevices == other.protagonistDevices &&
             clones == other.clones && hasClones == other.hasClones &&
             cameraAvailable == other.cameraAvailable && cameraSelected == other.cameraSelected &&
+            cameraStyle == other.cameraStyle && markersEnabled == other.markersEnabled &&
             borrowingEnabled == other.borrowingEnabled && aimAvailable == other.aimAvailable &&
             clonePickupsEnabled == other.clonePickupsEnabled &&
             sharePickupsEnabled == other.sharePickupsEnabled &&
@@ -232,13 +235,23 @@ public:
             {Operation::ToggleAppearance});
         appearance.Section("To test: open Clone X -> Change appearance (NPC)");
         appearance.Section("Enter / A confirms. Backspace / B cancels.");
+        // One root row, so the root icons keep their rows
+        auto& camera = menu_->AddPage("Camera & markers");
+        root.Submenu("Camera & markers", camera)
+            .Tag(view.cameraSelected ? view.cameraStyle : "Off", view.cameraSelected ? kTagOn : kTagMuted);
         if (view.cameraAvailable) {
-            Button(root, "Dynamic camera", {Operation::Camera})
+            Button(camera, "Dynamic camera", {Operation::Camera})
                 .Tag(view.cameraSelected ? "On" : "Off", view.cameraSelected ? kTagOn : kTagMuted)
                 .Hint("Enter or Ctrl+6 toggles the dynamic camera");
+            Button(camera, "Camera style", {Operation::CameraStyle})
+                .Tag(view.cameraStyle, kStatus)
+                .Hint("Classic, Smart (frames everyone, avoids walls) or Aerial (from above)");
         } else {
-            root.Section("Dynamic camera unavailable");
+            camera.Section("Dynamic camera unavailable");
         }
+        Button(camera, "Player markers", {Operation::ToggleMarkers})
+            .Tag(view.markersEnabled ? "On" : "Off", view.markersEnabled ? kTagOn : kTagMuted)
+            .Hint("Map blips, arrows for players off screen, distance warning");
 
         auto& testing = menu_->AddPage("Testing");
         testingRootIndex_ = static_cast<int>(root.Items().size());
