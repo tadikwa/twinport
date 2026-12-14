@@ -1,4 +1,4 @@
-TwinPort 0.3.0 - local co-op for GTA VI on VODKA
+TwinPort 0.3.1 - local co-op for GTA VI on VODKA
 ================================================
 
 1. Unzip this TwinPort folder into your VODKA folder (the one with vodka.exe).
@@ -8,7 +8,7 @@ TwinPort 0.3.0 - local co-op for GTA VI on VODKA
 TwinPort is not code-signed: if Windows SmartScreen warns, click
 "More info" then "Run anyway".
 
-Works with VODKA 0.7.1 only, with the game build VODKA already runs.
+Works with VODKA 0.7.2 only, with the game build VODKA already runs.
 Open the VODKA launcher once before, so it knows your game folder.
 
 The first time, TwinPort copies the shader files from your VODKA folder and
@@ -20,7 +20,8 @@ Controllers
 - Test & Configure in TwinPort shows each controller live, lets you swap
   players and tests vibration.
 - In game, F8 or L3 + R3 opens the co-op menu (more players, weapons,
-  character, camera, remove a player).
+  character, camera, remove a player). RB + D-Pad Left stays free for
+  Kerosene.
 
 Player 2 on an Xbox controller
   Left stick       move, or steer a vehicle
@@ -34,7 +35,7 @@ Player 2 on an Xbox controller
 
 Other mods
 - Tick "Load external mods" in TwinPort to load your VODKA mods folder in
-  co-op. Kerosene is not verified with TwinPort 0.3.0 yet.
+  co-op. Kerosene is not verified with TwinPort 0.3.1 yet.
 - Use one camera mod at a time.
 
 Back to solo or uninstall

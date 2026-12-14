@@ -4,11 +4,11 @@ labels: [bug]
 body:
   - type: input
     id: version
-    attributes: {label: TwinPort version, description: "Help > About", placeholder: "0.3.0"}
+    attributes: {label: TwinPort version, description: "Help > About", placeholder: "0.3.1"}
     validations: {required: true}
   - type: input
     id: vodka
-    attributes: {label: VODKA version, description: "Shown next to Target runtime in TwinPort", placeholder: "0.7.1"}
+    attributes: {label: VODKA version, description: "Shown next to Target runtime in TwinPort", placeholder: "0.7.2"}
     validations: {required: true}
   - type: input
     id: controllers

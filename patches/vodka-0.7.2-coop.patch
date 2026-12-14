@@ -1,5 +1,5 @@
 diff --git a/apps/larp/build.rs b/apps/larp/build.rs
-index 598ca83..a12cca6 100644
+index bf8c9d1..cfb4c4f 100644
 --- a/apps/larp/build.rs
 +++ b/apps/larp/build.rs
 @@ -36,6 +36,7 @@ fn main() {
@@ -103,7 +103,7 @@ index 78ce9e1..6ced3ea 100644
          })
          .collect();
 diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
-index 2ad8fab..3f90329 100644
+index ff83a0a..ad538dc 100644
 --- a/apps/larp/src/run.rs
 +++ b/apps/larp/src/run.rs
 @@ -27,6 +27,13 @@ pub fn run(
@@ -128,7 +128,7 @@ index 2ad8fab..3f90329 100644
      crate::hooks::turn_limit(&hash, image.base());
      crate::hooks::population(&hash, image.base());
      crate::hooks::aim_vignette(&hash, image.base());
-@@ -334,6 +340,19 @@ pub fn run(
+@@ -333,6 +339,19 @@ pub fn run(
      larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
          late.load(file, show).map_err(|e| format!("{e:#}"))
      }));
@@ -382,7 +382,7 @@ index fc1389b..f768bc5 100644
      match ensure() {
          Outcome::NotHere(why) => tracing::debug!(why, "NVIDIA driver profile: nothing set, no NVAPI driver settings here"),
 diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
-index 4c4d8b0..32a783a 100644
+index cc3769c..8bdde89 100644
 --- a/crates/larp-hle/src/modules/gameinput.rs
 +++ b/crates/larp-hle/src/modules/gameinput.rs
 @@ -31,6 +31,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
@@ -408,7 +408,7 @@ index 4c4d8b0..32a783a 100644
  mod script;
  mod sdl;
  mod stats;
-@@ -1677,6 +1686,7 @@ impl Hub {
+@@ -1709,6 +1718,7 @@ impl Hub {
              stats::poll_host(wait, typed.elapsed());
              (pads, host_ids, ps_slots, keys, scripted, script_b)
          };
@@ -416,7 +416,7 @@ index 4c4d8b0..32a783a 100644
          auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
          {
              let mut targets = lock(&self.motor_targets);
-@@ -1687,14 +1697,31 @@ impl Hub {
+@@ -1719,14 +1729,31 @@ impl Hub {
                      tracing::info!(active, "native PlayStation input");
                  }
              }
@@ -453,7 +453,7 @@ index 4c4d8b0..32a783a 100644
          if let Some(input) = activity {
              note_input(input);
              menumouse::on_pad_activity();
-@@ -1706,14 +1733,14 @@ impl Hub {
+@@ -1738,14 +1765,14 @@ impl Hub {
          stats::host_pads(&pads, now());
          #[cfg(feature = "diagnostics")]
          let keys = record_keys(keys);
@@ -470,7 +470,7 @@ index 4c4d8b0..32a783a 100644
          stats::polled();
          self.deliver(events);
      }
-@@ -1756,7 +1783,7 @@ impl Hub {
+@@ -1788,7 +1815,7 @@ impl Hub {
  impl State {
      /// A poll's state for the two devices: `pad` the host's pads joined,
      /// `keys` the keyboard's.
@@ -479,7 +479,7 @@ index 4c4d8b0..32a783a 100644
          let now = now();
          let mut events = std::mem::take(&mut self.pending);
          // One hold decision covers the whole poll. Keep sampling the mouse to
-@@ -1768,8 +1795,9 @@ impl State {
+@@ -1800,8 +1827,9 @@ impl State {
          // when it is on (`mnk`), with a host pad or without; else the fixed
          // table's keys until a host pad has pressed something (with a pad
          // in the user's hands the keyboard is a keyboard).
@@ -490,7 +490,7 @@ index 4c4d8b0..32a783a 100644
              Some(sample) => (sample.pad, sample.retain_taps),
              None if HOST_PAD_USED.load(Ordering::Relaxed) => (PadState::default(), false),
              None => (fallback(&keys), false),
-@@ -1778,7 +1806,9 @@ impl State {
+@@ -1810,7 +1838,9 @@ impl State {
              note_input(LastInput::KeyboardMouse);
          }
          let typed = self.taps.poll(typed, retain_taps, now);
@@ -695,10 +695,10 @@ index 0000000..3ec1cf8
 +    }
 +}
 diff --git a/crates/larp-hle/src/modules/gameinput/mnk.rs b/crates/larp-hle/src/modules/gameinput/mnk.rs
-index 6818b21..1c6f8e7 100644
+index 0c91d48..b7aac36 100644
 --- a/crates/larp-hle/src/modules/gameinput/mnk.rs
 +++ b/crates/larp-hle/src/modules/gameinput/mnk.rs
-@@ -2295,7 +2295,7 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
+@@ -2413,7 +2413,7 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
      let hwnd = unsafe { wm::GetForegroundWindow() };
      let mut pid = 0;
      unsafe { wm::GetWindowThreadProcessId(hwnd, &mut pid) };
@@ -707,7 +707,7 @@ index 6818b21..1c6f8e7 100644
          crate::mouselook::set_captured(hwnd, false);
          crate::mouselook::set_right_stick_override(false);
          crate::mouselook::set_stick_routed(false);
-@@ -2790,7 +2790,7 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam:
+@@ -2916,7 +2916,7 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam:
                          }
                          tracing::info!(unlocked, "mouse and keyboard: cursor lock toggled (F6)");
                      }
@@ -717,10 +717,10 @@ index 6818b21..1c6f8e7 100644
                          let _ = set_vehicle_auto_center_mode(next);
                      }
 diff --git a/crates/larp-hle/src/native_actions.rs b/crates/larp-hle/src/native_actions.rs
-index d53fada..a58f5e1 100644
+index 3b3b844..ce72531 100644
 --- a/crates/larp-hle/src/native_actions.rs
 +++ b/crates/larp-hle/src/native_actions.rs
-@@ -1743,6 +1743,7 @@ fn vk_down(vk: u8) -> bool {
+@@ -1747,6 +1747,7 @@ fn vk_down(vk: u8) -> bool {
  unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool, vehicle_seated: bool) {
      let in_world = in_world
          && cfg.enabled

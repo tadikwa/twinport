@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 (not released yet)
+
+TwinPort follows VODKA 0.7.2. VODKA 0.7.1 is no longer supported.
+
+- VODKA 0.7.2 core with the same co-op patch (controller routing, ScriptHook VI start, shared camera, deferred external mods).
+- Clear message if your VODKA folder lacks the new 0.7.2 shader binding files (the old 0.7.1 updater skips them).
+- The co-op menu opens with F8 or L3 + R3 only: RB + D-Pad Left is left to Kerosene.
+- Buttons still held when the co-op menu closes no longer reach the game or the other players.
+
 ## 0.3.0 (2026-12-14)
 
 TwinPort becomes what it was made for: local co-op for GTA VI on VODKA 0.7.1. VODKA 0.7.0 is no longer supported.

@@ -1,4 +1,4 @@
-# Stage the TwinPort package. It supports VODKA 0.7.1 only: payload\0.7.1 and its versions.json entry.
+# Stage the TwinPort package. It supports VODKA 0.7.2 only: payload\0.7.2 and its versions.json entry.
 param(
     [Parameter(Mandatory = $true)][string]$Destination,
     # The official vodka-win64.zip, or an unmodified folder extracted from it.
@@ -12,10 +12,10 @@ param(
 )
 . "$PSScriptRoot\common.ps1"
 
-$VodkaVersion = '0.7.1'
+$VodkaVersion = '0.7.2'
 # The official vodka-win64.zip, and its vodka.exe to accept an extracted folder instead.
-$UpstreamSha256 = '6A71A72E4FF896DDA4811592E2CF4F1107B3929305F9E206E0D177A18BF158FF'
-$releases = @{ 'BEEED5C182CEB16B501BD7661A7FD0D35A83AB5BC13F46F888CE18E9DFB32D6F' = $VodkaVersion }
+$UpstreamSha256 = '1409B689D96A380BB0B36298226E581EB538212732CCAE8A753325F211E23760'
+$releases = @{ '67E17F06BF85B15328FCFB97B35B876DB046D1CAAD3280DAC6B161842B96CCC4' = $VodkaVersion }
 if (!$UpstreamZip -eq !$UpstreamDir) { throw 'Pass -UpstreamZip or -UpstreamDir.' }
 if ($UpstreamZip) { Assert-Digest $UpstreamZip $UpstreamSha256 }
 $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)

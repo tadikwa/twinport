@@ -1273,7 +1273,7 @@ struct GamepadMenuPoller {
 
     GamepadMenuEvents poll(const XInputState padStates[4], const bool padConnected[4],
                            const WinMmPadInfo winmm[kMaxWinMmPads], std::uint64_t now,
-                           bool dpadOnlyNav = false, bool allowShoulderShortcut = true) {
+                           bool dpadOnlyNav = false) {
         bool toggle = false, up = false, down = false, left = false, right = false, select = false, back = false;
         for (int s = 0; s < 4; ++s) {
             if (!padConnected[s]) continue;
@@ -1281,9 +1281,8 @@ struct GamepadMenuPoller {
             const std::uint16_t b = gp.wButtons;
             const float lx = normalize_stick(gp.sThumbLX, kXInputLeftDeadzone);
             const float ly = normalize_stick(gp.sThumbLY, kXInputLeftDeadzone);
-            // External mods can reserve RB+D-Pad Left. L3+R3 always opens co-op.
-            toggle |= (allowShoulderShortcut && (b & kXInputRightShoulder) && (b & kXInputDpadLeft)) ||
-                      (((b & kXInputLeftThumb) != 0) && ((b & kXInputRightThumb) != 0));
+            // L3+R3 only: RB+D-Pad Left belongs to Kerosene.
+            toggle |= ((b & kXInputLeftThumb) != 0) && ((b & kXInputRightThumb) != 0);
             up     |= ((b & kXInputDpadUp) != 0) || (!dpadOnlyNav && ly > 0.55f);
             down   |= ((b & kXInputDpadDown) != 0) || (!dpadOnlyNav && ly < -0.55f);
             left   |= ((b & kXInputDpadLeft) != 0) || ((b & kXInputLeftShoulder) != 0) || (!dpadOnlyNav && lx < -0.55f);
@@ -1304,8 +1303,7 @@ struct GamepadMenuPoller {
             const bool povDown  = povActive && (pov >= 13500 && pov <= 22500);
             const bool povLeft  = povActive && (pov >= 22500 && pov <= 31500);
             // DS4/DualSense: bit1=Cross, bit2=Circle, bit4=L1, bit5=R1, bit10=L3, bit11=R3
-            toggle |= (allowShoulderShortcut && (b & (1u << 5)) && povLeft) ||
-                      (((b & (1u << 10)) != 0) && ((b & (1u << 11)) != 0));
+            toggle |= ((b & (1u << 10)) != 0) && ((b & (1u << 11)) != 0);
             up     |= povUp || (!dpadOnlyNav && ly > 0.55f);
             down   |= povDown || (!dpadOnlyNav && ly < -0.55f);
             left   |= povLeft || ((b & (1u << 4)) != 0) || (!dpadOnlyNav && lx < -0.55f);
@@ -2435,6 +2433,8 @@ void run(void*) {
     bool prevVehToggle[static_cast<int>(InputDevice::Count)]{};
     bool prevWeaponCycle[static_cast<int>(InputDevice::Count)]{};
     bool prevInteract[static_cast<int>(InputDevice::Count)]{};
+    bool menuWasBlocking = false;
+    bool menuReleaseGuard = false;
     PassengerEntry passengerEntry;
     bool primaryEnterWasDown = false;
     const bool legacyDemo = g_demoEnabled && !menuAvailable;
@@ -2691,7 +2691,7 @@ void run(void*) {
         };
 
         const GamepadMenuEvents padMenuEv = padMenu.poll(
-            padStates, padConnected, winmmPads, tNow, menu.IsOnTestingPage(), !externalModsEnabled);
+            padStates, padConnected, winmmPads, tNow, menu.IsOnTestingPage());
         const bool toggleMenu = g_reqToggleMenu.exchange(false) || padMenuEv.toggleMenu;
         if (toggleMenu) appearanceRequest.reset();
         if (toggleMenu && !menuAvailable) set_status("Co-op menu requires the ScriptHook overlay");
@@ -3115,6 +3115,22 @@ void run(void*) {
         }
         const bool testingLiveControl = menu.IsOpen() && menu.IsOnTestingPage();
         const bool menuBlocksGameplay = menu.IsOpen() && !testingLiveControl;
+        // Buttons still held when the menu closes (B, A, L3+R3, Enter) must not reach the game or a clone.
+        if (menuWasBlocking && !menuBlocksGameplay) {
+            menuReleaseGuard = true;
+            std::fill(std::begin(prevJump), std::end(prevJump), true);
+            std::fill(std::begin(prevVehToggle), std::end(prevVehToggle), true);
+            std::fill(std::begin(prevWeaponCycle), std::end(prevWeaponCycle), true);
+            std::fill(std::begin(prevInteract), std::end(prevInteract), true);
+        }
+        menuWasBlocking = menuBlocksGameplay;
+        if (menuReleaseGuard) {
+            bool held = key_down(shvi::ui::vk::Return) || key_down(shvi::ui::vk::Back) || key_down(kVkF8);
+            for (int s = 0; s < 4; ++s) held |= padConnected[s] && padStates[s].Gamepad.wButtons != 0;
+            for (int j = 0; j < kMaxWinMmPads; ++j) held |= winmmPads[j].connected && winmmPads[j].state.dwButtons != 0;
+            menuReleaseGuard = held;
+        }
+        const bool muteForMenu = menuBlocksGameplay || menuReleaseGuard;
 
         if (g_reqCycleDemo.exchange(false) && g_demoEnabled) {
             if (clones.empty() || !has_main_device()) {
@@ -3137,7 +3153,7 @@ void run(void*) {
             });
             if (anyCloneUsesKeyboard || protagonistDevice != InputDevice::None) {
                 autoProtUsesKeyboard = false;
-            } else if (!menuBlocksGameplay && !g_demoTarget && !appearanceRequest) {
+            } else if (!muteForMenu && !g_demoTarget && !appearanceRequest) {
                 if (pad_gameplay_active(primaryPad, padStates, padConnected)) {
                     autoProtUsesKeyboard = false;
                 } else if (keyboard_gameplay_active()) {
@@ -3146,7 +3162,7 @@ void run(void*) {
             }
 
             auto route = coop_input::Route::Muted;
-            if (!menuBlocksGameplay && !g_demoTarget) {
+            if (!muteForMenu && !g_demoTarget) {
                 if (primaryPad == InputDevice::Keyboard || autoProtUsesKeyboard) {
                     route = coop_input::Route::Keyboard;
                 } else {
@@ -3157,7 +3173,7 @@ void run(void*) {
                     }
                 }
             }
-            const bool solo = clones.empty() && pendingSpawns.empty() && !menuBlocksGameplay && !g_demoTarget;
+            const bool solo = clones.empty() && pendingSpawns.empty() && !muteForMenu && !g_demoTarget;
             inputBridge.SetRoute(solo ? coop_input::Route::Legacy : route);
         }
 
@@ -4045,7 +4061,7 @@ void run(void*) {
             const InputDevice device = legacyDemo
                 ? demo_device(c.slotId, g_demoTarget, primaryPad, clones)
                 : g_demoTarget == c.slotId + 1 ? primaryPad : c.device;
-            CloneInput in = menuBlocksGameplay || device == InputDevice::None ? CloneInput{} :
+            CloneInput in = muteForMenu || device == InputDevice::None ? CloneInput{} :
                 read_device_input(device, padStates, padConnected, winmmPads, prevJump, prevVehToggle, prevWeaponCycle, prevInteract);
             if (appearanceRequest && device == InputDevice::Keyboard) {
                 in.aim = false;

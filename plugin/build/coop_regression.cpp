@@ -98,14 +98,12 @@ int main() {
     expect(!held.jumpPressed && !held.vehTogglePressed && !held.interactPressed && !held.weaponCyclePressed,
         "Holding a context button must not reissue its action on every tick.");
     gameplayPads[0].Gamepad.wButtons = kXInputRightShoulder | kXInputDpadLeft;
-    GamepadMenuPoller standardMenu, externalMenu;
-    expect(standardMenu.poll(gameplayPads, gameplayConnected, legacyPads, 10).toggleMenu,
-        "The existing shoulder shortcut must remain available when external mods are off.");
-    expect(!externalMenu.poll(gameplayPads, gameplayConnected, legacyPads, 10, false, false).toggleMenu,
-        "External mods must be able to reserve the shoulder shortcut.");
+    GamepadMenuPoller standardMenu;
+    expect(!standardMenu.poll(gameplayPads, gameplayConnected, legacyPads, 10).toggleMenu,
+        "RB+D-Pad Left belongs to Kerosene and must never open co-op.");
     gameplayPads[0].Gamepad.wButtons = kXInputLeftThumb | kXInputRightThumb;
-    expect(externalMenu.poll(gameplayPads, gameplayConnected, legacyPads, 20, false, false).toggleMenu,
-        "Clicking both sticks must open co-op even when external mods are on.");
+    expect(standardMenu.poll(gameplayPads, gameplayConnected, legacyPads, 20).toggleMenu,
+        "Clicking both sticks must open co-op.");
     for (std::size_t slot = 0; slot < kControllerSlots.size(); ++slot) {
         expect(input_preference_device(input_preference_value(kControllerSlots[slot], false)) == kControllerSlots[slot],
             "Saved controller numbers must round-trip in physical host order.");
@@ -299,6 +297,6 @@ int main() {
     menuPads[0].Gamepad.wButtons = kXInputRightShoulder | kXInputDpadLeft;
     menuPads[0].Gamepad.sThumbLY = 30000;
     const auto ev4 = poller.poll(menuPads, menuConn, joy, 1500, true);
-    expect(ev4.toggleMenu && !ev4.up, "RB+D-Pad Left must toggle menu and Left Stick must be ignored in Testing live control.");
+    expect(!ev4.toggleMenu && !ev4.up, "RB+D-Pad Left is Kerosene's: it must not toggle the menu, and Left Stick must be ignored in Testing live control.");
     std::puts("All co-op regression checks passed.");
 }
