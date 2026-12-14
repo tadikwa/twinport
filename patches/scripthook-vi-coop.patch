@@ -98,6 +98,25 @@ diff --git a/samples/trainer/trainer.hpp b/samples/trainer/trainer.hpp
              EndWatch();
              return;
          }
+@@ -905,13 +908,15 @@ private:
+     Retry retry_;
+     void ScheduleRetry(bool ped, ModelKey model) {
+         if (!retry_.active || retry_.model != model || retry_.ped != ped) retry_ = Retry{true, ped, model, 0, 0};
+-        if (++retry_.attempts > 30) {
+-            Log("trainer: creation still refused after 30 tries (model, position or no owning script on any thread)");
++        if (++retry_.attempts > 60) {
++            Log("trainer: creation still refused after 60 tries (model, position or no owning script on any thread)");
+             retry_.active = false;
+             EndWatch();
+             return;
+         }
+-        retry_.next = ctx_.nowMs + 100;
++        // Ticks borrow two script threads in turn; only the main story one may own a clone (TwinPort 0.5.0 four-player
++        // run: a fixed 100 ms always landed on the other one). Odd tries go again on the very next tick, even ones wait.
++        retry_.next = retry_.attempts % 2 ? ctx_.nowMs : ctx_.nowMs + 100;
+         watch_.task = 0;
+         if (retry_.attempts == 1 || retry_.attempts % 10 == 0) {
+             char m[128];
 diff --git a/sdk/include/shvi/ui.hpp b/sdk/include/shvi/ui.hpp
 --- a/sdk/include/shvi/ui.hpp
 +++ b/sdk/include/shvi/ui.hpp

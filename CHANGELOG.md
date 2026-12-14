@@ -11,6 +11,7 @@ TwinPort 0.5.0 runs on VODKA 0.7.3 only. It changes the launcher and the in-game
 - Player 1 takes damage from other people normally again once every other player has left.
 - Players 2 to 4 no longer turn a story mission character into an ordinary one.
 - Plugging in a second controller no longer lets its START open the game's pause menu when that player joins.
+- Players 3 and 4 join on the first try again when they press START right after the previous player: a refused creation is now tried again on the next tick, where the game accepts it.
 
 Known limitations
 
