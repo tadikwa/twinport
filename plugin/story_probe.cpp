@@ -2933,7 +2933,7 @@ void run(void*) {
                 view.testingAvailable = view.testingEnabled && has_main_device() && view.hasClones;
                 view.testingTargetIndex = g_demoTarget;
                 view.languageGeneration = twinport_i18n::catalog().generation();
-                view.testingTarget = g_demoTarget ? trf("menu.clone", "Clone {0}", {std::to_string(g_demoTarget)}) : tr("menu.protagonist", "Protagonist");
+                view.testingTarget = g_demoTarget ? trf("menu.clone", "Player {0}", {std::to_string(g_demoTarget + 1)}) : tr("menu.protagonist", "Player 1");
                 struct StorySkinDef { std::uint32_t hash; const char* name; };
                 static constexpr StorySkinDef kStorySkins[] = {
                     {0xD058819Fu, "Lucia"},
@@ -3000,7 +3000,7 @@ void run(void*) {
                         if (!is_device_available(device, padConnected, winmmPads)) continue;
                         const bool available = can_assign(slot, device);
                         auto label = device_label(device);
-                        if (!available) label += device == primaryPad ? tr("device.taken_p1", " - protagonist") : tr("device.taken", " - in use");
+                        if (!available) label += device == primaryPad ? tr("device.taken_p1", " - player 1") : tr("device.taken", " - in use");
                         row.devices.push_back({static_cast<int>(device), std::move(label), available});
                     }
                     row.devices.push_back({static_cast<int>(InputDevice::None), tr("device.unassigned", "Unassigned"), true});

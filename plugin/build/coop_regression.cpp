@@ -193,7 +193,7 @@ int main() {
         std::filesystem::remove_all(dir, error);
     }
     const auto borrow = coop_menu::Menu::AppearancePrompt(1, "Aim at an NPC");
-    expect(borrow[1].text == "Borrow appearance for Clone 2", "Confirmation must name the receiving clone.");
+    expect(borrow[1].text == "Borrow appearance for Player 3", "Confirmation must name the receiving player.");
     shvi_api api{};
     api.size = sizeof(api);
     api.native_init = native_init;
