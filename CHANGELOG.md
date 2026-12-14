@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-14)
 
 TwinPort becomes what it was made for: local co-op for GTA VI on VODKA 0.7.1. VODKA 0.7.0 is no longer supported.
 
@@ -8,7 +8,7 @@ TwinPort becomes what it was made for: local co-op for GTA VI on VODKA 0.7.1. VO
 - Drop-in: a free controller pressing START joins as the next player, and the shared camera turns on.
 - First launch completes the install from the user's VODKA folder and downloads the pinned ScriptHook VI native table, all checked by SHA-256.
 - The launcher always opens on Co-op, keeps the "click Play in VODKA" hint in view, and runs its scripts even from a downloaded ZIP (Mark of the Web).
-- English messages throughout. Kerosene 0.11.0 works alongside with "Load external mods".
+- English messages throughout. "Load external mods" keeps your VODKA mods in co-op (Kerosene not verified with 0.3.0 yet).
 - The console demo leaves the download; the generic kit moves to `kit/`.
 - Punk accent: red lightning bolts in the banner, new social preview.
 
