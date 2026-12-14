@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (not released yet)
+## 0.5.0
 
 TwinPort 0.5.0 runs on VODKA 0.7.3 only. It changes the launcher and the in-game plugin; `vodka-coop.exe` and `shvi_core.dll` are the 0.4.0 binaries.
 
