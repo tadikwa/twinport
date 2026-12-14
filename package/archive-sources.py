@@ -1,4 +1,4 @@
-"""Write the complete corresponding source ZIP of a TwinPort release (see BUILD.md).
+"""Write the complete corresponding source ZIP of a TwinPort release (see docs/BUILD.md).
 
 Usage: python -I package/archive-sources.py <work> <output.zip>
 <work> holds the prepared checkouts the release was built from: vodka-071/

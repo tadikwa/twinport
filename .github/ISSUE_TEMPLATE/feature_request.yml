@@ -1,5 +1,5 @@
 name: Feature request
-description: An idea that fits a small, dependency-free kit
+description: An idea for TwinPort
 labels: [enhancement]
 body:
   - type: textarea

@@ -1,18 +1,22 @@
 name: Bug report
-description: Something does not work as described
+description: TwinPort does not work as described
 labels: [bug]
 body:
   - type: input
     id: version
-    attributes: {label: Version, description: "Help → About", placeholder: "0.1.0"}
+    attributes: {label: TwinPort version, description: "Help > About", placeholder: "0.3.0"}
+    validations: {required: true}
+  - type: input
+    id: vodka
+    attributes: {label: VODKA version, description: "Shown next to Target runtime in TwinPort", placeholder: "0.7.1"}
     validations: {required: true}
   - type: input
     id: controllers
-    attributes: {label: Controllers, description: "Model and connection (USB, Bluetooth, remote play, remapping tool…)"}
+    attributes: {label: Controllers, description: "Model and connection (USB, Bluetooth, Parsec, remapping tool...)"}
+  - type: input
+    id: mods
+    attributes: {label: Other mods, description: "Load external mods on or off, and which mods (Kerosene version...)"}
   - type: textarea
     id: what
-    attributes: {label: What happened, description: "Steps, what you expected, what you saw. A screenshot helps."}
+    attributes: {label: What happened, description: "Steps, what you expected, what you saw. A screenshot of the TwinPort window helps. Remove personal paths first."}
     validations: {required: true}
-  - type: input
-    id: game
-    attributes: {label: Game or engine, description: "Which game or engine reads twinport.cfg, if any (the demo counts)"}

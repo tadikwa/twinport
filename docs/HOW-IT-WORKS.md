@@ -1,0 +1,46 @@
+# How TwinPort works
+
+## What the download holds
+
+`TwinPort.exe`, a patched VODKA 0.7.1 core (`payload\0.7.1\vodka-coop.exe`), a patched ScriptHook VI core, the co-op plugin, the install scripts (`app\`) and the licenses. No game file, no save and no file from the VODKA release.
+
+## The first Play
+
+TwinPort completes itself the first time you click Play, and checks every file against a fixed SHA-256:
+
+- it copies VODKA's own shader replacements and graphics runtimes from your VODKA folder;
+- it downloads the ScriptHook VI native table (1.2 MB) from a pinned commit of [scripthook-vi](https://github.com/modpapi/scripthook-vi).
+
+If a check or the download fails, VODKA stays in Solo.
+
+## What it changes
+
+One setting of the VODKA launcher: which core it starts (`paths.larpExe` in `launcher-config.json`). Solo points it to your own `vodka.exe`, Co-op to TwinPort's core. Your saves, settings, caches and mods stay where they are.
+
+TwinPort only accepts the official VODKA 0.7.1 `vodka.exe`, recognised by its SHA-256, and the game build its co-op core was made for. Anything else is refused before the game starts.
+
+## Updating VODKA
+
+The VODKA launcher updates the folder of the core it is set to start. Choose **Solo** in TwinPort before updating VODKA, so the update goes to your VODKA folder. A new VODKA version needs a new TwinPort.
+
+If TwinPort says "VODKA version not supported" right after an update, check that `vodka.exe` in your VODKA folder is the one from the official 0.7.1 release. If it is not, unzip the official `vodka-win64.zip` over your VODKA folder: your settings and saves live in `%APPDATA%\app.skuza.vodka` and are not touched.
+
+## Files
+
+| Where | What |
+|-------|------|
+| `TwinPort\versions.json` | Fingerprint of the supported `vodka.exe` |
+| `TwinPort\payload\0.7.1\` | Co-op core, ScriptHook VI, plugin, and what the first Play copies |
+| `TwinPort\coop-input.cfg` | Controller assignment written by Test & Configure |
+| `TwinPort\coop-input-live.txt` | What the plugin sees in game |
+
+## This repository
+
+| Folder | What | License |
+|--------|------|---------|
+| `launcher/` | `TwinPort.exe` | MIT |
+| `plugin/` | The co-op plugin, a port of 4PlayersCoop | GPL-3.0-or-later |
+| `patches/` | Changes to VODKA, ScriptHook VI and MinHook | GPL-3.0-or-later |
+| `package/` | Install, check and switch scripts, release staging | GPL-3.0-or-later |
+| `kit/` | The generic controller kit from TwinPort 0.1 | MIT |
+| `docs/` | This page and the [build guide](BUILD.md) | |
