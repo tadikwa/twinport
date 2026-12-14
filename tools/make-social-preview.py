@@ -1,7 +1,8 @@
 """Draw the 1280x640 GitHub social preview in the app's style (rain, block title, grid).
 
 Original art only: no font file, no game image. Same seed = same PNG.
-Usage: python tools/make-social-preview.py OUT.png [--title T] [--subtitle S] [--footer F]
+Usage: python tools/make-social-preview.py OUT.png [--title T] [--subtitle S] [--footer F] [--punk]
+--punk adds the red accent of the launcher: two bolts beside the title and a red frame on the footer.
 """
 
 import argparse
@@ -31,6 +32,19 @@ GLYPHS = {  # 5x7, rows top to bottom
 }
 
 
+BOLT = ["   XXXXX", "  XXXXX ", "  XXXX  ", " XXXX   ", " XXXXXXX", "   XXXX ",
+        "  XXXX  ", "  XXX   ", " XXX    ", " XX     ", "XX      ", "X       "]  # same as the launcher
+
+
+def bolt(d, x, y, scale, mirror):
+    for shade, (dx, color) in enumerate(((scale // 3, (88, 0, 0)), (0, (208, 24, 24)))):
+        for r, row in enumerate(BOLT):
+            for c in range(8):
+                if row[7 - c if mirror else c] == "X":
+                    px, py = x + c * scale + dx, y + r * scale + dx
+                    d.rectangle([px, py, px + scale - 1, py + scale - 1], fill=color)
+
+
 def text_width(s, block):
     return len(s) * 6 * block - block
 
@@ -53,6 +67,9 @@ def main():
     p.add_argument("--title", default="TWINPORT")
     p.add_argument("--subtitle", default="LOCAL CO-OP KIT")
     p.add_argument("--footer", default="TWO CONTROLLERS. ONE WORLD.")
+    p.add_argument("--block", type=int, default=22, help="title block size")
+    p.add_argument("--sub-block", type=int, default=7, help="subtitle block size")
+    p.add_argument("--punk", action="store_true")
     a = p.parse_args()
     for s in (a.title, a.subtitle, a.footer):
         missing = set(s.upper()) - GLYPHS.keys()
@@ -83,14 +100,21 @@ def main():
     for k in range(-24, 25):
         d.line([cx + k * 14, horizon, cx + k * 140, H + 90], fill=(0, 150, 0))
     d.line([0, horizon, W, horizon], fill=(0, 210, 0), width=2)
-    block_text(d, a.title, 150, 22, (96, 255, 96), (0, 90, 0))
-    sub_y = 150 + 7 * 22 + 40
-    block_text(d, a.subtitle, sub_y, 7, (200, 255, 200))
-    sw = text_width(a.subtitle, 7)
+    block_text(d, a.title, 150, a.block, (96, 255, 96), (0, 90, 0))
+    if a.punk:
+        tw, scale = text_width(a.title, a.block), a.block * 2 // 5
+        top = 150 + (7 * a.block - 12 * scale) // 2
+        bolt(d, cx - tw // 2 - 11 * scale, top, scale, False)
+        bolt(d, cx + tw // 2 + 3 * scale, top, scale, True)
+    sub_y = 150 + 7 * a.block + 40
+    block_text(d, a.subtitle, sub_y, a.sub_block, (200, 255, 200))
+    sw = text_width(a.subtitle, a.sub_block)
     for x0 in (cx - sw // 2 - 110, cx + sw // 2 + 30):
-        d.rectangle([x0, sub_y + 22, x0 + 80, sub_y + 27], fill=(160, 255, 160))
+        line_y = sub_y + 3 * a.sub_block
+        d.rectangle([x0, line_y + 1, x0 + 80, line_y + 6], fill=(160, 255, 160))
     fw = text_width(a.footer, 4)
-    d.rectangle([cx - fw // 2 - 24, 520, cx + fw // 2 + 24, 580], fill=(0, 0, 0), outline=(0, 200, 0), width=2)
+    frame = (208, 24, 24) if a.punk else (0, 200, 0)
+    d.rectangle([cx - fw // 2 - 24, 520, cx + fw // 2 + 24, 580], fill=(0, 0, 0), outline=frame, width=2)
     block_text(d, a.footer, 536, 4, (120, 255, 120))
     img.save(a.out, optimize=True)
 

@@ -1,0 +1,1507 @@
+// TwinPort launcher: local co-op for GTA VI under VODKA. A small Win32 front end over the package scripts.
+// Every pixel is drawn at 1x into a 676x470 bitmap, then scaled by an integer factor,
+// so the Windows 95 look stays exact on any display. The scripts keep all the logic.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+#include <tlhelp32.h>
+#include <xinput.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+#include <map>
+#include "art.h"
+
+#define VERSION_TEXT L"0.3.0"
+static const int W = 676, H = 470;
+
+// ---------------------------------------------------------------- colors and fonts
+static const COLORREF C_FACE = RGB(192, 192, 192), C_LIGHT = RGB(223, 223, 223), C_WHITE = RGB(255, 255, 255),
+                      C_SHADOW = RGB(128, 128, 128), C_BLACK = RGB(0, 0, 0), C_NAVY = RGB(0, 0, 128),
+                      C_GREEN = RGB(0, 128, 0), C_TERM = RGB(64, 255, 64), C_TERM_DIM = RGB(0, 150, 0),
+                      C_TERM_ERR = RGB(255, 96, 96), C_TERM_WARN = RGB(255, 255, 96);
+
+static HFONT fUi, fUiBold, fTitle, fButton, fTerm, fSmall;
+
+static HFONT MakeFont(const wchar_t *face, int height, int weight) {
+    return CreateFontW(-height, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       NONANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+}
+
+// ---------------------------------------------------------------- application state
+struct Line { std::wstring text; COLORREF color; };
+
+static HINSTANCE g_inst;
+static HWND g_main, g_popup, g_about;
+static int g_scale = 1;
+static std::wstring g_pkg;              // folder of this exe = package root with the scripts
+static std::wstring g_vodkaOverride;    // folder picked with Setup
+static std::map<std::wstring, std::wstring> g_status;
+static bool g_coop = true, g_mods = false, g_busy = false, g_statusLoaded = false, g_error = false;
+static bool g_gameRunning = false, g_launcherRunning = false, g_playRequested = false;
+static int g_pads = -1, g_scroll = 0, g_hot = 0, g_pressed = 0, g_focus = 0, g_menuOpen = -1;
+static bool g_cursorOn = true;
+static std::vector<Line> g_console;
+static unsigned g_seed = 0x5EED1234;
+
+enum {
+    ID_NONE, ID_MIN, ID_MAX, ID_CLOSE, ID_MENU0, ID_MENU1, ID_MENU2, ID_MENU3,
+    ID_SOLO, ID_COOP, ID_MODS_CHECK, ID_RUNTIME, ID_PROFILE, ID_PLAY, ID_MODS, ID_SETUP, ID_EXIT, ID_CONSOLE, ID_PADS,
+};
+enum {
+    CMD_PLAY = 100, CMD_OPEN_MODS, CMD_SETUP, CMD_EXIT, CMD_OPEN_VODKA, CMD_OPEN_COOP, CMD_OPEN_LOGS,
+    CMD_SOLO, CMD_COOP, CMD_TOGGLE_MODS, CMD_VERIFY, CMD_REFRESH, CMD_UNINSTALL, CMD_README, CMD_ABOUT, CMD_CONTROLLERS,
+    CMD_NOP,
+};
+enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED };
+enum { TASK_STATUS = 1, TASK_PLAY, TASK_VERIFY, TASK_UNINSTALL };
+
+struct Ctl { int id; RECT rc; };
+static const Ctl CTLS[] = {
+    {ID_MIN, {586, 6, 610, 26}}, {ID_MAX, {612, 6, 636, 26}}, {ID_CLOSE, {642, 6, 666, 26}},
+    {ID_MENU0, {8, 34, 50, 54}}, {ID_MENU1, {54, 34, 122, 54}}, {ID_MENU2, {126, 34, 178, 54}}, {ID_MENU3, {182, 34, 228, 54}},
+    {ID_SOLO, {36, 94, 140, 112}}, {ID_COOP, {36, 119, 140, 137}}, {ID_MODS_CHECK, {24, 160, 220, 178}},
+    {ID_RUNTIME, {130, 190, 285, 212}}, {ID_PROFILE, {130, 216, 285, 238}}, {ID_PADS, {102, 316, 285, 338}},
+    {ID_PLAY, {21, 362, 176, 415}}, {ID_MODS, {192, 362, 337, 415}}, {ID_SETUP, {352, 362, 499, 415}}, {ID_EXIT, {514, 362, 657, 415}},
+    {ID_CONSOLE, {302, 199, 659, 335}},
+};
+static const int FOCUS_ORDER[] = {ID_SOLO, ID_COOP, ID_MODS_CHECK, ID_RUNTIME, ID_PROFILE, ID_PADS, ID_PLAY, ID_MODS, ID_SETUP, ID_EXIT};
+static const wchar_t *MENU_NAMES[] = {L"&File", L"&Options", L"&Tools", L"&Help"};
+static const RECT BANNER = {300, 71, 660, 190};
+
+static RECT CtlRect(int id) {
+    for (auto &c : CTLS) if (c.id == id) return c.rc;
+    return RECT{};
+}
+static int HitTest(POINT p) {
+    for (auto &c : CTLS) if (PtInRect(&c.rc, p)) return c.id;
+    return ID_NONE;
+}
+static std::wstring St(const wchar_t *key) {
+    auto it = g_status.find(key);
+    return it == g_status.end() ? L"" : it->second;
+}
+static bool Enabled(int id) {
+    if (id == ID_MAX) return false;
+    if (g_busy && (id == ID_PLAY || id == ID_SETUP || id == ID_SOLO || id == ID_COOP || id == ID_MODS_CHECK)) return false;
+    if (id == ID_MODS_CHECK) return g_coop;
+    if (id == ID_PLAY) return g_statusLoaded && !g_gameRunning && St(L"vodkaDir").size() &&
+                              (!g_coop || St(L"coopReady") == L"yes");
+    if (id == ID_MODS) return St(L"modsDir").size() > 0;
+    return true;
+}
+
+static void Log(const std::wstring &text, COLORREF color = C_TERM) {
+    g_console.push_back({text, color});
+    if (g_console.size() > 400) g_console.erase(g_console.begin());
+    g_scroll = 0;
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------- drawing helpers (1x logical pixels)
+static void Fill(HDC dc, int l, int t, int r, int b, COLORREF c) {
+    SetDCBrushColor(dc, c);
+    RECT rc{l, t, r, b};
+    FillRect(dc, &rc, (HBRUSH)GetStockObject(DC_BRUSH));
+}
+static void Frame(HDC dc, RECT r, COLORREF tl, COLORREF br) {
+    Fill(dc, r.left, r.top, r.right, r.top + 1, tl);
+    Fill(dc, r.left, r.top, r.left + 1, r.bottom, tl);
+    Fill(dc, r.left, r.bottom - 1, r.right, r.bottom, br);
+    Fill(dc, r.right - 1, r.top, r.right, r.bottom, br);
+}
+static RECT Inset(RECT r, int n) { return RECT{r.left + n, r.top + n, r.right - n, r.bottom - n}; }
+static void Raised(HDC dc, RECT r) { Frame(dc, r, C_WHITE, C_BLACK); Frame(dc, Inset(r, 1), C_LIGHT, C_SHADOW); }
+static void Pushed(HDC dc, RECT r) { Frame(dc, r, C_BLACK, C_WHITE); Frame(dc, Inset(r, 1), C_SHADOW, C_LIGHT); }
+static void Sunken(HDC dc, RECT r) { Frame(dc, r, C_SHADOW, C_WHITE); Frame(dc, Inset(r, 1), C_BLACK, C_LIGHT); }
+static void Etched(HDC dc, RECT r) {
+    Frame(dc, RECT{r.left, r.top, r.right - 1, r.bottom - 1}, C_SHADOW, C_SHADOW);
+    Frame(dc, RECT{r.left + 1, r.top + 1, r.right, r.bottom}, C_WHITE, C_WHITE);
+    Fill(dc, r.left + 1, r.top + 1, r.right - 2, r.top + 2, C_WHITE);
+}
+static void EtchedLine(HDC dc, int l, int r, int y) { Fill(dc, l, y, r, y + 1, C_SHADOW); Fill(dc, l, y + 1, r, y + 2, C_WHITE); }
+
+static COLORREF ArtColor(char c) {
+    switch (c) {
+    case 'K': return C_BLACK; case 'W': case 'w': return C_WHITE; case 'L': return C_FACE; case 'D': return C_SHADOW;
+    case 'H': return C_LIGHT; case 'G': return RGB(0, 224, 0); case 'g': return RGB(0, 112, 0);
+    case 'Y': return RGB(255, 255, 128); case 'O': return RGB(192, 160, 0); case 'B': return C_NAVY; case 'R': return RGB(128, 64, 0);
+    }
+    return CLR_INVALID;
+}
+static void Art(HDC dc, const char *const *rows, int n, int x, int y, int s, bool gray = false) {
+    for (int r = 0; r < n; r++)
+        for (int c = 0; rows[r][c]; c++) {
+            COLORREF col = ArtColor(rows[r][c]);
+            if (col == CLR_INVALID) continue;
+            if (gray) col = (rows[r][c] == 'K' || rows[r][c] == 'g' || rows[r][c] == 'D') ? C_SHADOW : C_LIGHT;
+            Fill(dc, x + c * s, y + r * s, x + (c + 1) * s, y + (r + 1) * s, col);
+        }
+}
+static void Text(HDC dc, const std::wstring &s, RECT r, HFONT f, COLORREF c, UINT fmt) {
+    SelectObject(dc, f);
+    SetTextColor(dc, c);
+    SetBkMode(dc, TRANSPARENT);
+    DrawTextW(dc, s.c_str(), (int)s.size(), &r, fmt | DT_NOCLIP);
+}
+static void GrayText(HDC dc, const std::wstring &s, RECT r, HFONT f, UINT fmt) {
+    RECT w = r; OffsetRect(&w, 1, 1);
+    Text(dc, s, w, f, C_WHITE, fmt);
+    Text(dc, s, r, f, C_SHADOW, fmt);
+}
+static void FocusRect(HDC dc, RECT r) {
+    for (int x = r.left; x < r.right; x += 2) { Fill(dc, x, r.top, x + 1, r.top + 1, C_BLACK); Fill(dc, x, r.bottom - 1, x + 1, r.bottom, C_BLACK); }
+    for (int y = r.top; y < r.bottom; y += 2) { Fill(dc, r.left, y, r.left + 1, y + 1, C_BLACK); Fill(dc, r.right - 1, y, r.right, y + 1, C_BLACK); }
+}
+
+static const char *const RADIO[12] = {
+    "    DDDD    ", "  DDKKKKDD  ", " DKKwwwwKKW ", " DKwwwwwwHW ", "DKwwwwwwwwHW", "DKwwwwwwwwHW",
+    "DKwwwwwwwwHW", "DKwwwwwwwwHW", " DKwwwwwwHW ", " DHHwwwwHHW ", "  WWHHHHWW  ", "    WWWW    ",
+};
+static const char *const RADIO_DOT[4] = {" KK ", "KKKK", "KKKK", " KK "};
+static const char *const CHECK[7] = {"      K", "     KK", "K   KKK", "KK KKK ", "KKKKK  ", " KKK   ", "  K    "};
+static const char *const ARROW_DOWN[4] = {"KKKKKKK", " KKKKK ", "  KKK  ", "   K   "};
+
+// 5x7 block font for the banner
+static const char *Glyph(wchar_t ch) {
+    switch (ch) {
+    case 'V': return "10001100011000110001100010101000100";
+    case 'O': return "01110100011000110001100011000101110";
+    case 'D': return "11110100011000110001100011000111110";
+    case 'K': return "10001100101010011000101001001010001";
+    case 'A': return "01110100011000111111100011000110001";
+    case 'L': return "10000100001000010000100001000011111";
+    case 'C': return "01110100011000010000100001000101110";
+    case 'P': return "11110100011000111110100001000010000";
+    case 'T': return "11111001000010000100001000010000100";
+    case 'W': return "10001100011000110101101011010101010";
+    case 'I': return "01110001000010000100001000010001110";
+    case 'N': return "10001110011010110011100011000110001";
+    case 'R': return "11110100011000111110101001001010001";
+    case '-': return "00000000000000001110000000000000000";
+    }
+    return "00000000000000000000000000000000000";
+}
+static void BlockText(HDC dc, const wchar_t *s, int x, int y, int block, int advance, COLORREF c, COLORREF shade) {
+    for (; *s; s++, x += advance) {
+        const char *g = Glyph(*s);
+        for (int i = 0; i < 35; i++) {
+            if (g[i] != '1') continue;
+            int px = x + (i % 5) * block, py = y + (i / 5) * block;
+            if (shade != CLR_INVALID) Fill(dc, px + 1, py + 1, px + block + 1, py + block + 1, shade);
+            Fill(dc, px, py, px + block, py + block, c);
+        }
+    }
+}
+
+// Red bolts beside the title: the only red of the banner, so it stays an accent.
+static const char *const BOLT[12] = {"   XXXXX", "  XXXXX ", "  XXXX  ", " XXXX   ", " XXXXXXX", "   XXXX ",
+                                     "  XXXX  ", "  XXX   ", " XXX    ", " XX     ", "XX      ", "X       "};
+static void Bolt(HDC dc, int x, int y, bool mirror, bool flash) {
+    const COLORREF hi = flash ? RGB(255, 72, 48) : RGB(208, 24, 24), lo = flash ? RGB(160, 16, 0) : RGB(88, 0, 0);
+    for (int pass = 0; pass < 2; pass++)
+        for (int r = 0; r < 12; r++)
+            for (int c = 0; c < 8; c++) {
+                if (BOLT[r][mirror ? 7 - c : c] != 'X') continue;
+                int px = x + c * 2 + (pass ? 0 : 1), py = y + r * 2 + (pass ? 0 : 1);
+                Fill(dc, px, py, px + 2, py + 2, pass ? hi : lo);
+            }
+}
+
+// ---------------------------------------------------------------- banner (Matrix rain, title, perspective grid)
+struct Drop { int x, head, len, speed; };  // head in 1/4 rows, speed in 1/4 rows per tick
+static std::vector<Drop> g_drops;
+static unsigned g_tick = 0;
+static unsigned Rand() { g_seed = g_seed * 1664525u + 1013904223u; return g_seed >> 8; }
+
+static void InitRain() {
+    // Heads start anywhere in the sky, so the rain is already falling on the first frame.
+    for (int x = BANNER.left + 4; x < BANNER.right - 4; x += 7)
+        g_drops.push_back({x, (int)(Rand() % 80) - 20, 5 + (int)(Rand() % 8), 1 + (int)(Rand() % 3)});
+}
+static void StepRain() {
+    g_tick++;
+    for (auto &d : g_drops) {
+        d.head += d.speed;
+        if (d.head / 4 - d.len > 14) { d.head = -(int)(Rand() % 40); d.len = 5 + Rand() % 8; d.speed = 1 + Rand() % 3; }
+    }
+}
+// A 3x5 glyph that stays in its cell and only changes now and then, like the film's code.
+static unsigned CellGlyph(int x, int row, unsigned epoch) {
+    unsigned h = (unsigned)x * 73856093u ^ (unsigned)row * 19349663u ^ epoch * 83492791u;
+    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+    return (h & 0x7FFF) | 0x12;
+}
+static void DrawBanner(HDC dc) {
+    const int L = BANNER.left, T = BANNER.top, R = BANNER.right, B = BANNER.bottom, horizon = T + 84;
+    Fill(dc, L, T, R, B, C_BLACK);
+    HRGN clip = CreateRectRgn(L, T, R, horizon);
+    SelectClipRgn(dc, clip);
+    for (auto &d : g_drops)
+        for (int i = 0; i < d.len; i++) {
+            int row = d.head / 4 - i, y = T + row * 6;
+            if (row < 0 || y >= horizon) continue;
+            int level = 200 - i * 170 / d.len;
+            COLORREF c = i == 0 ? RGB(180, 255, 180) : RGB(0, std::max(40, level), 0);
+            unsigned bits = CellGlyph(d.x, row, i == 0 ? g_tick : (g_tick + d.x) / 40);
+            for (int k = 0; k < 15; k++)
+                if (bits & (1u << k)) Fill(dc, d.x + k % 3, y + k / 3, d.x + k % 3 + 1, y + k / 3 + 1, c);
+        }
+    DeleteObject(clip);
+    clip = CreateRectRgn(L, horizon, R, B);  // perspective grid, kept inside the banner
+    SelectClipRgn(dc, clip);
+    const int cx = (L + R) / 2;
+    for (int i = 0; i < 9; i++) {
+        int y = horizon + (i * i * (B - horizon)) / 64;
+        if (y >= B) break;
+        Fill(dc, L, y, R, y + 1, RGB(0, 90 + i * 18, 0));
+    }
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(0, 160, 0));
+    HGDIOBJ old = SelectObject(dc, pen);
+    for (int k = -12; k <= 12; k++) {
+        MoveToEx(dc, cx + k * 6, horizon, nullptr);
+        LineTo(dc, cx + k * 60, B + 40);
+    }
+    SelectObject(dc, old);
+    DeleteObject(pen);
+    SelectClipRgn(dc, nullptr);
+    DeleteObject(clip);
+    Fill(dc, L, horizon, R, horizon + 1, RGB(0, 200, 0));
+    // title
+    const int block = 4, adv = 5 * block + 5, word = 8 * adv - 5;
+    BlockText(dc, L"TWINPORT", cx - word / 2, T + 27, block, adv, RGB(96, 255, 96), RGB(0, 90, 0));
+    const bool flash = g_tick % 100 < 3;  // a short flash about every 9 s
+    Bolt(dc, cx - word / 2 - 32, T + 26, false, flash);
+    Bolt(dc, cx + word / 2 + 14, T + 26, true, flash);
+    const int adv2 = 18, word2 = 11 * adv2 - 8;
+    int x2 = cx - word2 / 2, y2 = T + 64;
+    Fill(dc, x2 - 40, y2 + 6, x2 - 10, y2 + 8, RGB(160, 255, 160));
+    Fill(dc, x2 + word2 + 10, y2 + 6, x2 + word2 + 40, y2 + 8, RGB(160, 255, 160));
+    BlockText(dc, L"LOCAL CO-OP", x2, y2, 2, adv2, RGB(200, 255, 200), CLR_INVALID);
+}
+
+// ---------------------------------------------------------------- main window painting
+static std::wstring StatusText(COLORREF &c) {
+    c = C_GREEN;
+    if (g_busy) { c = C_BLACK; return L"Working..."; }
+    if (!g_statusLoaded) { c = C_BLACK; return L"Detecting..."; }
+    if (g_gameRunning) return L"Game running";
+    if (g_error) { c = RGB(160, 0, 0); return L"Error - see console"; }
+    if (St(L"vodkaDir").empty()) { c = RGB(160, 0, 0); return L"VODKA not found - Setup"; }
+    if (g_coop && St(L"coopReady") != L"yes") { c = RGB(160, 0, 0); return L"Co-op unavailable"; }
+    if (g_playRequested && g_launcherRunning) return L"Click Play in VODKA";
+    return L"Ready";
+}
+static std::wstring RuntimeText() {
+    std::wstring v = St(L"version");
+    if (St(L"vodkaDir").empty()) return L"Not found";
+    return v.empty() || v == L"unknown" ? L"VODKA (unsupported)" : L"VODKA " + v;
+}
+static std::wstring ProfileText() { return St(L"config") == L"portable" ? L"Portable save" : L"Main save"; }
+static std::wstring PlayerText(int p);
+static void SmallButton(HDC dc, RECT r, const std::wstring &label, bool down, bool focus) {
+    Fill(dc, r.left, r.top, r.right, r.bottom, C_FACE);
+    if (down) Pushed(dc, r); else Raised(dc, r);
+    RECT t = r; if (down) OffsetRect(&t, 1, 1);
+    Text(dc, label, t, fUi, C_BLACK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (focus) FocusRect(dc, Inset(r, 3));
+}
+
+static void DrawCombo(HDC dc, int id, const std::wstring &text) {
+    RECT r = CtlRect(id);
+    Sunken(dc, r);
+    Fill(dc, r.left + 2, r.top + 2, r.right - 2, r.bottom - 2, C_WHITE);
+    RECT b{r.right - 20, r.top + 2, r.right - 2, r.bottom - 2};
+    Fill(dc, b.left, b.top, b.right, b.bottom, C_FACE);
+    if (g_pressed == id) Pushed(dc, b); else Raised(dc, b);
+    Art(dc, ARROW_DOWN, 4, b.left + 5 + (g_pressed == id), b.top + 8 + (g_pressed == id), 1);
+    RECT t{r.left + 5, r.top + 2, b.left - 2, r.bottom - 2};
+    if (g_focus == id) {
+        Fill(dc, r.left + 3, r.top + 3, b.left - 1, r.bottom - 3, C_NAVY);
+        Text(dc, text, t, fUi, C_WHITE, DT_VCENTER | DT_SINGLELINE);
+    } else {
+        Text(dc, text, t, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+static void DrawBigButton(HDC dc, int id, const wchar_t *label, const char *const *art) {
+    RECT r = CtlRect(id);
+    bool def = id == ID_PLAY, down = g_pressed == id && g_hot == id, en = Enabled(id);
+    Fill(dc, r.left, r.top, r.right, r.bottom, C_FACE);
+    RECT b = r;
+    if (def) { Frame(dc, r, C_BLACK, C_BLACK); b = Inset(r, 1); }
+    if (down) Pushed(dc, b); else Raised(dc, b);
+    int off = down ? 1 : 0;
+    SelectObject(dc, fButton);
+    SIZE sz; GetTextExtentPoint32W(dc, label, (int)wcslen(label), &sz);
+    int total = 32 + 10 + sz.cx, x = (r.left + r.right - total) / 2 + off, y = (r.top + r.bottom) / 2 + off;
+    Art(dc, art, 16, x, y - 16, 2, !en);
+    RECT t{x + 42, y - sz.cy / 2, x + 42 + sz.cx + 2, y + sz.cy / 2 + 2};
+    if (en) Text(dc, label, t, fButton, C_BLACK, DT_LEFT | DT_SINGLELINE);
+    else GrayText(dc, label, t, fButton, DT_LEFT | DT_SINGLELINE);
+    if (g_focus == id) FocusRect(dc, Inset(r, 5));
+}
+
+static void DrawCaptionButton(HDC dc, int id) {
+    RECT r = CtlRect(id);
+    Fill(dc, r.left, r.top, r.right, r.bottom, C_FACE);
+    bool down = g_pressed == id && g_hot == id;
+    if (down) Pushed(dc, r); else Raised(dc, r);
+    int o = down ? 1 : 0, x = r.left + 7 + o, y = r.top + 5 + o;
+    COLORREF c = Enabled(id) ? C_BLACK : C_SHADOW;
+    if (id == ID_MIN) Fill(dc, x, y + 8, x + 8, y + 10, c);
+    if (id == ID_MAX) { Frame(dc, RECT{x - 1, y - 1, x + 10, y + 10}, c, c); Fill(dc, x - 1, y, x + 10, y + 1, c); }
+    if (id == ID_CLOSE)
+        for (int i = 0; i < 8; i++) { Fill(dc, x + i, y + i, x + i + 2, y + i + 1, c); Fill(dc, x + 7 - i, y + i, x + 9 - i, y + i + 1, c); }
+    if (!Enabled(id) && id == ID_MAX) { Frame(dc, RECT{x, y, x + 11, y + 11}, C_WHITE, C_WHITE); Frame(dc, RECT{x - 1, y - 1, x + 10, y + 10}, C_SHADOW, C_SHADOW); Fill(dc, x - 1, y, x + 10, y + 1, C_SHADOW); }
+}
+
+static void DrawConsole(HDC dc) {
+    RECT r = CtlRect(ID_CONSOLE);
+    Sunken(dc, r);
+    Fill(dc, r.left + 2, r.top + 2, r.right - 2, r.bottom - 2, C_BLACK);
+    const int lh = 18, x = r.left + 10, top = r.top + 8;
+    const int rows = (r.bottom - r.top - 16) / lh - 1;  // last row is the prompt
+    int last = (int)g_console.size() - g_scroll, first = std::max(0, last - rows);
+    HRGN clip = CreateRectRgn(r.left + 2, r.top + 2, r.right - 2, r.bottom - 2);
+    SelectClipRgn(dc, clip);
+    for (int i = first, row = 0; i < last; i++, row++) {
+        RECT t{x, top + row * lh, r.right - 6, top + row * lh + lh};
+        Text(dc, g_console[i].text, t, fTerm, g_console[i].color, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+    RECT p{x, top + rows * lh, r.right - 6, top + rows * lh + lh};
+    Text(dc, g_busy ? L">" : L">", p, fTerm, C_TERM, DT_SINGLELINE);
+    if (g_cursorOn || g_busy) Fill(dc, x + 10, p.top + 13, x + 20, p.top + 15, C_TERM);
+    SelectClipRgn(dc, nullptr);
+    DeleteObject(clip);
+}
+
+static void PaintMain(HDC dc) {
+    Fill(dc, 0, 0, W, H, C_FACE);
+    Raised(dc, RECT{0, 0, W, H});
+    // caption
+    Fill(dc, 3, 3, W - 3, 29, C_NAVY);
+    Art(dc, ART_COMPUTER, 16, 10, 8, 1);
+    Text(dc, L"TWINPORT Local Co-op Launcher", RECT{34, 3, 560, 29}, fTitle, C_WHITE, DT_VCENTER | DT_SINGLELINE);
+    for (int id : {ID_MIN, ID_MAX, ID_CLOSE}) DrawCaptionButton(dc, id);
+    // menu bar
+    for (int i = 0; i < 4; i++) {
+        RECT r = CtlRect(ID_MENU0 + i);
+        bool open = g_menuOpen == i;
+        if (open) Pushed(dc, r);
+        else if (g_hot == ID_MENU0 + i && g_menuOpen < 0) Frame(dc, r, C_WHITE, C_SHADOW);
+        RECT t = r; if (open) OffsetRect(&t, 1, 1);
+        Text(dc, MENU_NAMES[i], t, fUi, C_BLACK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    Etched(dc, RECT{5, 60, 671, 438});
+    // Mode group
+    Etched(dc, RECT{17, 82, 286, 151});
+    Fill(dc, 24, 72, 70, 92, C_FACE);
+    Text(dc, L"Mode", RECT{27, 72, 80, 92}, fUiBold, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+    for (int id : {ID_SOLO, ID_COOP}) {
+        RECT r = CtlRect(id);
+        bool on = (id == ID_COOP) == g_coop, en = Enabled(id);
+        int y = (r.top + r.bottom) / 2 - 6;
+        Art(dc, RADIO, 12, r.left + 2, y, 1);
+        if (on) Art(dc, RADIO_DOT, 4, r.left + 6, y + 4, 1);
+        RECT t{r.left + 24, r.top, r.right, r.bottom};
+        const wchar_t *label = id == ID_SOLO ? L"Solo" : L"Co-op";
+        if (en) Text(dc, label, t, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE); else GrayText(dc, label, t, fUi, DT_VCENTER | DT_SINGLELINE);
+        if (g_focus == id) { SIZE s; SelectObject(dc, fUi); GetTextExtentPoint32W(dc, label, (int)wcslen(label), &s); FocusRect(dc, RECT{t.left - 2, t.top, t.left + s.cx + 3, t.bottom}); }
+    }
+    // external mods check box
+    {
+        RECT r = CtlRect(ID_MODS_CHECK);
+        bool en = Enabled(ID_MODS_CHECK);
+        RECT box{r.left + 2, r.top + 2, r.left + 15, r.top + 15};
+        Sunken(dc, box);
+        Fill(dc, box.left + 2, box.top + 2, box.right - 2, box.bottom - 2, en ? C_WHITE : C_FACE);
+        if (g_mods) Art(dc, CHECK, 7, box.left + 3, box.top + 3, 1, !en);
+        RECT t{r.left + 26, r.top, r.right, r.bottom + 1};
+        if (en) Text(dc, L"Load external mods", t, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+        else GrayText(dc, L"Load external mods", t, fUi, DT_VCENTER | DT_SINGLELINE);
+        if (g_focus == ID_MODS_CHECK) FocusRect(dc, RECT{t.left - 2, t.top, t.left + 130, t.bottom});
+    }
+    // fields
+    Text(dc, L"Target runtime:", RECT{17, 190, 130, 212}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+    DrawCombo(dc, ID_RUNTIME, RuntimeText());
+    Text(dc, L"Profile:", RECT{17, 216, 130, 238}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+    DrawCombo(dc, ID_PROFILE, ProfileText());
+    for (int p = 0; p < 2; p++) {
+        int y = 242 + p * 24;
+        Text(dc, p ? L"Player 2:" : L"Player 1:", RECT{17, y, 100, y + 22}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+        Sunken(dc, RECT{102, y, 285, y + 22});
+        Text(dc, PlayerText(p), RECT{108, y, 282, y + 22}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+    Text(dc, L"Status:", RECT{17, 290, 100, 312}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+    Sunken(dc, RECT{102, 290, 285, 312});
+    COLORREF sc; std::wstring st = StatusText(sc);
+    Text(dc, st, RECT{108, 290, 282, 312}, fUiBold, sc, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SmallButton(dc, CtlRect(ID_PADS), L"Test && Configure...", g_pressed == ID_PADS && g_hot == ID_PADS, g_focus == ID_PADS);
+    // right side
+    DrawBanner(dc);
+    Sunken(dc, RECT{BANNER.left - 2, BANNER.top - 2, BANNER.right + 2, BANNER.bottom + 2});
+    DrawConsole(dc);
+    EtchedLine(dc, 17, 660, 345);
+    DrawBigButton(dc, ID_PLAY, L"Play", ART_PLAY);
+    DrawBigButton(dc, ID_MODS, L"Mods", ART_FOLDER);
+    DrawBigButton(dc, ID_SETUP, L"Setup", ART_TOOLS);
+    DrawBigButton(dc, ID_EXIT, L"Exit", ART_EXIT);
+    // status bar
+    Frame(dc, RECT{5, 442, 492, 465}, C_SHADOW, C_WHITE);
+    Frame(dc, RECT{496, 442, 671, 465}, C_SHADOW, C_WHITE);
+    Text(dc, L"Build " VERSION_TEXT L"     Portable mode supported", RECT{12, 442, 490, 465}, fSmall, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+    std::wstring core = St(L"mode");
+    core = core == L"Coop" ? L"Core: Co-op" : core == L"Solo" ? L"Core: Solo" : core.empty() ? L"" : L"Core: other";
+    Text(dc, core, RECT{503, 442, 650, 465}, fSmall, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+    for (int i = 0; i < 3; i++)  // size grip: three white/gray diagonal pairs, as in Windows 95
+        for (int k = 0; k < 12 - i * 4; k++) {
+            int x = 658 + i * 4 + k, y = 464 - k;
+            Fill(dc, x, y, x + 1, y + 1, C_WHITE);
+            Fill(dc, x + 1, y, x + 2, y + 1, C_SHADOW);
+            Fill(dc, x + 2, y, x + 3, y + 1, C_SHADOW);
+        }
+}
+
+// Render a 1x painter into the window, scaled by g_scale.
+template <class F> static void Present(HWND hwnd, int w, int h, F paint) {
+    PAINTSTRUCT ps;
+    HDC wdc = BeginPaint(hwnd, &ps);
+    HDC mem = CreateCompatibleDC(wdc);
+    HBITMAP bmp = CreateCompatibleBitmap(wdc, w, h);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    paint(mem);
+    StretchBlt(wdc, 0, 0, w * g_scale, h * g_scale, mem, 0, 0, w, h, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(hwnd, &ps);
+}
+
+// ---------------------------------------------------------------- popup menus and drop-down lists
+struct Item { std::wstring text; int cmd; bool checked, disabled, sep; };
+static std::vector<Item> g_items;
+static int g_sel = -1, g_popupW = 0, g_popupH = 0, g_popupOwner = 0;
+static const int ITEM_H = 20, SEP_H = 8;
+
+static int ItemTop(int i) { int y = 3; for (int k = 0; k < i; k++) y += g_items[k].sep ? SEP_H : ITEM_H; return y; }
+static int ItemAt(POINT p) {
+    if (p.x < 0 || p.x >= g_popupW) return -1;
+    for (int i = 0; i < (int)g_items.size(); i++) {
+        int t = ItemTop(i), h = g_items[i].sep ? SEP_H : ITEM_H;
+        if (p.y >= t && p.y < t + h) return g_items[i].sep ? -1 : i;
+    }
+    return -1;
+}
+static void ClosePopup() {
+    if (!g_popup) return;
+    HWND p = g_popup;
+    g_popup = nullptr;
+    if (GetCapture() == p) ReleaseCapture();
+    DestroyWindow(p);
+    g_menuOpen = -1;
+    g_pressed = 0;
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+static void Execute(int i) {
+    if (i < 0 || i >= (int)g_items.size() || g_items[i].disabled || g_items[i].sep) return;
+    int cmd = g_items[i].cmd;
+    ClosePopup();
+    PostMessageW(g_main, WM_COMMAND, cmd, 0);
+}
+static void OpenPopup(std::vector<Item> items, int x, int y, int minWidth, int owner) {
+    ClosePopup();
+    g_items = std::move(items);
+    HDC dc = GetDC(g_main);
+    SelectObject(dc, fUi);
+    int w = minWidth;
+    for (auto &it : g_items) {
+        SIZE s; GetTextExtentPoint32W(dc, it.text.c_str(), (int)it.text.size(), &s);
+        w = std::max(w, (int)s.cx + 48);
+    }
+    ReleaseDC(g_main, dc);
+    g_popupW = w;
+    g_popupH = ItemTop((int)g_items.size()) + 3;
+    g_sel = -1;
+    g_popupOwner = owner;
+    POINT p{x * g_scale, y * g_scale};
+    ClientToScreen(g_main, &p);
+    g_popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"VodkaCoopPopup", L"", WS_POPUP, p.x, p.y,
+                              g_popupW * g_scale, g_popupH * g_scale, g_main, nullptr, g_inst, nullptr);
+    DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(g_popup, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
+    ShowWindow(g_popup, SW_SHOWNOACTIVATE);
+    SetCapture(g_popup);
+}
+static void PaintPopup(HDC dc) {
+    Fill(dc, 0, 0, g_popupW, g_popupH, C_FACE);
+    Raised(dc, RECT{0, 0, g_popupW, g_popupH});
+    for (int i = 0; i < (int)g_items.size(); i++) {
+        auto &it = g_items[i];
+        int t = ItemTop(i);
+        if (it.sep) { EtchedLine(dc, 3, g_popupW - 3, t + 3); continue; }
+        bool sel = i == g_sel && !it.disabled;
+        if (sel) Fill(dc, 3, t, g_popupW - 3, t + ITEM_H, C_NAVY);
+        RECT r{22, t, g_popupW - 6, t + ITEM_H};
+        if (it.disabled) GrayText(dc, it.text, r, fUi, DT_VCENTER | DT_SINGLELINE);
+        else Text(dc, it.text, r, fUi, sel ? C_WHITE : C_BLACK, DT_VCENTER | DT_SINGLELINE);
+        if (it.checked) Art(dc, CHECK, 7, 9, t + 6, 1, false);
+        if (it.checked && sel) for (int k = 0; k < 7; k++) for (int c = 0; CHECK[k][c]; c++) if (CHECK[k][c] == 'K') Fill(dc, 9 + c, t + 6 + k, 10 + c, t + 7 + k, C_WHITE);
+    }
+}
+static void MovePopupSel(int dir) {
+    int n = (int)g_items.size();
+    for (int k = 0, i = g_sel; k < n; k++) {
+        i = (i + dir + n) % n;
+        if (i < 0) i = 0;
+        if (!g_items[i].sep && !g_items[i].disabled) { g_sel = i; break; }
+    }
+    InvalidateRect(g_popup, nullptr, FALSE);
+}
+
+static void OpenMenu(int i) {
+    std::vector<Item> items;
+    bool hasVodka = !St(L"vodkaDir").empty();
+    switch (i) {
+    case 0:
+        items = {{L"Open VODKA folder", CMD_OPEN_VODKA, false, !hasVodka, false},
+                 {L"Open co-op folder", CMD_OPEN_COOP, false, false, false},
+                 {L"Open VODKA logs", CMD_OPEN_LOGS, false, St(L"logsDir").empty(), false},
+                 {L"", 0, false, false, true},
+                 {L"Exit", CMD_EXIT, false, false, false}};
+        break;
+    case 1:
+        items = {{L"Solo", CMD_SOLO, !g_coop, g_busy, false},
+                 {L"Co-op", CMD_COOP, g_coop, g_busy, false},
+                 {L"", 0, false, false, true},
+                 {L"Load external mods", CMD_TOGGLE_MODS, g_mods, g_busy || !g_coop, false}};
+        break;
+    case 2:
+        items = {{L"Refresh detection", CMD_REFRESH, false, g_busy, false},
+                 {L"Verify co-op files", CMD_VERIFY, false, g_busy || St(L"coopReady") != L"yes", false},
+                 {L"Game Controllers...", CMD_CONTROLLERS, false, false, false},
+                 {L"", 0, false, false, true},
+                 {L"Restore Solo and uninstall...", CMD_UNINSTALL, false, g_busy || g_gameRunning, false}};
+        break;
+    case 3:
+        items = {{L"Read me", CMD_README, false, false, false},
+                 {L"", 0, false, false, true},
+                 {L"About TwinPort...", CMD_ABOUT, false, false, false}};
+        break;
+    }
+    RECT r = CtlRect(ID_MENU0 + i);
+    g_menuOpen = i;
+    OpenPopup(items, r.left, r.bottom, 150, ID_MENU0 + i);
+}
+static void OpenCombo(int id) {
+    std::vector<Item> items;
+    if (id == ID_RUNTIME) {
+        std::wstring v = St(L"version"), supported = St(L"supported") + L",";
+        for (size_t a = 0, b; (b = supported.find(L',', a)) != std::wstring::npos; a = b + 1) {
+            std::wstring s = supported.substr(a, b - a);
+            if (s.empty()) continue;
+            bool here = s == v;
+            items.push_back({L"VODKA " + s + (here ? L"" : L" (not installed)"), CMD_NOP, here, !here, false});
+        }
+        if (items.empty()) items.push_back({L"No co-op runner in this package", CMD_NOP, false, true, false});
+    } else {
+        items.push_back({ProfileText() + L" (VODKA launcher data)", CMD_NOP, true, false, false});
+    }
+    RECT r = CtlRect(id);
+    g_pressed = id;
+    OpenPopup(items, r.left, r.bottom, r.right - r.left, id);
+}
+
+static LRESULT CALLBACK PopupProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT: Present(h, g_popupW, g_popupH, PaintPopup); return 0;
+    case WM_MOUSEMOVE: {
+        POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
+        int s = ItemAt(p);
+        if (s != g_sel && (s < 0 || !g_items[s].disabled)) { g_sel = s; InvalidateRect(h, nullptr, FALSE); }
+        if (g_menuOpen >= 0) {  // slide across the menu bar
+            POINT q{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            MapWindowPoints(h, g_main, &q, 1);
+            q.x /= g_scale; q.y /= g_scale;
+            int hit = HitTest(q);
+            if (hit >= ID_MENU0 && hit <= ID_MENU3 && hit - ID_MENU0 != g_menuOpen) OpenMenu(hit - ID_MENU0);
+        }
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
+        int s = ItemAt(p);
+        if (s >= 0) Execute(s);
+        return 0;
+    }
+    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: {
+        POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
+        if (p.x < 0 || p.y < 0 || p.x >= g_popupW || p.y >= g_popupH) ClosePopup();
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        if (g_popup == h && (HWND)l != h) PostMessageW(g_main, WM_APP_POPUP_CLOSED, 0, 0);
+        return 0;
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+// ---------------------------------------------------------------- About box
+static const int AW = 330, AH = 236;
+static int g_aboutHot = 0, g_aboutPressed = 0;
+static const RECT ABOUT_OK = {125, 170, 205, 194}, ABOUT_CLOSE = {AW - 22, 6, AW - 6, 20};
+
+static void PaintAbout(HDC dc) {
+    Fill(dc, 0, 0, AW, AH, C_FACE);
+    Raised(dc, RECT{0, 0, AW, AH});
+    Fill(dc, 3, 3, AW - 3, 23, C_NAVY);
+    Text(dc, L"About TwinPort", RECT{8, 3, AW - 30, 23}, fUiBold, C_WHITE, DT_VCENTER | DT_SINGLELINE);
+    RECT c = ABOUT_CLOSE;
+    bool down = g_aboutPressed == 2 && g_aboutHot == 2;
+    Fill(dc, c.left, c.top, c.right, c.bottom, C_FACE);
+    if (down) Pushed(dc, c); else Raised(dc, c);
+    for (int i = 0; i < 6; i++) { int x = c.left + 4 + down, y = c.top + 3 + down; Fill(dc, x + i, y + i, x + i + 2, y + i + 1, C_BLACK); Fill(dc, x + 5 - i, y + i, x + 7 - i, y + i + 1, C_BLACK); }
+    Art(dc, ART_COMPUTER, 16, 18, 38, 2);
+    Text(dc, L"TwinPort Local Co-op Launcher", RECT{62, 36, AW - 10, 54}, fUiBold, C_BLACK, DT_SINGLELINE);
+    Text(dc, L"Version " VERSION_TEXT, RECT{62, 54, AW - 10, 70}, fUi, C_BLACK, DT_SINGLELINE);
+    Text(dc, L"Local co-op for VODKA 0.7.0 and 0.7.1.", RECT{62, 72, AW - 10, 88}, fUi, C_BLACK, DT_SINGLELINE);
+    EtchedLine(dc, 62, AW - 14, 94);
+    Text(dc, L"Built on VODKA, 4PlayersCoop by vyksav, the ToxiCreep port and ScriptHook VI. Credits and licences: THIRD_PARTY_NOTICES.md.",
+         RECT{62, 100, AW - 14, 164}, fUi, C_BLACK, DT_LEFT | DT_WORDBREAK);
+    bool okDown = g_aboutPressed == 1 && g_aboutHot == 1;
+    Frame(dc, ABOUT_OK, C_BLACK, C_BLACK);
+    if (okDown) Pushed(dc, Inset(ABOUT_OK, 1)); else Raised(dc, Inset(ABOUT_OK, 1));
+    RECT t = ABOUT_OK; if (okDown) OffsetRect(&t, 1, 1);
+    Text(dc, L"OK", t, fUi, C_BLACK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    FocusRect(dc, Inset(ABOUT_OK, 4));
+    Text(dc, L"A little experiment by Tadikwa.", RECT{0, AH - 22, AW - 8, AH - 6}, fSmall, C_SHADOW, DT_RIGHT | DT_SINGLELINE);
+}
+static void CloseAbout() {
+    if (!g_about) return;
+    EnableWindow(g_main, TRUE);
+    DestroyWindow(g_about);
+    g_about = nullptr;
+    SetForegroundWindow(g_main);
+}
+static int AboutHit(LPARAM l) {
+    POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
+    if (PtInRect(&ABOUT_OK, p)) return 1;
+    if (PtInRect(&ABOUT_CLOSE, p)) return 2;
+    if (p.y < 23) return 3;
+    return 0;
+}
+static LRESULT CALLBACK AboutProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT: Present(h, AW, AH, PaintAbout); return 0;
+    case WM_NCHITTEST: {
+        POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        ScreenToClient(h, &p);
+        return AboutHit(MAKELPARAM(p.x, p.y)) == 3 ? HTCAPTION : HTCLIENT;
+    }
+    case WM_LBUTTONDOWN: g_aboutPressed = g_aboutHot = AboutHit(l); SetCapture(h); InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_MOUSEMOVE: { int hot = AboutHit(l); if (hot != g_aboutHot) { g_aboutHot = hot; InvalidateRect(h, nullptr, FALSE); } return 0; }
+    case WM_LBUTTONUP: {
+        ReleaseCapture();
+        int hit = AboutHit(l), was = g_aboutPressed;
+        g_aboutPressed = 0;
+        InvalidateRect(h, nullptr, FALSE);
+        if (hit == was && (hit == 1 || hit == 2)) CloseAbout();
+        return 0;
+    }
+    case WM_KEYDOWN: if (w == VK_RETURN || w == VK_ESCAPE || w == VK_SPACE) CloseAbout(); return 0;
+    case WM_CLOSE: CloseAbout(); return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static void ShowAbout() {
+    if (g_about) return;
+    RECT r; GetWindowRect(g_main, &r);
+    int w = AW * g_scale, h = AH * g_scale;
+    g_about = CreateWindowExW(WS_EX_DLGMODALFRAME & 0, L"VodkaCoopAbout", L"About TwinPort", WS_POPUP | WS_SYSMENU,
+                              (r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, g_main, nullptr, g_inst, nullptr);
+    DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(g_about, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
+    EnableWindow(g_main, FALSE);
+    ShowWindow(g_about, SW_SHOW);
+}
+
+// ---------------------------------------------------------------- scripts
+static std::wstring PowerShell() {
+    wchar_t path[MAX_PATH];
+    if (SearchPathW(nullptr, L"pwsh.exe", nullptr, MAX_PATH, path, nullptr)) return path;
+    return L"powershell.exe";
+}
+static std::wstring Quote(const std::wstring &s) {  // PowerShell single-quoted literal
+    std::wstring out = L"'";
+    for (wchar_t c : s) { out += c; if (c == L'\'') out += c; }
+    return out + L"'";
+}
+static void PostLine(const std::string &bytes) {
+    std::string line = bytes;
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+    int n = MultiByteToWideChar(CP_UTF8, 0, line.c_str(), (int)line.size(), nullptr, 0);
+    auto *w = new std::wstring(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, line.c_str(), (int)line.size(), w->data(), n);
+    PostMessageW(g_main, WM_APP_LINE, 0, (LPARAM)w);
+}
+// Run one package script without a console window. Output lines come back as WM_APP_LINE.
+static void RunScript(int task, const std::wstring &script, const std::wstring &args) {
+    g_busy = true;
+    g_error = false;
+    InvalidateRect(g_main, nullptr, FALSE);
+    std::wstring command = L"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+                           L"try { & " + Quote(g_pkg + L"\\app\\" + script) + L" " + args +
+                           L" 2>&1 | ForEach-Object { \"$_\" } } catch { 'ERROR: ' + $_.Exception.Message; exit 1 }";
+    std::wstring cmdline = L"\"" + PowerShell() + L"\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" +
+                           [&] { std::wstring e; for (wchar_t c : command) { if (c == L'"') e += L"\\\""; else e += c; } return e; }() + L"\"";
+    std::thread([task, cmdline]() mutable {
+        SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+        HANDLE rd, wr;
+        CreatePipe(&rd, &wr, &sa, 0);
+        SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOW si{sizeof si};
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = si.hStdError = wr;
+        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        PROCESS_INFORMATION pi{};
+        DWORD code = 1;
+        if (CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, g_pkg.c_str(), &si, &pi)) {
+            CloseHandle(wr);
+            std::string pending;
+            char buf[4096];
+            DWORD n;
+            while (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n) {
+                pending.append(buf, n);
+                for (size_t p; (p = pending.find('\n')) != std::string::npos; pending.erase(0, p + 1)) PostLine(pending.substr(0, p));
+            }
+            if (!pending.empty()) PostLine(pending);
+            WaitForSingleObject(pi.hProcess, INFINITE);
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        } else {
+            CloseHandle(wr);
+            PostLine("ERROR: PowerShell could not be started.");
+        }
+        CloseHandle(rd);
+        PostMessageW(g_main, WM_APP_DONE, task, code);
+    }).detach();
+}
+static int g_task = 0;
+// Actions get the folder status.ps1 detected, so the scripts never prompt (they run with no console).
+static std::wstring VodkaArg() {
+    std::wstring dir = g_vodkaOverride.empty() ? St(L"vodkaDir") : g_vodkaOverride;
+    return dir.empty() ? L"" : L" -Vodka " + Quote(dir);
+}
+static void Refresh() {
+    g_task = TASK_STATUS; g_status.clear(); g_statusLoaded = false;
+    RunScript(TASK_STATUS, L"status.ps1", g_vodkaOverride.empty() ? L"" : L" -Vodka " + Quote(g_vodkaOverride));
+}
+
+static void OnScriptLine(std::wstring line) {
+    if (g_task == TASK_STATUS) {
+        size_t eq = line.find(L'=');
+        if (line.rfind(L"ERROR: ", 0) == 0) { Log(L"[!!] " + line.substr(7), C_TERM_ERR); return; }
+        if (eq != std::wstring::npos) g_status[line.substr(0, eq)] = line.substr(eq + 1);
+        return;
+    }
+    if (line.empty()) return;
+    if (line.rfind(L"ERROR: ", 0) == 0) Log(L"[!!] " + line.substr(7), C_TERM_ERR);
+    else Log(L"  " + line, C_TERM_DIM);
+}
+static void ReportStatus() {
+    if (St(L"vodkaDir").empty()) {
+        Log(L"[!!] VODKA not found: click Setup", C_TERM_WARN);
+        return;
+    }
+    std::wstring v = St(L"version");
+    if (v == L"unknown" || v.empty()) Log(L"[!!] VODKA version not supported", C_TERM_WARN);
+    else Log(L"[OK] VODKA " + v + L" runtime detected");
+    Log(St(L"kerosene") == L"yes" ? L"[OK] Kerosene found in mods" : L"[--] No Kerosene in mods",
+        St(L"kerosene") == L"yes" ? C_TERM : C_TERM_DIM);
+    if (g_pads >= 0) Log(L"[OK] " + std::to_wstring(g_pads) + (g_pads == 1 ? L" controller detected" : L" controllers detected"));
+    if (St(L"coopReady") == L"yes") Log(L"[OK] Co-op patch ready");
+    else Log(L"[!!] No co-op runner for this VODKA", C_TERM_WARN);
+    if (St(L"nativeModsDisabled") == L"yes") Log(L"[!!] Mods are disabled in the VODKA launcher", C_TERM_WARN);
+}
+static void OnScriptDone(int task, DWORD code) {
+    g_busy = false;
+    g_task = 0;
+    if (task == TASK_STATUS) {
+        g_statusLoaded = true;
+        // TwinPort always opens on Co-op: "open TwinPort, click Play" must start co-op whatever VODKA last ran.
+        g_mods = St(L"externalMods") == L"On";
+        if (!g_playRequested) ReportStatus();  // after Play, keep the "click Play in VODKA" hint in view
+    } else {
+        g_error = code != 0;
+        if (code == 0 && task == TASK_PLAY) { g_playRequested = true; Log(L"[OK] VODKA launcher opened: click Play"); Log(L"[..] In game, player 2 presses START to join"); }
+        if (code == 0 && task == TASK_VERIFY) Log(L"[OK] Co-op files verified");
+        if (code == 0 && task == TASK_UNINSTALL) Log(L"[OK] Solo restored: this folder can be removed");
+        if (code != 0) Log(L"[!!] Failed (code " + std::to_wstring(code) + L")", C_TERM_ERR);
+        Refresh();
+    }
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------- live checks: controllers and processes
+// ---------------------------------------------------------------- controllers: XInput, assignment file, Game Controllers window
+// The plugin reads coop-input.cfg (package root) every second and writes what the game really uses to
+// coop-input-live.txt. Values: -1 auto, 0 none, 1 keyboard, 2-5 = XInput slot 0-3. Player 2 is the first clone.
+typedef DWORD(WINAPI *XInputGetStateFn)(DWORD, XINPUT_STATE *);
+typedef DWORD(WINAPI *XInputSetStateFn)(DWORD, XINPUT_VIBRATION *);
+typedef DWORD(WINAPI *XInputBatteryFn)(DWORD, BYTE, XINPUT_BATTERY_INFORMATION *);
+static XInputGetStateFn g_xinput;
+static XInputSetStateFn g_xinputSet;
+static XInputBatteryFn g_xinputBattery;
+static XINPUT_STATE g_ps[4];
+static bool g_conn[4], g_resp[4], g_prevA[4];
+static BYTE g_kind[4];
+static int g_pref[4] = {-1, -1, -1, -1};
+static int g_live[2] = {-1, -1};
+static bool g_liveValid;
+static HWND g_ctl;
+static int g_assignFor = -1, g_vibStep = -1, g_ctlHot = -1, g_ctlPressed = -1;
+static DWORD g_assignStart, g_lastFullScan;
+static std::wstring g_ctlMsg;
+
+static bool LoadXInput() {
+    if (g_xinput) return true;
+    HMODULE m = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!m) return false;
+    g_xinput = (XInputGetStateFn)GetProcAddress(m, "XInputGetState");
+    g_xinputSet = (XInputSetStateFn)GetProcAddress(m, "XInputSetState");
+    g_xinputBattery = (XInputBatteryFn)GetProcAddress(m, "XInputGetBatteryInformation");
+    return g_xinput != nullptr;
+}
+// Returns true when a pad appeared, vanished or answered for the first time. Empty slots are slow to query.
+static bool ScanPads(bool emptySlotsToo) {
+    bool changed = false;
+    for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) {
+        if (!emptySlotsToo && !g_conn[i]) continue;
+        XINPUT_STATE s{};
+        bool c = g_xinput(i, &s) == ERROR_SUCCESS;
+        if (c != g_conn[i]) {
+            changed = true;
+            g_resp[i] = false;
+            XINPUT_BATTERY_INFORMATION b{};
+            g_kind[i] = c && g_xinputBattery && g_xinputBattery(i, BATTERY_DEVTYPE_GAMEPAD, &b) == ERROR_SUCCESS ? b.BatteryType : BATTERY_TYPE_UNKNOWN;
+        } else if (c && s.dwPacketNumber != g_ps[i].dwPacketNumber && !g_resp[i]) {
+            changed = true;
+            g_resp[i] = true;
+        }
+        g_conn[i] = c;
+        g_ps[i] = c ? s : XINPUT_STATE{};
+    }
+    return changed;
+}
+static std::string ReadSmall(const std::wstring &path) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return "";
+    char buf[512];
+    DWORD n = 0;
+    if (!ReadFile(f, buf, sizeof buf - 1, &n, nullptr)) n = 0;
+    CloseHandle(f);
+    return std::string(buf, n);
+}
+static std::vector<int> Numbers(const std::string &text, const char *header) {
+    std::vector<int> v;
+    size_t h = strlen(header);
+    if (text.compare(0, h, header)) return v;
+    for (const char *p = text.c_str() + h; *p;) {
+        char *e;
+        long x = strtol(p, &e, 10);
+        if (e == p) break;
+        v.push_back((int)x);
+        p = e;
+    }
+    return v;
+}
+static void ReadPrefs() {
+    std::vector<int> v = Numbers(ReadSmall(g_pkg + L"\\coop-input.cfg"), "coop-input-v1");
+    if (v.size() < 4) return;
+    for (int i = 0; i < 4; i++) if (v[i] < -1 || v[i] > 5) return;
+    for (int i = 0; i < 4; i++) g_pref[i] = v[i];
+}
+static void SavePrefs() {
+    char buf[96];
+    int n = sprintf_s(buf, "coop-input-v1\n%d\n%d\n%d\n%d\n", g_pref[0], g_pref[1], g_pref[2], g_pref[3]);
+    std::wstring path = g_pkg + L"\\coop-input.cfg", tmp = path + L".tmp";
+    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD w = 0;
+    bool ok = f != INVALID_HANDLE_VALUE && WriteFile(f, buf, (DWORD)n, &w, nullptr) && w == (DWORD)n;
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    // The game may be reading the file at this instant: retry the replace briefly.
+    bool moved = false;
+    for (int k = 0; ok && !moved && k < 10; k++) {
+        moved = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+        if (!moved) Sleep(20);
+    }
+    if (!moved) { DeleteFileW(tmp.c_str()); Log(L"[!!] Could not save the controller assignment", C_TERM_ERR); }
+}
+// The live file counts only while its process is a running vodka-coop.exe.
+static void ReadLive() {
+    std::vector<int> v = Numbers(ReadSmall(g_pkg + L"\\coop-input-live.txt"), "coop-input-live-v1");
+    bool ok = false;
+    if (v.size() >= 3 && v[0] > 0) {
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)v[0]);
+        if (p) {
+            wchar_t img[MAX_PATH];
+            DWORD n = MAX_PATH, code = 0;
+            if (QueryFullProcessImageNameW(p, 0, img, &n) && GetExitCodeProcess(p, &code) && code == STILL_ACTIVE) {
+                const wchar_t *name = wcsrchr(img, L'\\');
+                ok = !_wcsicmp(name ? name + 1 : img, L"vodka-coop.exe");
+            }
+            CloseHandle(p);
+        }
+    }
+    g_liveValid = ok;
+    g_live[0] = ok ? v[1] : -1;
+    g_live[1] = ok ? v[2] : -1;
+}
+// Slot a player gets: the explicit choice, else the first connected pad the other player does not hold, as the plugin does.
+static int Slot(int p) {
+    int v = g_pref[p];
+    if (v >= 2) return v - 2;
+    if (v != -1) return -1;
+    int other = g_pref[1 - p] >= 2 ? g_pref[1 - p] - 2 : -1;
+    if (p == 1 && other < 0) other = Slot(0);
+    for (int i = 0; i < XUSER_MAX_COUNT; i++) if (g_conn[i] && i != other) return i;
+    return -1;
+}
+static int Effective(int p) { int s = Slot(p); return s >= 0 ? s + 2 : g_pref[p]; }
+static std::wstring DeviceName(int v) {
+    if (v >= 2) return L"Pad " + std::to_wstring(v - 1);
+    return v == 1 ? L"Keyboard" : v == 0 ? L"None" : L"Auto";
+}
+static std::wstring PlayerText(int p) {
+    if (!g_xinput) return L"XInput unavailable";
+    int v = g_pref[p], s = Slot(p);
+    std::wstring t = v == 0 || v == 1 ? DeviceName(v)
+                   : s < 0 ? L"Disconnected (auto)"
+                   : DeviceName(s + 2) + (g_conn[s] ? L": Connected" : L": Disconnected");
+    if (g_liveValid) t += g_live[p] == Effective(p) ? L", in game" : L", game: " + DeviceName(g_live[p]);
+    return t;
+}
+static void PollPads() {
+    if (!LoadXInput()) return;
+    int before[6] = {g_pref[0], g_pref[1], g_pref[2], g_pref[3], g_live[0], g_live[1]};
+    bool changed = ScanPads(true);
+    ReadPrefs();
+    ReadLive();
+    int after[6] = {g_pref[0], g_pref[1], g_pref[2], g_pref[3], g_live[0], g_live[1]};
+    changed = changed || memcmp(before, after, sizeof before);
+    int n = 0;
+    for (bool c : g_conn) n += c;
+    if (n != g_pads) {
+        bool first = g_pads < 0;
+        g_pads = n;
+        if (!first || g_statusLoaded) Log(L"[OK] " + std::to_wstring(n) + (n == 1 ? L" controller detected" : L" controllers detected"));
+    }
+    if (changed) { InvalidateRect(g_main, nullptr, FALSE); if (g_ctl) InvalidateRect(g_ctl, nullptr, FALSE); }
+}
+
+static const int CW = 600, CH = 362;
+static const RECT CTL_CLOSE = {CW - 22, 6, CW - 6, 20};
+static const wchar_t *CTL_BUTTONS[] = {L"Assign Player 1", L"Assign Player 2", L"Swap Players", L"Test Vibration", L"Refresh", L"Close"};
+static RECT CtlButton(int i) { return RECT{10 + i * 97, 328, 10 + i * 97 + 92, 352}; }
+
+static void PadButton(HDC dc, RECT r, const wchar_t *label, bool down, COLORREF lit) {
+    Fill(dc, r.left, r.top, r.right, r.bottom, down ? lit : C_FACE);
+    if (down) Pushed(dc, r); else Raised(dc, r);
+    Text(dc, label, r, fSmall, down ? C_WHITE : C_BLACK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+static void DrawPad(HDC dc, int x, int y, int slot) {
+    static const XINPUT_GAMEPAD none{};
+    bool live = slot >= 0 && g_conn[slot];
+    const XINPUT_GAMEPAD &g = live ? g_ps[slot].Gamepad : none;
+    auto on = [&](WORD b) { return (g.wButtons & b) != 0; };
+    auto bar = [&](int l, BYTE v) {
+        RECT r{l, y, l + 60, y + 9};
+        Sunken(dc, r);
+        Fill(dc, r.left + 2, r.top + 2, r.right - 2, r.bottom - 2, C_WHITE);
+        Fill(dc, r.left + 2, r.top + 2, r.left + 2 + v * 56 / 255, r.bottom - 2, C_NAVY);
+    };
+    bar(x + 20, g.bLeftTrigger);
+    bar(x + 186, g.bRightTrigger);
+    PadButton(dc, RECT{x + 20, y + 12, x + 80, y + 26}, L"LB", on(XINPUT_GAMEPAD_LEFT_SHOULDER), C_NAVY);
+    PadButton(dc, RECT{x + 186, y + 12, x + 246, y + 26}, L"RB", on(XINPUT_GAMEPAD_RIGHT_SHOULDER), C_NAVY);
+    Raised(dc, RECT{x, y + 30, x + 266, y + 150});
+    auto stick = [&](int cx, int cy, SHORT sx, SHORT sy, bool click) {
+        RECT r{cx - 20, cy - 20, cx + 20, cy + 20};
+        Sunken(dc, r);
+        Fill(dc, r.left + 2, r.top + 2, r.right - 2, r.bottom - 2, click ? C_TERM_WARN : C_WHITE);
+        Fill(dc, cx - 8, cy, cx + 9, cy + 1, C_LIGHT);
+        Fill(dc, cx, cy - 8, cx + 1, cy + 9, C_LIGHT);
+        int dx = sx * 14 / 32768, dy = -sy * 14 / 32768;
+        Fill(dc, cx + dx - 3, cy + dy - 3, cx + dx + 4, cy + dy + 4, click ? C_TERM_ERR : C_BLACK);
+    };
+    stick(x + 50, y + 66, g.sThumbLX, g.sThumbLY, on(XINPUT_GAMEPAD_LEFT_THUMB));
+    stick(x + 176, y + 118, g.sThumbRX, g.sThumbRY, on(XINPUT_GAMEPAD_RIGHT_THUMB));
+    int cx = x + 90, cy = y + 118;
+    PadButton(dc, RECT{cx - 6, cy - 19, cx + 7, cy - 6}, L"", on(XINPUT_GAMEPAD_DPAD_UP), C_NAVY);
+    PadButton(dc, RECT{cx - 6, cy + 7, cx + 7, cy + 20}, L"", on(XINPUT_GAMEPAD_DPAD_DOWN), C_NAVY);
+    PadButton(dc, RECT{cx - 19, cy - 6, cx - 6, cy + 7}, L"", on(XINPUT_GAMEPAD_DPAD_LEFT), C_NAVY);
+    PadButton(dc, RECT{cx + 7, cy - 6, cx + 20, cy + 7}, L"", on(XINPUT_GAMEPAD_DPAD_RIGHT), C_NAVY);
+    int ax = x + 216, ay = y + 70;
+    PadButton(dc, RECT{ax - 7, ay - 22, ax + 8, ay - 7}, L"Y", on(XINPUT_GAMEPAD_Y), RGB(176, 144, 0));
+    PadButton(dc, RECT{ax - 7, ay + 8, ax + 8, ay + 23}, L"A", on(XINPUT_GAMEPAD_A), RGB(0, 144, 0));
+    PadButton(dc, RECT{ax - 22, ay - 7, ax - 7, ay + 8}, L"X", on(XINPUT_GAMEPAD_X), RGB(0, 0, 192));
+    PadButton(dc, RECT{ax + 8, ay - 7, ax + 23, ay + 8}, L"B", on(XINPUT_GAMEPAD_B), RGB(192, 0, 0));
+    PadButton(dc, RECT{x + 101, y + 58, x + 131, y + 71}, L"Back", on(XINPUT_GAMEPAD_BACK), C_NAVY);
+    PadButton(dc, RECT{x + 135, y + 58, x + 165, y + 71}, L"Start", on(XINPUT_GAMEPAD_START), C_NAVY);
+    std::wstring label = live ? DeviceName(slot + 2) : L"Not connected";
+    Text(dc, label, RECT{x + 96, y + 78, x + 170, y + 92}, fSmall, live ? C_BLACK : C_SHADOW, DT_CENTER | DT_SINGLELINE);
+}
+static void PaintControllers(HDC dc) {
+    Fill(dc, 0, 0, CW, CH, C_FACE);
+    Raised(dc, RECT{0, 0, CW, CH});
+    Fill(dc, 3, 3, CW - 3, 23, C_NAVY);
+    Text(dc, L"Game Controllers", RECT{8, 3, CW - 30, 23}, fUiBold, C_WHITE, DT_VCENTER | DT_SINGLELINE);
+    RECT c = CTL_CLOSE;
+    bool down = g_ctlPressed == 6 && g_ctlHot == 6;
+    Fill(dc, c.left, c.top, c.right, c.bottom, C_FACE);
+    if (down) Pushed(dc, c); else Raised(dc, c);
+    for (int i = 0; i < 6; i++) { int x = c.left + 4 + down, y = c.top + 3 + down; Fill(dc, x + i, y + i, x + i + 2, y + i + 1, C_BLACK); Fill(dc, x + 5 - i, y + i, x + 7 - i, y + i + 1, C_BLACK); }
+    for (int p = 0; p < 2; p++) {
+        RECT box{10 + p * 294, 34, 296 + p * 294, 206};
+        Etched(dc, box);
+        int s = Slot(p);
+        std::wstring title = L" Player " + std::to_wstring(p + 1) + L": " +
+                             (g_pref[p] == 0 || g_pref[p] == 1 ? DeviceName(g_pref[p]) : s < 0 ? L"waiting" : DeviceName(s + 2)) +
+                             (g_pref[p] == -1 ? L" (auto) " : L" ");
+        SIZE sz; SelectObject(dc, fUi); GetTextExtentPoint32W(dc, title.c_str(), (int)title.size(), &sz);
+        Fill(dc, box.left + 8, box.top - 7, box.left + 8 + sz.cx, box.top + 7, C_FACE);
+        Text(dc, title, RECT{box.left + 8, box.top - 7, box.right, box.top + 7}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+        DrawPad(dc, box.left + 10, box.top + 14, s);
+    }
+    RECT list{10, 212, 590, 290};
+    Sunken(dc, list);
+    Fill(dc, list.left + 2, list.top + 2, list.right - 2, list.bottom - 2, C_WHITE);
+    static const int COL[] = {16, 72, 160, 262, 392, 492};
+    static const wchar_t *HEAD[] = {L"Slot", L"Windows", L"Input", L"Reported type", L"Launcher", L"In game"};
+    for (int k = 0; k < 6; k++) Text(dc, HEAD[k], RECT{COL[k], 215, COL[k] + 110, 229}, fUiBold, C_BLACK, DT_SINGLELINE);
+    for (int i = 0; i < XUSER_MAX_COUNT; i++) {
+        int y = 231 + i * 14;
+        std::wstring kind = g_kind[i] == BATTERY_TYPE_WIRED ? L"wired" : g_kind[i] == BATTERY_TYPE_ALKALINE || g_kind[i] == BATTERY_TYPE_NIMH ? L"battery" : L"unknown";
+        std::wstring who, game;
+        for (int p = 0; p < 2; p++) {
+            if (Slot(p) == i) who += (who.empty() ? L"Player " : L", ") + std::to_wstring(p + 1);
+            if (g_liveValid && g_live[p] == i + 2) game += (game.empty() ? L"Player " : L", ") + std::to_wstring(p + 1);
+        }
+        std::wstring cells[6] = {L"Pad " + std::to_wstring(i + 1), g_conn[i] ? L"Detected" : L"-",
+                                 !g_conn[i] ? L"" : g_resp[i] ? L"Responding" : L"Press a button",
+                                 g_conn[i] ? kind : L"", who, g_liveValid ? game : L""};
+        for (int k = 0; k < 6; k++) Text(dc, cells[k], RECT{COL[k], y, COL[k] + 110, y + 14}, fUi, g_conn[i] || k == 0 ? C_BLACK : C_SHADOW, DT_SINGLELINE);
+    }
+    std::wstring msg = g_ctlMsg;
+    if (msg.empty())
+        msg = g_liveValid ? L"Game running: changes apply within a second." : L"Game not running: the assignment is used at the next start.";
+    Text(dc, msg, RECT{12, 296, 588, 320}, fUi, g_assignFor >= 0 ? C_NAVY : C_BLACK, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    for (int i = 0; i < 6; i++) SmallButton(dc, CtlButton(i), CTL_BUTTONS[i], g_ctlPressed == i && g_ctlHot == i, i == 5);
+}
+static void Vibrate(int slot, bool on) {
+    if (slot < 0 || !g_xinputSet) return;
+    XINPUT_VIBRATION v{(WORD)(on ? 40000 : 0), (WORD)(on ? 40000 : 0)};
+    g_xinputSet((DWORD)slot, &v);
+}
+static void VibrationStep() {
+    int a = Slot(0), b = Slot(1);
+    if (g_vibStep == 0) { Vibrate(a, true); g_ctlMsg = a < 0 ? L"Player 1 has no controller." : L"Vibrating Player 1 (" + DeviceName(a + 2) + L")..."; }
+    if (g_vibStep == 1) { Vibrate(a, false); Vibrate(b, true); g_ctlMsg = b < 0 ? L"Player 2 has no controller." : L"Vibrating Player 2 (" + DeviceName(b + 2) + L")..."; }
+    if (g_vibStep == 2) { Vibrate(b, false); g_vibStep = -1; KillTimer(g_ctl, 2); g_ctlMsg = L"Vibration test done."; return; }
+    g_vibStep++;
+}
+static void CloseControllers() {
+    if (!g_ctl) return;
+    for (int i = 0; i < XUSER_MAX_COUNT; i++) if (g_conn[i]) Vibrate(i, false);
+    g_vibStep = g_assignFor = -1;
+    EnableWindow(g_main, TRUE);
+    DestroyWindow(g_ctl);
+    g_ctl = nullptr;
+    SetForegroundWindow(g_main);
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+static void Assigned(const std::wstring &what) {
+    SavePrefs();
+    g_ctlMsg = what + (g_liveValid ? L" Saved: the game switches within a second." : L" Saved.");
+    Log(L"[OK] " + what);
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+static void ControllerAction(int i) {
+    if (i == 0 || i == 1) {
+        g_assignFor = i;
+        g_assignStart = GetTickCount();
+        for (int k = 0; k < XUSER_MAX_COUNT; k++) g_prevA[k] = g_conn[k] && (g_ps[k].Gamepad.wButtons & XINPUT_GAMEPAD_A);
+        g_ctlMsg = L"Press A on the controller for Player " + std::to_wstring(i + 1) + L" (Esc cancels).";
+    } else if (i == 2) {
+        g_assignFor = -1;
+        int a = Effective(0), b = Effective(1);
+        g_pref[0] = b;
+        g_pref[1] = a;
+        Assigned(L"Players swapped: Player 1 = " + DeviceName(b) + L", Player 2 = " + DeviceName(a) + L".");
+    } else if (i == 3) {
+        if (g_vibStep < 0) { g_vibStep = 0; VibrationStep(); SetTimer(g_ctl, 2, 500, nullptr); }
+    } else if (i == 4) {
+        g_assignFor = -1;
+        ScanPads(true);
+        std::wstring released;
+        for (int p = 0; p < 2; p++)
+            if (g_pref[p] >= 2 && !g_conn[g_pref[p] - 2]) { g_pref[p] = -1; released += L" Player " + std::to_wstring(p + 1) + L" back to auto."; }
+        int n = 0;
+        for (bool c : g_conn) n += c;
+        if (!released.empty()) Assigned(std::to_wstring(n) + L" controller(s)." + released);
+        else g_ctlMsg = std::to_wstring(n) + L" controller(s) detected.";
+    } else if (i == 5 || i == 6) {
+        CloseControllers();
+        return;
+    }
+    InvalidateRect(g_ctl, nullptr, FALSE);
+}
+static void ControllersTick() {
+    bool all = GetTickCount() - g_lastFullScan > 1000;
+    if (all) g_lastFullScan = GetTickCount();
+    if (ScanPads(all)) InvalidateRect(g_main, nullptr, FALSE);
+    if (g_assignFor >= 0) {
+        for (int k = 0; k < XUSER_MAX_COUNT && g_assignFor >= 0; k++) {
+            bool a = g_conn[k] && (g_ps[k].Gamepad.wButtons & XINPUT_GAMEPAD_A);
+            if (a && !g_prevA[k]) {
+                int p = g_assignFor, other = 1 - p;
+                g_assignFor = -1;
+                if (g_pref[other] == k + 2)
+                    g_ctlMsg = DeviceName(k + 2) + L" is already Player " + std::to_wstring(other + 1) + L": use Swap Players.";
+                else {
+                    g_pref[p] = k + 2;
+                    Assigned(L"Player " + std::to_wstring(p + 1) + L" = " + DeviceName(k + 2) + L".");
+                }
+            }
+            g_prevA[k] = a;
+        }
+        if (g_assignFor >= 0 && GetTickCount() - g_assignStart > 10000) { g_assignFor = -1; g_ctlMsg = L"No A press: assignment cancelled."; }
+    }
+    InvalidateRect(g_ctl, nullptr, FALSE);
+}
+static int ControllersHit(LPARAM l) {
+    POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
+    for (int i = 0; i < 6; i++) { RECT r = CtlButton(i); if (PtInRect(&r, p)) return i; }
+    if (PtInRect(&CTL_CLOSE, p)) return 6;
+    if (p.y < 23) return 7;
+    return -1;
+}
+static LRESULT CALLBACK ControllersProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT: Present(h, CW, CH, PaintControllers); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_TIMER: if (w == 1) ControllersTick(); if (w == 2) VibrationStep(); return 0;
+    case WM_NCHITTEST: {
+        POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        ScreenToClient(h, &p);
+        return ControllersHit(MAKELPARAM(p.x, p.y)) == 7 ? HTCAPTION : HTCLIENT;
+    }
+    case WM_LBUTTONDOWN: g_ctlPressed = g_ctlHot = ControllersHit(l); SetCapture(h); return 0;
+    case WM_MOUSEMOVE: g_ctlHot = ControllersHit(l); return 0;
+    case WM_LBUTTONUP: {
+        ReleaseCapture();
+        int hit = ControllersHit(l), was = g_ctlPressed;
+        g_ctlPressed = -1;
+        if (hit == was && hit >= 0 && hit <= 6) ControllerAction(hit);
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (w == VK_ESCAPE) { if (g_assignFor >= 0) { g_assignFor = -1; g_ctlMsg = L"Assignment cancelled."; } else CloseControllers(); }
+        if (w == VK_RETURN) CloseControllers();
+        return 0;
+    case WM_CLOSE: CloseControllers(); return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static void ShowControllers() {
+    if (g_ctl || !LoadXInput()) return;
+    RECT r; GetWindowRect(g_main, &r);
+    int w = CW * g_scale, h = CH * g_scale;
+    g_ctlMsg.clear();
+    g_ctl = CreateWindowExW(0, L"VodkaCoopPads", L"Game Controllers", WS_POPUP | WS_SYSMENU,
+                            (r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, g_main, nullptr, g_inst, nullptr);
+    DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(g_ctl, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
+    PollPads();
+    SetTimer(g_ctl, 1, 33, nullptr);
+    EnableWindow(g_main, FALSE);
+    ShowWindow(g_ctl, SW_SHOW);
+}
+static void PollProcesses() {
+    bool game = false, launcher = false;
+    std::wstring which;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W e{sizeof e};
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
+        if (!_wcsicmp(e.szExeFile, L"vodka-coop.exe") || !_wcsicmp(e.szExeFile, L"vodka.exe")) { game = true; which = e.szExeFile; }
+        if (!_wcsicmp(e.szExeFile, L"vodka-launcher.exe")) launcher = true;
+    }
+    CloseHandle(snap);
+    // The VODKA launcher starts the core briefly to check it: only a process seen twice in a row is the game.
+    static bool seenBefore = false;
+    bool seen = game;
+    game = game && (seenBefore || g_gameRunning);
+    seenBefore = seen;
+    if (game != g_gameRunning) {
+        Log(game ? L"[OK] Game started (" + which + L")" : L"[OK] Game closed");
+        if (!game) g_playRequested = false;
+    }
+    if (game != g_gameRunning || launcher != g_launcherRunning) InvalidateRect(g_main, nullptr, FALSE);
+    g_gameRunning = game;
+    g_launcherRunning = launcher;
+}
+
+// ---------------------------------------------------------------- commands
+static void OpenPath(const std::wstring &path) {
+    if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) { Log(L"[!!] Not found: " + path, C_TERM_WARN); return; }
+    ShellExecuteW(g_main, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+static void PickVodkaFolder() {
+    IFileOpenDialog *dlg;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
+    DWORD opts; dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    dlg->SetTitle(L"Folder with vodka.exe and vodka-launcher.exe");
+    IShellItem *item;
+    if (SUCCEEDED(dlg->Show(g_main)) && SUCCEEDED(dlg->GetResult(&item))) {
+        PWSTR path;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+            g_vodkaOverride = path;
+            CoTaskMemFree(path);
+            Log(L"[OK] VODKA folder selected");
+            Refresh();
+        }
+        item->Release();
+    }
+    dlg->Release();
+}
+static void Command(int cmd) {
+    switch (cmd) {
+    case CMD_PLAY:
+        if (!Enabled(ID_PLAY)) return;
+        Log(g_coop ? (g_mods ? L"> Co-op with external mods" : L"> Co-op") : L"> Solo");
+        if (g_coop && g_pads >= 0 && g_pads < 2)
+            Log(L"[!!] " + std::to_wstring(g_pads) + L" controller: Player 2 can join later (Parsec too)", C_TERM_WARN);
+        g_task = TASK_PLAY;
+        RunScript(TASK_PLAY, L"switch-mode.ps1",
+                  (g_coop ? std::wstring(L"-Mode Coop -ExternalMods ") + (g_mods ? L"On" : L"Off") : std::wstring(L"-Mode Solo")) + VodkaArg());
+        break;
+    case CMD_OPEN_MODS: OpenPath(St(L"modsDir")); break;
+    case CMD_SETUP: PickVodkaFolder(); break;
+    case CMD_EXIT: DestroyWindow(g_main); break;
+    case CMD_OPEN_VODKA: OpenPath(St(L"vodkaDir")); break;
+    case CMD_OPEN_COOP: OpenPath(g_pkg); break;
+    case CMD_OPEN_LOGS: OpenPath(St(L"logsDir")); break;
+    case CMD_SOLO: g_coop = false; break;
+    case CMD_COOP: g_coop = true; break;
+    case CMD_TOGGLE_MODS: if (g_coop) g_mods = !g_mods; break;
+    case CMD_REFRESH: if (!g_busy) Refresh(); break;
+    case CMD_VERIFY:
+        if (g_busy) return;
+        Log(L"> Verify co-op files");
+        g_task = TASK_VERIFY;
+        RunScript(TASK_VERIFY, L"play.ps1", L"-Mode Check" + VodkaArg());
+        break;
+    case CMD_UNINSTALL:
+        if (g_busy) return;
+        if (MessageBoxW(g_main, L"Restore the original VODKA core (Solo) so this co-op folder can be removed?\n\nYour saves, settings and mods are not touched.",
+                        L"TwinPort", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+        Log(L"> Restore Solo");
+        g_task = TASK_UNINSTALL;
+        RunScript(TASK_UNINSTALL, L"uninstall.ps1", L"-Portable" + VodkaArg());
+        break;
+    case CMD_README: OpenPath(g_pkg + L"\\README.txt"); break;
+    case CMD_ABOUT: ShowAbout(); break;
+    case CMD_CONTROLLERS: ShowControllers(); break;
+    }
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+static void Activate(int id) {
+    switch (id) {
+    case ID_MIN: ShowWindow(g_main, SW_MINIMIZE); break;
+    case ID_CLOSE: case ID_EXIT: Command(CMD_EXIT); break;
+    case ID_SOLO: if (Enabled(id)) g_coop = false; break;
+    case ID_COOP: if (Enabled(id)) g_coop = true; break;
+    case ID_MODS_CHECK: if (Enabled(id)) g_mods = !g_mods; break;
+    case ID_RUNTIME: case ID_PROFILE: OpenCombo(id); break;
+    case ID_PLAY: Command(CMD_PLAY); break;
+    case ID_PADS: ShowControllers(); break;
+    case ID_MODS: if (Enabled(id)) Command(CMD_OPEN_MODS); break;
+    case ID_SETUP: if (Enabled(id)) Command(CMD_SETUP); break;
+    }
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+static bool Focusable(int id) { return Enabled(id); }
+static void MoveFocus(int dir) {
+    int n = sizeof FOCUS_ORDER / sizeof *FOCUS_ORDER, at = 0;
+    for (int i = 0; i < n; i++) if (FOCUS_ORDER[i] == g_focus) at = i;
+    for (int k = 0; k < n; k++) {
+        at = (at + dir + n) % n;
+        if (Focusable(FOCUS_ORDER[at])) { g_focus = FOCUS_ORDER[at]; break; }
+    }
+    InvalidateRect(g_main, nullptr, FALSE);
+}
+
+// ---------------------------------------------------------------- main window procedure
+static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_CREATE:
+        g_main = h;
+        g_focus = ID_PLAY;
+        SetTimer(h, 1, 90, nullptr);   // banner rain
+        SetTimer(h, 2, 530, nullptr);  // console cursor
+        SetTimer(h, 3, 500, nullptr);  // controllers
+        SetTimer(h, 4, 1500, nullptr); // game and launcher processes
+        PollPads();
+        PollProcesses();
+        Refresh();
+        return 0;
+    case WM_TIMER:
+        if (IsIconic(h)) return 0;
+        if (w == 1) { StepRain(); RECT r{BANNER.left * g_scale, BANNER.top * g_scale, BANNER.right * g_scale, BANNER.bottom * g_scale}; InvalidateRect(h, &r, FALSE); }
+        if (w == 2) { g_cursorOn = !g_cursorOn; RECT c = CtlRect(ID_CONSOLE); RECT r{c.left * g_scale, c.top * g_scale, c.right * g_scale, c.bottom * g_scale}; InvalidateRect(h, &r, FALSE); }
+        if (w == 3) PollPads();
+        if (w == 4) PollProcesses();
+        return 0;
+    case WM_PAINT: Present(h, W, H, PaintMain); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_NCHITTEST: {
+        POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        ScreenToClient(h, &p);
+        p.x /= g_scale; p.y /= g_scale;
+        if (p.y >= 3 && p.y < 29 && p.x < 580) return HTCAPTION;
+        return HTCLIENT;
+    }
+    case WM_MOUSEMOVE: {
+        POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
+        int hot = HitTest(p);
+        if (hot != g_hot) { g_hot = hot; InvalidateRect(h, nullptr, FALSE); }
+        TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0};
+        TrackMouseEvent(&t);
+        return 0;
+    }
+    case WM_MOUSELEAVE: g_hot = 0; InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_LBUTTONDOWN: {
+        POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
+        int id = HitTest(p);
+        if (id >= ID_MENU0 && id <= ID_MENU3) { OpenMenu(id - ID_MENU0); return 0; }
+        if (id == ID_RUNTIME || id == ID_PROFILE) { g_focus = id; OpenCombo(id); return 0; }
+        if (id == ID_CONSOLE || id == ID_NONE || !Enabled(id)) return 0;
+        g_pressed = g_hot = id;
+        for (int f : FOCUS_ORDER) if (f == id) g_focus = id;
+        SetCapture(h);
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        if (GetCapture() == h) ReleaseCapture();
+        POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
+        int id = HitTest(p), was = g_pressed;
+        g_pressed = 0;
+        if (id == was && was) Activate(id);
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        int rows = GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA;
+        g_scroll = std::max(0, std::min((int)g_console.size() - 1, g_scroll + rows));
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    }
+    case WM_SYSKEYDOWN:
+        if (w == 'F' || w == 'O' || w == 'T' || w == 'H') {
+            int i = w == 'F' ? 0 : w == 'O' ? 1 : w == 'T' ? 2 : 3;
+            OpenMenu(i);
+            MovePopupSel(1);
+            return 0;
+        }
+        break;
+    case WM_KEYDOWN:
+        if (g_popup) {
+            if (w == VK_ESCAPE) ClosePopup();
+            else if (w == VK_DOWN) MovePopupSel(1);
+            else if (w == VK_UP) MovePopupSel(-1);
+            else if (w == VK_RETURN || w == VK_SPACE) Execute(g_sel);
+            else if (g_menuOpen >= 0 && (w == VK_LEFT || w == VK_RIGHT)) { OpenMenu((g_menuOpen + (w == VK_RIGHT ? 1 : 3)) % 4); MovePopupSel(1); }
+            return 0;
+        }
+        if (w == VK_TAB) MoveFocus(GetKeyState(VK_SHIFT) < 0 ? -1 : 1);
+        else if (w == VK_ESCAPE) Command(CMD_EXIT);
+        else if ((w == VK_DOWN || w == VK_UP) && (g_focus == ID_SOLO || g_focus == ID_COOP) && !g_busy) {
+            g_coop = !g_coop; g_focus = g_coop ? ID_COOP : ID_SOLO;
+        } else if (w == VK_DOWN && (g_focus == ID_RUNTIME || g_focus == ID_PROFILE)) OpenCombo(g_focus);
+        else if (w == VK_SPACE) Activate(g_focus);
+        else if (w == VK_RETURN) Activate(g_focus == ID_MODS || g_focus == ID_SETUP || g_focus == ID_EXIT ? g_focus : ID_PLAY);
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    case WM_COMMAND: Command(LOWORD(w)); return 0;
+    case WM_APP_LINE: { auto *s = (std::wstring *)l; OnScriptLine(*s); delete s; return 0; }
+    case WM_APP_DONE: OnScriptDone((int)w, (DWORD)l); return 0;
+    case WM_APP_POPUP_CLOSED: ClosePopup(); return 0;
+    case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) ClosePopup(); return 0;
+    case WM_DESTROY: ClosePopup(); PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
+    g_inst = inst;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    g_pkg = exe;
+    g_pkg.resize(g_pkg.find_last_of(L'\\'));
+    HDC screen = GetDC(nullptr);
+    int dpi = GetDeviceCaps(screen, LOGPIXELSY);
+    ReleaseDC(nullptr, screen);
+    g_scale = std::max(1, (dpi + 24) / 96);
+
+    fUi = MakeFont(L"MS Sans Serif", 13, FW_NORMAL);
+    fUiBold = MakeFont(L"MS Sans Serif", 13, FW_BOLD);
+    fTitle = MakeFont(L"MS Sans Serif", 16, FW_BOLD);
+    fButton = MakeFont(L"MS Sans Serif", 20, FW_BOLD);
+    fSmall = MakeFont(L"MS Sans Serif", 11, FW_NORMAL);
+    fTerm = MakeFont(L"Fixedsys", 15, FW_NORMAL);
+    InitRain();
+
+    HICON icon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    WNDCLASSEXW wc{sizeof wc};
+    wc.lpfnWndProc = MainProc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hIcon = icon;
+    wc.hIconSm = icon;
+    wc.lpszClassName = L"VodkaCoopLauncher";
+    RegisterClassExW(&wc);
+    wc.lpfnWndProc = PopupProc; wc.lpszClassName = L"VodkaCoopPopup"; wc.style = CS_DROPSHADOW * 0;
+    RegisterClassExW(&wc);
+    wc.lpfnWndProc = AboutProc; wc.lpszClassName = L"VodkaCoopAbout";
+    RegisterClassExW(&wc);
+    wc.lpfnWndProc = ControllersProc; wc.lpszClassName = L"VodkaCoopPads";
+    RegisterClassExW(&wc);
+
+    RECT work; SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int w = W * g_scale, h = H * g_scale;
+    HWND hwnd = CreateWindowExW(0, L"VodkaCoopLauncher", L"TWINPORT Local Co-op Launcher", WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
+                                (work.left + work.right - w) / 2, (work.top + work.bottom - h) / 2, w, h, nullptr, nullptr, inst, nullptr);
+    DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
+    ShowWindow(hwnd, show);
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (g_about && msg.hwnd == g_about) { TranslateMessage(&msg); DispatchMessageW(&msg); continue; }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return 0;
+}

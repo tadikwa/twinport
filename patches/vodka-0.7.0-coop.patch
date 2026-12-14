@@ -1,0 +1,723 @@
+diff --git a/apps/larp/build.rs b/apps/larp/build.rs
+index 598ca83..a12cca6 100644
+--- a/apps/larp/build.rs
++++ b/apps/larp/build.rs
+@@ -36,6 +36,7 @@ fn main() {
+     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
+         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
++        println!("cargo:rustc-link-arg-bins=/EXPORT:vodka_coop_world_ready");
+     }
+     replacements();
+     build_id();
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index 4b41f53..22794f3 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -14,6 +14,8 @@ mod mips;
+ mod mods;
+ mod pieces;
+ mod run;
++#[cfg(windows)]
++mod scripthook_host;
+ mod shader;
+ mod subrender;
+ mod translate;
+@@ -299,8 +301,14 @@ fn main() -> Result<()> {
+         } => {
+             // Mods load before the title is mapped and started, as LarpCity's do.
+             if execute {
++                #[cfg(windows)]
++                let coop = scripthook_host::configure_for_run()?;
++                #[cfg(not(windows))]
++                let coop = false;
+                 mods::start_ultrawide(exe.parent());
+-                mods::load_mods();
++                if !coop {
++                    mods::load_mods();
++                }
+             }
+             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
+         }
+diff --git a/apps/larp/src/mods.rs b/apps/larp/src/mods.rs
+index 78ce9e1..6ced3ea 100644
+--- a/apps/larp/src/mods.rs
++++ b/apps/larp/src/mods.rs
+@@ -120,11 +120,14 @@ fn load_folders(folders: Vec<Vec<PathBuf>>, mut load: impl FnMut(&Path) -> Resul
+ 
+ /// The folders mods are read from, in order: `LARP_MODS_DIR` when set, then
+ /// `mods` beside the executable.
+-fn mod_dirs() -> Vec<PathBuf> {
++fn mod_dirs(reference: Option<&Path>) -> Vec<PathBuf> {
+     let mut dirs = Vec::new();
+     if let Some(dir) = std::env::var_os("LARP_MODS_DIR").filter(|v| !v.is_empty()) {
+         dirs.push(PathBuf::from(dir));
+     }
++    if let Some(dir) = reference.filter(|dir| !dirs.iter().any(|entry| entry == *dir)) {
++        dirs.push(dir.to_path_buf());
++    }
+     if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("mods"))) {
+         if !dirs.contains(&dir) {
+             dirs.push(dir);
+@@ -202,11 +205,21 @@ fn unlisted_resolution() -> Option<(u32, u32)> {
+ /// Loads the `.dll` and `.asi` mods ([`mod_dirs`], [`load_folders`]), unless
+ /// `LARP_NO_MODS=1`.
+ pub fn load_mods() {
++    load_with_reference(None);
++}
++
++/// A co-op run can opt into the original runner's mods directory. The
++/// launcher's optional extra folder keeps its normal priority.
++pub(crate) fn load_coop_mods(reference: &Path) {
++    load_with_reference(Some(reference));
++}
++
++fn load_with_reference(reference: Option<&Path>) {
+     if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
+         tracing::info!("mods: off (LARP_NO_MODS=1)");
+         return;
+     }
+-    let folders: Vec<Vec<PathBuf>> = mod_dirs()
++    let folders: Vec<Vec<PathBuf>> = mod_dirs(reference)
+         .iter()
+         .filter_map(|dir| std::fs::read_dir(dir).ok())
+         .map(|entries| {
+@@ -214,6 +227,19 @@ pub fn load_mods() {
+                 .flatten()
+                 .map(|e| e.path())
+                 .filter(|p| p.is_file() && (has_ext(p, "dll") || has_ext(p, "asi")))
++                .filter(|p| {
++                    if reference.is_none() {
++                        return true;
++                    }
++                    let name = p.file_name().unwrap_or_default().to_string_lossy();
++                    let reserved = ["shvi_core.dll", "story_probe.asi", "xinput1_4.dll"]
++                        .iter()
++                        .any(|reserved| name.eq_ignore_ascii_case(reserved));
++                    if reserved {
++                        tracing::info!(path = %p.display(), "co-op: duplicate loader or plugin skipped");
++                    }
++                    !reserved
++                })
+                 .collect()
+         })
+         .collect();
+diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
+index 1cf7423..f211b3d 100644
+--- a/apps/larp/src/run.rs
++++ b/apps/larp/src/run.rs
+@@ -24,6 +24,13 @@ pub fn run(
+     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
+     let prepared = larp_loader::prepare(&original)?;
+     let hash = prepared.original_hash.to_hex();
++    #[cfg(windows)]
++    if execute && crate::scripthook_host::enabled() {
++        anyhow::ensure!(
++            hash.as_str() == crate::scripthook_host::SUPPORTED_TITLE_HASH,
++            "VODKA Local Co-op requires the supported Series X 1.0.2.1 title build."
++        );
++    }
+     match larp_game::identify(&hash) {
+         Some(build) => println!("build          {} ({hash})", build.label),
+         None => println!("build          unknown ({hash})"),
+@@ -288,7 +295,6 @@ pub fn run(
+     crate::hooks::view_pool_free(&hash, image.base());
+     crate::hooks::stream_band_choice(&hash, image.base());
+     crate::hooks::settings(&hash, image.base());
+-    crate::hooks::first_person(&hash, image.base());
+     crate::hooks::turn_limit(&hash, image.base());
+     crate::hooks::population(&hash, image.base());
+     crate::hooks::aim_vignette(&hash, image.base());
+@@ -312,6 +318,19 @@ pub fn run(
+     larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
+         late.load(file, show).map_err(|e| format!("{e:#}"))
+     }));
++    #[cfg(windows)]
++    let coop_started = crate::scripthook_host::start(
++        title_dir,
++        image.base(),
++        u64::from(image.info().size_of_image),
++        image.info().timestamp,
++    );
++    // ScriptHook checks the original camera publisher call before VODKA redirects it.
++    crate::hooks::first_person(&hash, image.base());
++    #[cfg(windows)]
++    if coop_started {
++        crate::scripthook_host::schedule_external_mods();
++    }
+     // SAFETY: imports are bound; from here on we run title code.
+     let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
+     let code = main
+diff --git a/apps/larp/src/scripthook_host.rs b/apps/larp/src/scripthook_host.rs
+new file mode 100644
+index 0000000..ab44082
+--- /dev/null
++++ b/apps/larp/src/scripthook_host.rs
+@@ -0,0 +1,213 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++use std::ffi::c_void;
++use std::os::windows::ffi::OsStrExt;
++use std::path::{Path, PathBuf};
++use std::sync::OnceLock;
++use std::sync::mpsc::{self, SyncSender};
++
++const SUPPORTED_TIMESTAMP: u32 = 1_794_606_036;
++pub(crate) const SUPPORTED_TITLE_HASH: &str =
++    "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
++const DLL_LOAD_DIR_AND_DEFAULT_DIRS: u32 = 0x1100;
++static WORLD_READY: OnceLock<SyncSender<()>> = OnceLock::new();
++
++#[repr(C)]
++struct TitleInfo {
++    struct_size: u32,
++    version: u32,
++    image_base: *mut c_void,
++    image_size: u64,
++    exe_path: *const u16,
++}
++
++const _: () = assert!(std::mem::size_of::<TitleInfo>() == 32);
++type HostedStart = unsafe extern "C" fn(*const TitleInfo) -> i32;
++
++#[link(name = "kernel32")]
++unsafe extern "system" {
++    fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
++    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
++    fn FreeLibrary(module: *mut c_void) -> i32;
++}
++
++fn folder() -> std::io::Result<PathBuf> {
++    if let Some(dir) = std::env::var_os("VICTORY_SCRIPTHOOK_DIR").filter(|v| !v.is_empty()) {
++        return PathBuf::from(dir).canonicalize();
++    }
++    std::env::current_exe()?.with_file_name("").canonicalize()
++}
++
++pub(crate) fn enabled() -> bool {
++    std::env::var_os("VICTORY_SCRIPTHOOK").as_deref() == Some("1".as_ref())
++}
++
++fn external_mods_dir() -> Option<&'static Path> {
++    static MODS: OnceLock<Option<PathBuf>> = OnceLock::new();
++    MODS.get_or_init(|| {
++        if std::env::var("LARP_NO_MODS").is_ok_and(|value| value.trim() == "1") {
++            return None;
++        }
++        let preference = folder().ok()?.join("coop-external-mods.txt");
++        let path = match std::fs::read_to_string(&preference) {
++            Ok(value) => value,
++            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
++            Err(error) => {
++                eprintln!("VODKA Local Co-op: could not read external mods preference: {error}");
++                return None;
++            }
++        };
++        let path = Path::new(path.trim());
++        if path.is_absolute() && path.is_dir() {
++            Some(path.to_path_buf())
++        } else {
++            eprintln!("VODKA Local Co-op: external mods directory is unavailable.");
++            None
++        }
++    })
++    .as_deref()
++}
++
++pub(crate) fn schedule_external_mods() {
++    let Some(reference) = external_mods_dir() else { return };
++    let (ready, wait) = mpsc::sync_channel(1);
++    if WORLD_READY.set(ready).is_ok() {
++        std::thread::spawn(move || {
++            if wait.recv().is_ok() {
++                eprintln!("VODKA Local Co-op: loading external mods after entering the world.");
++                crate::mods::load_coop_mods(reference);
++            }
++        });
++    }
++}
++
++/// Called once by the co-op script after the first visible offline gameplay.
++/// Native DLL startup runs on the worker, outside the title's script callback.
++#[unsafe(no_mangle)]
++pub extern "C" fn vodka_coop_world_ready() {
++    if let Some(ready) = WORLD_READY.get() {
++        let _ = ready.try_send(());
++    }
++}
++
++/// A custom executable chosen in the VODKA launcher keeps the launcher's
++/// environment. The portable script can still explicitly select Play or Solo.
++pub(crate) fn configure_for_run() -> anyhow::Result<bool> {
++    let active = match std::env::var_os("VICTORY_SCRIPTHOOK") {
++        Some(value) => value == "1",
++        None => std::env::current_exe()?
++            .file_name()
++            .is_some_and(|name| name.eq_ignore_ascii_case("vodka-coop.exe")),
++    };
++    if !active {
++        return Ok(false);
++    }
++    let root = folder()?;
++    for file in [
++        "shvi/shvi_core.dll",
++        "shvi/plugins/story_probe.asi",
++        "shvi/natives/1794606036.json",
++    ] {
++        anyhow::ensure!(
++            root.join(file).is_file(),
++            "VODKA Local Co-op: missing {file} in {}",
++            root.display()
++        );
++    }
++    // SAFETY: this is Windows, where concurrent environment access is supported.
++    unsafe {
++        std::env::set_var("VICTORY_SCRIPTHOOK", "1");
++        std::env::set_var("LARP_NV_PROFILE", "0");
++        let enabled = if external_mods_dir().is_some() { "1" } else { "0" };
++        std::env::set_var("LARP_COOP_EXTERNAL_MODS", enabled);
++    }
++    Ok(true)
++}
++
++fn wide(path: &Path) -> Vec<u16> {
++    path.as_os_str().encode_wide().chain([0]).collect()
++}
++
++/// Start the locally installed trainer core once the supported image is mapped
++/// and bound, before the title runs. When disabled, perform no filesystem work.
++pub(crate) fn start(title_dir: &Path, base: usize, size: u64, timestamp: u32) -> bool {
++    if !enabled() {
++        return false;
++    }
++    if timestamp != SUPPORTED_TIMESTAMP {
++        eprintln!("ScriptHook VI skipped: unsupported title timestamp {timestamp}.");
++        return false;
++    }
++    if !larp_hle::modules::gameinput::prepare_local_coop_input() {
++        eprintln!("VODKA Local Co-op disabled: the controller exchange was unavailable.");
++        return false;
++    }
++    let paths = || -> std::io::Result<_> {
++        let game = title_dir.canonicalize()?;
++        let root = folder()?;
++        let shvi = root.join("shvi").canonicalize()?;
++        let dll = shvi.join("shvi_core.dll").canonicalize()?;
++        if root.starts_with(&game) || !shvi.starts_with(&root) || !dll.starts_with(&shvi) {
++            return Err(std::io::Error::other(
++                "ScriptHook VI must be outside the game folder",
++            ));
++        }
++        Ok((root, dll))
++    };
++    let (root, dll) = match paths() {
++        Ok(paths) => paths,
++        Err(error) => {
++            eprintln!("ScriptHook VI skipped: {error}.");
++            return false;
++        }
++    };
++
++    // SAFETY: the absolute path is nul-terminated and all loader arguments are valid.
++    let module = unsafe {
++        LoadLibraryExW(
++            wide(&dll).as_ptr(),
++            std::ptr::null_mut(),
++            DLL_LOAD_DIR_AND_DEFAULT_DIRS,
++        )
++    };
++    if module.is_null() {
++        eprintln!(
++            "ScriptHook VI could not load the local core: {}.",
++            std::io::Error::last_os_error()
++        );
++        return false;
++    }
++    // SAFETY: this is a live module and the export name is a C string.
++    let entry = unsafe { GetProcAddress(module, c"victory_on_title_mapped".as_ptr().cast()) };
++    if entry.is_null() {
++        // SAFETY: no exported function has been called and this is our loader reference.
++        unsafe { FreeLibrary(module) };
++        eprintln!("ScriptHook VI skipped: the local core has no hosted startup export.");
++        return false;
++    }
++
++    // The fake title path selects the local shvi directory. Keep it for the
++    // life of the process, including any deferred initialization by the core.
++    let path = Box::leak(wide(&root.join("game_scarlett_master.exe")).into_boxed_slice());
++    let info = TitleInfo {
++        struct_size: std::mem::size_of::<TitleInfo>() as u32,
++        version: 1,
++        image_base: base as *mut c_void,
++        image_size: size,
++        exe_path: path.as_ptr(),
++    };
++    // SAFETY: the named export has the published hosted ABI. The caller keeps
++    // the bound image mapped throughout execution. Keep the loaded DLL alive
++    // because hosted startup may have started a worker or installed callbacks.
++    let result = unsafe { std::mem::transmute::<*const c_void, HostedStart>(entry)(&info) };
++    if result == 0 {
++        eprintln!(
++            "ScriptHook VI accepted hosted startup. See the local shvi.log for initialization."
++        );
++    } else {
++        eprintln!(
++            "ScriptHook VI rejected hosted startup with code {result}. Continuing the title."
++        );
++    }
++    result == 0
++}
+diff --git a/crates/larp-gpu/src/nvprofile.rs b/crates/larp-gpu/src/nvprofile.rs
+index f7d4375..2fbeec3 100644
+--- a/crates/larp-gpu/src/nvprofile.rs
++++ b/crates/larp-gpu/src/nvprofile.rs
+@@ -362,6 +362,9 @@ pub fn ensure() -> Outcome {
+ /// profile from here on (the module's comment). What was found or done is
+ /// said in one line; a failure leaves the steps to the user.
+ pub(crate) fn apply() {
++    if std::env::var("LARP_NV_PROFILE").as_deref() == Ok("0") {
++        return;
++    }
+     let setting = format_args!("{SETTING:#010x}");
+     match ensure() {
+         Outcome::NotHere(why) => tracing::debug!(why, "NVIDIA driver profile: nothing set, no NVAPI driver settings here"),
+diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
+index 1267377..cf18c03 100644
+--- a/crates/larp-hle/src/modules/gameinput.rs
++++ b/crates/larp-hle/src/modules/gameinput.rs
+@@ -31,6 +31,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
+ use super::xgameruntime::{HRESULT, S_OK};
+ use crate::{HleExport, HleModule};
+ 
++mod coop_input;
+ mod feedback;
+ mod haptics;
+ pub(crate) mod menumouse;
+@@ -47,6 +48,14 @@ pub(crate) use mnk::aim_settings;
+ pub(crate) fn f10_open() -> bool {
+     mnk::MENU_OPEN.load(Ordering::Relaxed)
+ }
++pub(crate) fn protagonist_uses_keyboard() -> bool {
++    coop_input::Route::accepts_keyboard(coop_input::route())
++}
++
++pub fn prepare_local_coop_input() -> bool {
++    coop_input::active()
++}
++
+ mod script;
+ mod sdl;
+ mod stats;
+@@ -1587,6 +1596,7 @@ impl Hub {
+             stats::poll_host(wait, typed.elapsed());
+             (pads, ps_slots, keys, scripted)
+         };
++        let route = coop_input::exchange(&pads);
+         auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
+         {
+             let mut targets = lock(&self.motor_targets);
+@@ -1597,12 +1607,29 @@ impl Hub {
+                     tracing::info!(active, "native PlayStation input");
+                 }
+             }
+-            auto.motor_targets(mode, &pads, reports, &mut targets);
++            match route {
++                None => auto.motor_targets(mode, &pads, reports, &mut targets),
++                Some(route) => {
++                    targets.clear();
++                    if let coop_input::Route::Controller(slot) = route
++                        && pads[slot].is_some()
++                    {
++                        targets.push(MotorTarget::Host(slot));
++                    }
++                }
++            }
+         }
+-        let activity = host_activity(&pads, &ps_slots);
+-        pads[0] = scripted;
+-        let hid_ps_pad = reports.first().map(|&(_, pad)| pad);
+-        let activity = select_host_pads(mode, &mut pads, activity, hid_ps_pad);
++        let (activity, host_pad) = if let Some(route) = route {
++            let is_ps = matches!(route, coop_input::Route::Controller(slot) if ps_slots[slot]);
++            route.apply(&mut pads);
++            (host_activity(&pads, &[is_ps, false, false, false]), merged(&pads))
++        } else {
++            let activity = host_activity(&pads, &ps_slots);
++            pads[0] = scripted;
++            let hid_ps_pad = reports.first().map(|&(_, pad)| pad);
++            let activity = select_host_pads(mode, &mut pads, activity, hid_ps_pad);
++            (activity, joined_input(mode, &pads, hid_ps_pad))
++        };
+         if let Some(input) = activity {
+             note_input(input);
+             menumouse::on_pad_activity();
+@@ -1614,9 +1641,9 @@ impl Hub {
+         stats::host_pads(&pads, now());
+         #[cfg(feature = "diagnostics")]
+         let keys = record_keys(keys);
+-        let host_pad = joined_input(mode, &pads, hid_ps_pad);
+         let (pad, keys) = menu_input(host_pad, perf_key(keys));
+-        let events = self.state().poll(&self.devices, pad, keys);
++        let keyboard = coop_input::Route::accepts_keyboard(route);
++        let events = self.state().poll(&self.devices, pad, keys, keyboard);
+         stats::polled();
+         self.deliver(events);
+     }
+@@ -1659,7 +1686,7 @@ impl Hub {
+ impl State {
+     /// A poll's state for the two devices: `pad` the host's pads joined,
+     /// `keys` the keyboard's.
+-    fn poll(&mut self, devices: &[Device; DEVICES], pad: PadState, keys: Vec<KeyState>) -> Vec<Event> {
++    fn poll(&mut self, devices: &[Device; DEVICES], pad: PadState, keys: Vec<KeyState>, keyboard: bool) -> Vec<Event> {
+         let now = now();
+         let mut events = std::mem::take(&mut self.pending);
+         // One hold decision covers the whole poll. Keep sampling the mouse to
+@@ -1671,8 +1698,9 @@ impl State {
+         // when it is on (`mnk`), with a host pad or without; else the fixed
+         // table's keys until a host pad has pressed something (with a pad
+         // in the user's hands the keyboard is a keyboard).
++        let keys = if keyboard { keys } else { Vec::new() };
+         let (typed, retain_taps) = match mnk::sample(&keys) {
+-            _ if holding => (PadState::default(), false),
++            _ if holding || !keyboard => (PadState::default(), false),
+             Some(sample) => (sample.pad, sample.retain_taps),
+             None if HOST_PAD_USED.load(Ordering::Relaxed) => (PadState::default(), false),
+             None => (fallback(&keys), false),
+@@ -1681,7 +1709,9 @@ impl State {
+             note_input(LastInput::KeyboardMouse);
+         }
+         let typed = self.taps.poll(typed, retain_taps, now);
+-        self.update(devices, PAD, Some(Value::Pad(with_keys(pad, &typed))), now, &mut events);
++        let mut combined = with_keys(pad, &typed);
++        coop_input::passenger(&mut combined);
++        self.update(devices, PAD, Some(Value::Pad(combined)), now, &mut events);
+         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+         events
+     }
+diff --git a/crates/larp-hle/src/modules/gameinput/coop_input.rs b/crates/larp-hle/src/modules/gameinput/coop_input.rs
+new file mode 100644
+index 0000000..3ec1cf8
+--- /dev/null
++++ b/crates/larp-hle/src/modules/gameinput/coop_input.rs
+@@ -0,0 +1,187 @@
++//! In-process input page shared with the co-op plugin. The host owns the
++//! hardware snapshot and the plugin chooses which source the title sees.
++
++use super::{PADS, PadState};
++use std::sync::LazyLock;
++use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
++
++#[cfg(windows)]
++const ADDRESS: usize = 0x5A52_434F_0000;
++#[cfg(windows)]
++const MAGIC: u32 = 0x504F_4F43;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum Route {
++    Keyboard,
++    Muted,
++    Controller(usize),
++}
++
++impl Route {
++    pub(super) fn accepts_keyboard(route: Option<Self>) -> bool {
++        matches!(route, None | Some(Self::Keyboard))
++    }
++
++    fn decode(value: u32) -> Option<Self> {
++        match value {
++            1 => Some(Self::Keyboard),
++            2 => Some(Self::Muted),
++            3..=6 => Some(Self::Controller((value - 3) as usize)),
++            _ => None,
++        }
++    }
++
++    pub(super) fn apply(self, pads: &mut [Option<PadState>; PADS]) {
++        let reading = match self {
++            Self::Controller(slot) => pads[slot],
++            Self::Keyboard | Self::Muted => None,
++        };
++        // Preserve the title's device even during a reassignment or disconnect.
++        *pads = [Some(reading.unwrap_or_default()), None, None, None];
++    }
++}
++
++#[repr(C)]
++struct PadReading {
++    buttons_and_sticks: AtomicU64,
++    look: AtomicU32,
++}
++
++#[repr(C)]
++struct Page {
++    magic: AtomicU32,
++    version: AtomicU32,
++    route: AtomicU32,
++    sequence: AtomicU32,
++    connected: AtomicU32,
++    pads: [PadReading; PADS],
++}
++
++const _: () = {
++    assert!(std::mem::size_of::<Page>() == 88);
++    assert!(std::mem::offset_of!(Page, pads) == 24);
++};
++
++static PAGE: LazyLock<Option<&'static Page>> = LazyLock::new(map);
++
++#[cfg(windows)]
++fn map() -> Option<&'static Page> {
++    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
++
++    if std::env::var_os("VICTORY_SCRIPTHOOK").as_deref() != Some("1".as_ref()) {
++        return None;
++    }
++    // SAFETY: the address is a reserved convention shared with the plugin.
++    // VirtualAlloc fails if the address is occupied. The page is kept for
++    // the life of the process and contains only aligned atomic integers.
++    let page = unsafe { VirtualAlloc(ADDRESS as *const _, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
++    if page as usize != ADDRESS {
++        eprintln!("Vodka co-op: controller exchange unavailable");
++        return None;
++    }
++    // SAFETY: the newly committed page is writable and zero-initialized.
++    let page = unsafe { &*page.cast::<Page>() };
++    page.version.store(1, Ordering::Relaxed);
++    page.magic.store(MAGIC, Ordering::Release);
++    eprintln!("Vodka co-op: controller exchange ready");
++    Some(page)
++}
++
++pub(super) fn active() -> bool {
++    PAGE.is_some()
++}
++
++pub(super) fn passenger(pad: &mut PadState) {
++    use std::sync::atomic::AtomicBool;
++    static HELD: AtomicBool = AtomicBool::new(false);
++    if !active() {
++        return;
++    }
++    let pressed = pad.buttons & super::Y != 0;
++    let previous = HELD.swap(pressed, Ordering::Relaxed);
++    if pressed && std::env::var_os("LARP_COOP_PASSENGER_REDIRECT").as_deref() == Some("1".as_ref()) {
++        if !previous {
++            // SAFETY: Windows supports concurrent environment updates.
++            unsafe { std::env::set_var("LARP_COOP_PASSENGER_REQUEST", "1") };
++        }
++        pad.buttons &= !super::Y;
++    }
++}
++
++#[cfg(not(windows))]
++fn map() -> Option<&'static Page> {
++    None
++}
++
++pub(super) fn route() -> Option<Route> {
++    Route::decode((*PAGE)?.route.load(Ordering::Acquire))
++}
++
++fn pack(pad: PadState) -> (u64, u32) {
++    let stick = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16 as u16;
++    let trigger = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
++    let combined = u64::from(pad.buttons & 0xFFFF)
++        | (u64::from(trigger(pad.left_trigger)) << 16)
++        | (u64::from(trigger(pad.right_trigger)) << 24)
++        | (u64::from(stick(pad.left_x)) << 32)
++        | (u64::from(stick(pad.left_y)) << 48);
++    let look = u32::from(stick(pad.right_x)) | (u32::from(stick(pad.right_y)) << 16);
++    (combined, look)
++}
++
++pub(super) fn exchange(pads: &[Option<PadState>; PADS]) -> Option<Route> {
++    let page = (*PAGE)?;
++    page.sequence.fetch_add(1, Ordering::SeqCst);
++    let mut connected = 0;
++    for (index, pad) in pads.iter().enumerate() {
++        if let Some(pad) = pad {
++            connected |= 1 << index;
++            let (combined, look) = pack(*pad);
++            page.pads[index].buttons_and_sticks.store(combined, Ordering::SeqCst);
++            page.pads[index].look.store(look, Ordering::SeqCst);
++        }
++    }
++    page.connected.store(connected, Ordering::SeqCst);
++    page.sequence.fetch_add(1, Ordering::SeqCst);
++    Route::decode(page.route.load(Ordering::Acquire))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn exposes_only_the_selected_source_on_the_title_slot() {
++        let main = PadState { buttons: 4, ..Default::default() };
++        let other = PadState { buttons: 32, ..Default::default() };
++        let host = [Some(main), None, Some(other), None];
++        let mut pads = host;
++        Route::Controller(2).apply(&mut pads);
++        assert_eq!(pads, [Some(other), None, None, None]);
++        for route in [Route::Keyboard, Route::Muted, Route::Controller(3)] {
++            let mut pads = host;
++            route.apply(&mut pads);
++            assert_eq!(pads, [Some(PadState::default()), None, None, None]);
++        }
++    }
++
++    #[test]
++    fn exclusive_routes_never_accept_keyboard_gameplay() {
++        assert!(Route::accepts_keyboard(None));
++        assert!(Route::accepts_keyboard(Some(Route::Keyboard)));
++        assert!(!Route::accepts_keyboard(Some(Route::Muted)));
++        assert!(!Route::accepts_keyboard(Some(Route::Controller(0))));
++    }
++
++    #[test]
++    fn serializes_the_gamepad_protocol() {
++        let reading = PadState {
++            buttons: 0x1020, left_trigger: 1.0, left_x: -1.0, right_y: 1.0,
++            ..Default::default()
++        };
++        assert_eq!(pack(reading), (0x0000_8001_00ff_1020, 0x7fff_0000));
++        assert_eq!(Route::decode(0), None);
++        assert_eq!(Route::decode(6), Some(Route::Controller(3)));
++        assert_eq!(Route::decode(7), None);
++    }
++}
+diff --git a/crates/larp-hle/src/modules/gameinput/mnk.rs b/crates/larp-hle/src/modules/gameinput/mnk.rs
+index 1c0d2bd..2785e9f 100644
+--- a/crates/larp-hle/src/modules/gameinput/mnk.rs
++++ b/crates/larp-hle/src/modules/gameinput/mnk.rs
+@@ -2215,7 +2215,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<Sample> {
+     let hwnd = unsafe { wm::GetForegroundWindow() };
+     let mut pid = 0;
+     unsafe { wm::GetWindowThreadProcessId(hwnd, &mut pid) };
+-    if MENU_OPEN.load(Relaxed) || hwnd.is_null() || pid != std::process::id() {
++    if !super::protagonist_uses_keyboard() || MENU_OPEN.load(Relaxed) || hwnd.is_null() || pid != std::process::id() {
+         crate::mouselook::set_captured(hwnd, false);
+         crate::mouselook::set_right_stick_override(false);
+         crate::mouselook::set_stick_routed(false);
+@@ -2721,7 +2721,7 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam:
+                         }
+                         tracing::info!(unlocked, "mouse and keyboard: cursor lock toggled (F6)");
+                     }
+-                    0x77 /* VK_F8 */ if crate::vehicle::auto_center_hook_active() => {
++                    0x77 /* VK_F8 */ if !super::coop_input::active() && crate::vehicle::auto_center_hook_active() => {
+                         let next = crate::vehicle::cycle_auto_center();
+                         let _ = set_vehicle_auto_center_mode(next);
+                     }
+diff --git a/crates/larp-hle/src/native_actions.rs b/crates/larp-hle/src/native_actions.rs
+index 726fc10..7ad23af 100644
+--- a/crates/larp-hle/src/native_actions.rs
++++ b/crates/larp-hle/src/native_actions.rs
+@@ -1723,6 +1723,7 @@ fn vk_down(vk: u8) -> bool {
+ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool, vehicle_seated: bool) {
+     let in_world = in_world
+         && cfg.enabled
++        && crate::modules::gameinput::protagonist_uses_keyboard()
+         && our_window_in_front()
+         && !mnk::menu_open()
+         && !larp_gpu::pipeline::holding_input();

@@ -1,4 +1,5 @@
-build/
-dist/
+/build/
+/kit/build/
+/dist/
 __pycache__/
 _work/

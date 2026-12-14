@@ -1,93 +1,90 @@
-<p align="center"><img src="assets/social-preview.png" alt="TwinPort: local co-op kit" width="720"></p>
+<p align="center"><img src="assets/social-preview.png" alt="TwinPort: local co-op for GTA VI on VODKA" width="720"></p>
 
-<h3 align="center">Two controllers. One world.</h3>
+<h3 align="center">Local co-op for GTA VI on VODKA. Two controllers, one couch.</h3>
 
 <p align="center">
-  <a href="https://github.com/tadikwa/twinport/releases/tag/v0.1.0"><b>Download 0.1.0</b></a> ·
-  <a href="INTEGRATION.md">Integration guide</a> ·
-  <a href="LICENSE">MIT License</a>
+  <a href="https://github.com/tadikwa/twinport/releases/latest"><b>Download TwinPort-0.3.0-win64.zip</b></a> ·
+  <a href="#install">Install</a> ·
+  <a href="#controls">Controls</a> ·
+  <a href="THIRD_PARTY_NOTICES.md">Credits</a>
 </p>
 
-TwinPort is a small local co-op kit for Windows games:
+TwinPort adds a second player to [VODKA](https://github.com/skuza-oss/vodka), the PC runner for GTA VI. Player 2 grabs a controller, presses START and joins your game. No network, no split screen: both players share the screen with a camera that follows them both.
 
-- **TwinPort.exe**, a retro control panel where two players see their controllers, press A to claim one, swap seats and test vibration.
-- **twinport.h**, a single C/C++ header your game includes to read that choice and report what it really uses.
+## Install
 
-They share two small text files in a folder. No injection, no hooks, no driver, no network, no installer.
+1. Unzip the `TwinPort` folder into your VODKA folder (the one with `vodka.exe`).
+2. Open `TwinPort\TwinPort.exe` and click **Play**, then click **Play** in VODKA.
+3. In game, player 2 presses **START** on the second controller to join.
 
-<p align="center"><img src="assets/screenshots/main.png" alt="TwinPort main window with two pads linked to a running game"></p>
+That's it. Open the VODKA launcher once before, so it knows your game folder. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
-## Why
+<p align="center"><img src="assets/screenshots/launcher.png" alt="TwinPort launcher after clicking Play, in Co-op mode, on VODKA 0.7.1"></p>
 
-Local co-op code tends to rebuild the same small things: who holds which pad, what happens when one is unplugged, how to swap two players without restarting. TwinPort keeps that in one place, with a player-facing window and a plain file format any engine can read.
+## Compatibility
 
-## Try it in one minute
+| VODKA | Status |
+|-------|--------|
+| 0.7.1 | Supported |
+| 0.7.0 | Supported |
+| Other versions | Refused: TwinPort checks the fingerprints of `vodka.exe` and of the game build before it starts |
 
-1. Download `TwinPort-0.1.0-win64.zip` from the [0.1.0 release](https://github.com/tadikwa/twinport/releases/tag/v0.1.0) and unzip it anywhere.
-2. Start `TwinPort.exe`, then `minimal-game.exe` from the same folder.
-3. The panel shows **Linked**. Press **Swap Players** or open **Pads**: the demo switches players within a second and prints each button press per player.
+| With | Status |
+|------|--------|
+| Kerosene 0.11.0 | Tested: tick **Load external mods**. F4 opens Kerosene, F8 opens co-op |
+| Kerosene 0.11.1 | Not tested |
+| Players 3 and 4 | In the co-op menu, not tested yet |
+| Parsec (remote player 2) | Not tested yet |
+| Another camera mod | Use one camera mod at a time |
 
-The demo is a console program of about 100 lines in `examples/minimal_game.c`.
+## What happens the first time
 
-## Add it to your game
+TwinPort completes itself the first time you click Play, then checks every file against a fixed SHA-256 fingerprint:
 
-```c
-#define TWINPORT_IMPLEMENTATION
-#include "twinport.h"
+- it copies VODKA's own shader replacements and graphics runtimes from your VODKA folder;
+- it downloads the ScriptHook VI native table (1.2 MB) from a pinned commit of [scripthook-vi](https://github.com/modpapi/scripthook-vi).
 
-twinport_config cfg;
-twinport_default(&cfg);                          /* everyone on auto until the app saves a choice */
+It changes one setting of the VODKA launcher: which core `vodka.exe` it starts (the original one in Solo, TwinPort's in Co-op). Your saves, settings and mods stay where they are.
 
-/* once a second */
-twinport_read_config("twinport.cfg", &cfg);
+## Controls
 
-/* every frame: which XInput pad drives player 1? */
-int pad = twinport_pad_for(&cfg, 0, connected);  /* 0-3, or -1 */
-```
+**F8** or **L3 + R3** opens the co-op menu: add or remove a player, character, weapons, camera. **Test & Configure** in TwinPort shows each controller live, swaps players and tests vibration.
 
-Optionally write `twinport-live.txt` when your devices change, so the panel can show **in game**, and remove it on exit. [INTEGRATION.md](INTEGRATION.md) has the file formats, the rules and snippets for other languages.
+<p align="center"><img src="assets/screenshots/controllers.png" alt="TwinPort controller test window"></p>
 
-## The Pads window
+Player 2 on an Xbox controller:
 
-Each player sees their own pad live: sticks, triggers and buttons. The table shows what Windows detects, which player TwinPort assigned, and what the game reports it really uses.
+| Input | Action |
+|-------|--------|
+| Left stick | Move, or steer a vehicle |
+| A (hold) | Sprint |
+| X | Jump |
+| Y | Enter or leave a vehicle |
+| B | Pick up an item, break free from a close attack |
+| LT, right stick | Aim |
+| RT | Attack, or accelerate in a vehicle |
+| LB | Change weapon |
 
-<p align="center"><img src="assets/screenshots/controllers.png" alt="TwinPort Game Controllers window with Pad 1 and Pad 2 assigned and confirmed in game"></p>
+## Back to solo, uninstall
 
-## Features
+Choose **Solo** in TwinPort, then **Play**: VODKA starts exactly as before. To uninstall, use **Tools > Restore Solo and uninstall**, then delete the `TwinPort` folder.
 
-- Player 1 and Player 2 assignment: press A on a pad to claim it, or leave Auto to take the first free pad. The file format also has Keyboard and None for your own tools.
-- Swap Players in one click, applied live by the game.
-- Live view of every pad: sticks, triggers, buttons, vibration test.
-- A pad that is unplugged keeps its seat; Refresh hands the seat back to auto.
-- Game link status from the game's own report, checked against the running process.
-- Windows 95 style drawn pixel by pixel, sharp at any display scale.
-- One exe, about 260 KB, no runtime to install. Portable: it writes only next to itself, or in the folder you pass: `TwinPort.exe "D:\Games\MyGame"`.
+## What's in this repository
 
-## Status
+| Folder | What | License |
+|--------|------|---------|
+| `launcher/` | TwinPort.exe, the retro launcher | MIT |
+| `plugin/` | The co-op plugin, a port of 4PlayersCoop | GPL-3.0-or-later |
+| `patches/` | Changes to VODKA, ScriptHook VI and MinHook | GPL-3.0-or-later |
+| `package/` | The scripts that check, complete and switch the install | GPL-3.0-or-later |
+| `kit/` | The generic controller kit from TwinPort 0.1 (`twinport.h`, demo) | MIT |
 
-| What | State |
-|------|-------|
-| Header unit tests (C and C++) | Pass |
-| App + demo on Windows 11, two XInput pads | Tried: link, swap, unlink after a crash |
-| Windows 10 | Not tested |
-| Bluetooth pads, Parsec, Steam Input | Not tested |
-| Keyboard player in a real game | Up to the game: TwinPort only stores the choice |
-| Players 3 and 4 | In the file format and header; the panel shows players 1 and 2 |
+The download holds TwinPort.exe, two patched VODKA cores (0.7.0 and 0.7.1), the patched ScriptHook VI core, the co-op plugin and the licenses. It holds no game file, no save and no VODKA file. Each release comes with the matching source archive.
 
-TwinPort reads XInput pads (Xbox-style, up to four). Other pads work when a tool exposes them as XInput.
+## Credits
 
-## Build
+TwinPort stands on [VODKA](https://github.com/skuza-oss/vodka) by skuza and contributors, [4PlayersCoop](https://github.com/vyksav/4PlayersCoop) by vyksav, its [VODKA port](https://github.com/ToxiCreep/4PlayersCoopVodka0.6.0) by ToxiCreep, and [ScriptHook VI](https://github.com/modpapi/scripthook-vi). Full credits and licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Visual Studio Build Tools with the C++ workload, then:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\build.ps1
-```
-
-It builds `build\TwinPort.exe`, `build\minimal-game.exe` and the tests, then runs the tests. `python tools/make-icon.py` redraws the icon from the pixel art in `src/art.h`.
-
-## License
-
-MIT, see [LICENSE](LICENSE). Made by Bird TADIKWA. TwinPort ships no third-party code. The interface uses the MS Sans Serif and Fixedsys fonts that come with Windows; they are not included.
+Not affiliated with Rockstar Games, Take-Two Interactive or the VODKA project. GTA VI is a trademark of its owners.
 
 <p align="center"><img src="assets/screenshots/about.png" alt="About TwinPort" width="330"><br><sub>A little experiment by Tadikwa.</sub></p>
