@@ -1,0 +1,8 @@
+name: Feature request
+description: An idea that fits a small, dependency-free kit
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes: {label: What do you need, description: "The problem first, then the idea."}
+    validations: {required: true}
