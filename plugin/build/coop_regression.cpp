@@ -77,6 +77,36 @@ int main() {
         const float tanH = std::tan(55.0f * 0.5f * 3.14159265f / 180.0f) * 0.8f * T::kAspect;
         expect(std::fabs(20.0f / farD - tanH) < 1e-3f, "framing puts the outermost player on the margin");
     }
+    {
+        namespace I = twinport_i18n;
+        expect(I::match_locale("fr-FR") == "fr" && I::match_locale("pt_PT") == "pt-BR" &&
+               I::match_locale("zh-Hans-CN") == "zh-CN" && I::match_locale("zh-TW").empty() &&
+               I::match_locale("ES-mx") == "es" && I::match_locale("ja-JP").empty() && I::match_locale("auto").empty(),
+               "locale tags map to the eight supported languages, traditional Chinese falls back to English");
+        expect(I::resolve("auto", "de-DE", "fr-FR") == "de" && I::resolve("", "", "ru-RU") == "ru" &&
+               I::resolve("it", "de-DE", "fr-FR") == "it" && I::resolve("auto", "ja-JP", "ko-KR") == "en",
+               "language: launcher choice, then the game's language, then Windows, then English");
+        const auto table = I::parse("\xEF\xBB\xBF# comment\r\nmenu.camera = Cam\xC3\xA9ra\r\n bad line\nhud.x = a\\nb\nempty =\n");
+        expect(table.size() == 2 && table.at("menu.camera") == "Cam\xC3\xA9ra" && table.at("hud.x") == "a\nb",
+               "translation files: BOM, comments, CRLF, escapes, empty values ignored");
+        expect(I::parse("slot.x = \" - disconnected\"\n").at("slot.x") == " - disconnected",
+               "translation files: quotes keep leading and trailing spaces");
+        expect(I::format("{0} is far away: {1}", {"P2", "90 m"}) == "P2 is far away: 90 m" &&
+               I::format("{1} {0} {2}", {"a", "b"}) == "b a {2}", "placeholders follow the translation's order");
+        I::Catalog catalog;
+        catalog.load("fr", "menu.camera = Cam\xC3\xA9ra\n");
+        expect(catalog.get("menu.camera", "Camera") == "Cam\xC3\xA9ra" && catalog.get("menu.other", "Other") == "Other",
+               "a missing translation shows the English text");
+        catalog.get("menu.other", "Other");
+        const auto missing = catalog.take_missing();
+        expect(missing.size() == 1 && missing.count("menu.other") && catalog.take_missing().empty(),
+               "each missing translation is reported once");
+        const int generation = catalog.generation();
+        catalog.load("en", "menu.camera = ignored\n");
+        catalog.get("menu.other", "Other");
+        expect(catalog.generation() != generation && catalog.size() == 0 && catalog.take_missing().empty(),
+               "English uses the texts in the code and reports nothing missing");
+    }
     expect(test_input_page(), "The plugin must use a supported, coherent host input page and update its route.");
     const auto pad = host_gamepad({0x0000800100ff1020, 0x7fff0000});
     expect(pad.wButtons == (kXInputLeftThumb | kXInputY) &&

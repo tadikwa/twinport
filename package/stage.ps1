@@ -31,7 +31,7 @@ Copy-Item -LiteralPath "$PSScriptRoot\runtimes.json" -Destination (Join-Path $ro
 Copy-Item -LiteralPath "$PSScriptRoot\README.txt" -Destination $root
 Copy-Item -LiteralPath $LauncherExe -Destination (Join-Path $root 'TwinPort.exe')
 $project = Split-Path -Parent $PSScriptRoot
-foreach ($file in @('THIRD_PARTY_NOTICES.md', 'licenses')) {
+foreach ($file in @('THIRD_PARTY_NOTICES.md', 'licenses', 'lang')) {
     Copy-Item -LiteralPath (Join-Path $project $file) -Destination $root -Recurse
 }
 Copy-Item -LiteralPath (Join-Path $project 'LICENSE') -Destination (Join-Path $root 'licenses\TwinPort-MIT.txt')

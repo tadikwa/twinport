@@ -2,6 +2,8 @@
 
 #include <shvi/vi_ui.hpp>
 
+#include "twinport_i18n.h"
+
 #include <array>
 #include <cmath>
 #include <optional>
@@ -9,6 +11,9 @@
 #include <vector>
 
 namespace coop_menu {
+
+using twinport_i18n::tr;
+using twinport_i18n::trf;
 
 enum class Operation {
     Create, Remove, Revive, Assign, AssignProtagonist, Reunite, Camera, Transfer, SetTestingTarget,
@@ -84,8 +89,10 @@ struct View {
     bool testingAvailable = false;
     std::size_t testingTargetIndex = 0;
     std::string testingTarget;
+    int languageGeneration = 0;
     bool operator==(const View& other) const {
-        return protagonist == other.protagonist && protagonistDevices == other.protagonistDevices &&
+        return languageGeneration == other.languageGeneration &&
+            protagonist == other.protagonist && protagonistDevices == other.protagonistDevices &&
             clones == other.clones && hasClones == other.hasClones &&
             cameraAvailable == other.cameraAvailable && cameraSelected == other.cameraSelected &&
             cameraStyle == other.cameraStyle && markersEnabled == other.markersEnabled &&
@@ -113,165 +120,165 @@ public:
         const bool open = IsOpen();
         const auto path = menu_ ? menu_->Path() : std::vector<int>{};
         view_ = view;
-        menu_ = std::make_unique<shvi::ui::Menu>("4 PLAYERS CO-OP");
+        menu_ = std::make_unique<shvi::ui::Menu>(tr("menu.title", "4 PLAYERS CO-OP"));
         auto& root = menu_->Root();
-        auto& protagonist = menu_->AddPage("Protagonist");
+        auto& protagonist = menu_->AddPage(tr("menu.protagonist", "Protagonist"));
         if (view.protagonistDevices.empty()) {
-            protagonist.Section("Device assignment requires the co-op input bridge");
+            protagonist.Section(tr("menu.device.no_bridge", "Device assignment requires the co-op input bridge"));
         } else {
-            auto& devices = menu_->AddPage("Device");
-            protagonist.Submenu("Device", devices).Tag(view.protagonist, kStatus);
-            if (view.protagonist.find("disconnected") != std::string::npos) {
-                protagonist.Section("Reconnect the controller or choose another device");
+            auto& devices = menu_->AddPage(tr("menu.device", "Device"));
+            protagonist.Submenu(tr("menu.device", "Device"), devices).Tag(view.protagonist, kStatus);
+            if (view.protagonist.find(tr("device.disconnected", " - disconnected")) != std::string::npos) {
+                protagonist.Section(tr("menu.device.reconnect", "Reconnect the controller or choose another device"));
             }
             for (const auto& device : view.protagonistDevices) {
                 if (device.available) Button(devices, device.name, {Operation::AssignProtagonist, 0, device.id});
                 else devices.Section(device.name);
             }
         }
-        root.Submenu("Protagonist", protagonist).Tag(view.protagonist, kStatus);
+        root.Submenu(tr("menu.protagonist", "Protagonist"), protagonist).Tag(view.protagonist, kStatus);
 
         for (std::size_t index = 0; index < view.clones.size(); ++index) {
             const auto& slot = view.clones[index];
-            const auto name = "Clone " + std::to_string(index + 1);
+            const auto name = trf("menu.clone", "Clone {0}", {std::to_string(index + 1)});
             auto& page = menu_->AddPage(name);
-            auto& devices = menu_->AddPage("Device");
-            const char* state = slot.state == SlotState::Active ? (slot.downed ? "Downed" : "Active") :
-                slot.state == SlotState::Creating ? "Creating..." :
-                slot.state == SlotState::Failed ? "Creation failed" : "Not created";
+            auto& devices = menu_->AddPage(tr("menu.device", "Device"));
+            const std::string state = slot.state == SlotState::Active ? (slot.downed ? tr("slot.downed", "Downed") : tr("slot.active", "Active")) :
+                slot.state == SlotState::Creating ? tr("slot.creating", "Creating...") :
+                slot.state == SlotState::Failed ? tr("slot.failed", "Creation failed") : tr("slot.empty", "Not created");
             const shvi::ui::Color stateColor = slot.state == SlotState::Active ? (slot.downed ? kTagDowned : kTagActive) :
                 slot.state == SlotState::Creating ? kTagCreating :
                 slot.state == SlotState::Failed ? kTagFailed : kTagMuted;
             root.Submenu(name, page).Tag(state, stateColor);
             switch (slot.state) {
                 case SlotState::Empty:
-                    Button(page, "Create", {Operation::Create, index});
+                    Button(page, tr("slot.create", "Create"), {Operation::Create, index});
                     break;
                 case SlotState::Failed:
-                    Button(page, "Retry creation", {Operation::Create, index});
-                    page.Section("The game did not create this clone");
+                    Button(page, tr("slot.retry", "Retry creation"), {Operation::Create, index});
+                    page.Section(tr("slot.failed_note", "The game did not create this clone"));
                     break;
                 case SlotState::Active: {
                     if (slot.downed) {
-                        Button(page, "Revive", {Operation::Revive, index})
-                            .Hint("Revive this clone next to the protagonist keeping its exact appearance");
+                        Button(page, tr("slot.revive", "Revive"), {Operation::Revive, index})
+                            .Hint(tr("slot.revive_hint", "Revive this clone next to the protagonist keeping its exact appearance"));
                     }
-                    Button(page, "Remove", {Operation::Remove, index});
-                    auto& weaponPage = menu_->AddPage("Weapon");
-                    page.Submenu("Weapon", weaponPage).Tag(slot.weapon, kStatus);
-                    Button(weaponPage, "Copy protagonist weapons", {Operation::CopyWeaponsToClone, index})
-                        .Hint("Copy the protagonist's current weapons to this clone");
-                    Button(weaponPage, "Cycle weapon", {Operation::CycleCloneWeapon, index})
-                        .Hint("Switch to next weapon (in-game: Tab, LB, or L1)");
+                    Button(page, tr("slot.remove", "Remove"), {Operation::Remove, index});
+                    auto& weaponPage = menu_->AddPage(tr("menu.weapon", "Weapon"));
+                    page.Submenu(tr("menu.weapon", "Weapon"), weaponPage).Tag(slot.weapon, kStatus);
+                    Button(weaponPage, tr("menu.weapon.copy", "Copy protagonist weapons"), {Operation::CopyWeaponsToClone, index})
+                        .Hint(tr("menu.weapon.copy_hint", "Copy the protagonist's current weapons to this clone"));
+                    Button(weaponPage, tr("menu.weapon.cycle", "Cycle weapon"), {Operation::CycleCloneWeapon, index})
+                        .Hint(tr("menu.weapon.cycle_hint", "Switch to next weapon (in-game: Tab, LB, or L1)"));
                     for (const auto& w : slot.weapons) {
                         Button(weaponPage, w.name, {Operation::SetCloneWeapon, index, -1, w.hash});
                     }
-                    auto& skinPage = menu_->AddPage("Story Characters [Beta]");
-                    page.Submenu("Story Characters", skinPage)
+                    auto& skinPage = menu_->AddPage(tr("menu.characters.page", "Story Characters [Beta]"));
+                    page.Submenu(tr("menu.characters", "Story Characters"), skinPage)
                         .Tag(slot.character, kStatus)
-                        .Hint("Available characters depend on your current story progress (Beta)");
-                    skinPage.Section("Available characters depend on your story progress");
-                    skinPage.Section("Some characters may lack textures in early chapters");
+                        .Hint(tr("menu.characters.hint", "Available characters depend on your current story progress (Beta)"));
+                    skinPage.Section(tr("menu.characters.progress", "Available characters depend on your story progress"));
+                    skinPage.Section(tr("menu.characters.textures", "Some characters may lack textures in early chapters"));
                     for (const auto& ch : slot.characters) {
                         Button(skinPage, ch.name, {Operation::SetCloneCharacter, index, -1, ch.hash})
-                            .Hint("Swap this clone to a story character loaded at this story point");
+                            .Hint(tr("menu.characters.item_hint", "Swap this clone to a story character loaded at this story point"));
                     }
-                    auto& appearance = menu_->AddPage("Appearance (NPC) [Beta]");
-                    page.Submenu("Change appearance (NPC)", appearance)
-                        .Tag("Beta", kTagDowned)
-                        .Hint("Experimental: NPC skins can cause vehicle/AI issues. Default Jason recommended.");
-                    appearance.Section("WARNING: Experimental - may cause vehicle & AI bugs");
-                    appearance.Section("Recommended: keep default Jason clone for stability");
-                    Button(appearance, "Pick nearby NPC (highlighted)", {Operation::BorrowNearby, index})
-                        .Hint("Highlights NPCs on screen: Left/Right cycles, Enter/A confirms");
-                    Button(appearance, "Take nearest NPC now", {Operation::BorrowQuickNearest, index})
-                        .Hint("Immediately swap this clone to the closest eligible NPC");
+                    auto& appearance = menu_->AddPage(tr("menu.npc.page", "Appearance (NPC) [Beta]"));
+                    page.Submenu(tr("menu.npc", "Change appearance (NPC)"), appearance)
+                        .Tag(tr("common.beta", "Beta"), kTagDowned)
+                        .Hint(tr("menu.npc.hint", "Experimental: NPC skins can cause vehicle/AI issues. Default Jason recommended."));
+                    appearance.Section(tr("menu.npc.warning", "WARNING: Experimental - may cause vehicle & AI bugs"));
+                    appearance.Section(tr("menu.npc.recommended", "Recommended: keep default Jason clone for stability"));
+                    Button(appearance, tr("menu.npc.pick", "Pick nearby NPC (highlighted)"), {Operation::BorrowNearby, index})
+                        .Hint(tr("menu.npc.pick_hint", "Highlights NPCs on screen: Left/Right cycles, Enter/A confirms"));
+                    Button(appearance, tr("menu.npc.nearest", "Take nearest NPC now"), {Operation::BorrowQuickNearest, index})
+                        .Hint(tr("menu.npc.nearest_hint", "Immediately swap this clone to the closest eligible NPC"));
                     if (view.aimAvailable) {
-                        Button(appearance, "Aim at NPC", {Operation::BorrowAimed, index})
-                            .Hint("Aim with the protagonist and confirm with Enter or A");
+                        Button(appearance, tr("menu.npc.aim", "Aim at NPC"), {Operation::BorrowAimed, index})
+                            .Hint(tr("menu.npc.aim_hint", "Aim with the protagonist and confirm with Enter or A"));
                     }
                     break;
                 }
                 case SlotState::Creating:
-                    page.Section("Creating...");
+                    page.Section(tr("slot.creating", "Creating..."));
                     break;
             }
-            page.Submenu("Device", devices).Tag(slot.assignment, kStatus);
+            page.Submenu(tr("menu.device", "Device"), devices).Tag(slot.assignment, kStatus);
             for (const auto& device : slot.devices) {
                 if (device.available) Button(devices, device.name, {Operation::Assign, index, device.id});
                 else devices.Section(device.name);
             }
         }
 
-        if (view.hasClones) Button(root, "Reunite team", {Operation::Reunite});
-        else root.Section("Reunite team requires a clone");
+        if (view.hasClones) Button(root, tr("menu.reunite", "Reunite team"), {Operation::Reunite});
+        else root.Section(tr("menu.reunite.needs_clone", "Reunite team requires a clone"));
 
-        auto& weapons = menu_->AddPage("Weapons & pickups");
-        root.Submenu("Weapons & pickups", weapons)
-            .Tag(view.clonePickupsEnabled ? (view.sharePickupsEnabled ? "Team" : "Clone") : "Off",
+        auto& weapons = menu_->AddPage(tr("menu.weapons", "Weapons & pickups"));
+        root.Submenu(tr("menu.weapons", "Weapons & pickups"), weapons)
+            .Tag(view.clonePickupsEnabled ? (view.sharePickupsEnabled ? tr("menu.pickups.team", "Team") : tr("menu.pickups.clone", "Clone")) : tr("common.off", "Off"),
                  view.clonePickupsEnabled ? kTagOn : kTagMuted);
         if (view.hasClones) {
-            Button(weapons, "Copy protagonist weapons to all clones", {Operation::CopyWeaponsToAll})
-                .Hint("Copy the protagonist's weapons to every active clone");
+            Button(weapons, tr("menu.weapons.copy_all", "Copy protagonist weapons to all clones"), {Operation::CopyWeaponsToAll})
+                .Hint(tr("menu.weapons.copy_all_hint", "Copy the protagonist's weapons to every active clone"));
         } else {
-            weapons.Section("Create a clone to copy weapons");
+            weapons.Section(tr("menu.weapons.needs_clone", "Create a clone to copy weapons"));
         }
-        Button(weapons, "Clone ground pickups", {Operation::ToggleClonePickups})
-            .Tag(view.clonePickupsEnabled ? "On" : "Off", view.clonePickupsEnabled ? kTagOn : kTagMuted)
-            .Hint("Allow clones to pick up items and weapons from the ground");
-        Button(weapons, "Share clone pickups", {Operation::ToggleSharePickups})
-            .Tag(view.sharePickupsEnabled ? "Team" : "Clone only", view.sharePickupsEnabled ? kTagOn : kTagMuted)
-            .Hint("Pass items picked up by a clone to the protagonist and other clones");
-        weapons.Section("Protagonist auto-aim is active with Dynamic camera");
-        weapons.Section("Clones always use auto-aim (Tab / LB / L1 cycles weapons)");
+        Button(weapons, tr("menu.pickups.ground", "Clone ground pickups"), {Operation::ToggleClonePickups})
+            .Tag(view.clonePickupsEnabled ? tr("common.on", "On") : tr("common.off", "Off"), view.clonePickupsEnabled ? kTagOn : kTagMuted)
+            .Hint(tr("menu.pickups.ground_hint", "Allow clones to pick up items and weapons from the ground"));
+        Button(weapons, tr("menu.pickups.share", "Share clone pickups"), {Operation::ToggleSharePickups})
+            .Tag(view.sharePickupsEnabled ? tr("menu.pickups.team", "Team") : tr("menu.pickups.clone_only", "Clone only"), view.sharePickupsEnabled ? kTagOn : kTagMuted)
+            .Hint(tr("menu.pickups.share_hint", "Pass items picked up by a clone to the protagonist and other clones"));
+        weapons.Section(tr("menu.weapons.autoaim_p1", "Protagonist auto-aim is active with Dynamic camera"));
+        weapons.Section(tr("menu.weapons.autoaim_clones", "Clones always use auto-aim (Tab / LB / L1 cycles weapons)"));
 
-        auto& appearance = menu_->AddPage("Appearance borrowing [Beta]");
-        root.Submenu("Appearance borrowing", appearance)
-            .Tag(view.borrowingEnabled ? "Beta" : "Off", view.borrowingEnabled ? kTagDowned : kTagMuted)
-            .Hint("Experimental: NPC skins may cause vehicle/AI bugs. Default Jason recommended.");
-        appearance.Section("WARNING: Experimental - NPC skins may cause vehicle/AI bugs");
-        appearance.Section("Recommended: keep default Jason clones for best stability");
-        Button(appearance, view.borrowingEnabled ? "Disable borrowing" : "Enable borrowing",
+        auto& appearance = menu_->AddPage(tr("menu.borrow.page", "Appearance borrowing [Beta]"));
+        root.Submenu(tr("menu.borrow", "Appearance borrowing"), appearance)
+            .Tag(view.borrowingEnabled ? tr("common.beta", "Beta") : tr("common.off", "Off"), view.borrowingEnabled ? kTagDowned : kTagMuted)
+            .Hint(tr("menu.borrow.hint", "Experimental: NPC skins may cause vehicle/AI bugs. Default Jason recommended."));
+        appearance.Section(tr("menu.borrow.warning", "WARNING: Experimental - NPC skins may cause vehicle/AI bugs"));
+        appearance.Section(tr("menu.borrow.recommended", "Recommended: keep default Jason clones for best stability"));
+        Button(appearance, view.borrowingEnabled ? tr("menu.borrow.disable", "Disable borrowing") : tr("menu.borrow.enable", "Enable borrowing"),
             {Operation::ToggleAppearance});
-        appearance.Section("To test: open Clone X -> Change appearance (NPC)");
-        appearance.Section("Enter / A confirms. Backspace / B cancels.");
+        appearance.Section(tr("menu.borrow.howto", "To test: open Clone X -> Change appearance (NPC)"));
+        appearance.Section(tr("menu.borrow.keys", "Enter / A confirms. Backspace / B cancels."));
         // One root row, so the root icons keep their rows
-        auto& camera = menu_->AddPage("Camera & markers");
-        root.Submenu("Camera & markers", camera)
-            .Tag(view.cameraSelected ? view.cameraStyle : "Off", view.cameraSelected ? kTagOn : kTagMuted);
+        auto& camera = menu_->AddPage(tr("menu.camera", "Camera & markers"));
+        root.Submenu(tr("menu.camera", "Camera & markers"), camera)
+            .Tag(view.cameraSelected ? view.cameraStyle : tr("common.off", "Off"), view.cameraSelected ? kTagOn : kTagMuted);
         if (view.cameraAvailable) {
-            Button(camera, "Dynamic camera", {Operation::Camera})
-                .Tag(view.cameraSelected ? "On" : "Off", view.cameraSelected ? kTagOn : kTagMuted)
-                .Hint("Enter or Ctrl+6 toggles the dynamic camera");
-            Button(camera, "Camera style", {Operation::CameraStyle})
+            Button(camera, tr("menu.camera.dynamic", "Dynamic camera"), {Operation::Camera})
+                .Tag(view.cameraSelected ? tr("common.on", "On") : tr("common.off", "Off"), view.cameraSelected ? kTagOn : kTagMuted)
+                .Hint(tr("menu.camera.dynamic_hint", "Enter or Ctrl+6 toggles the dynamic camera"));
+            Button(camera, tr("menu.camera.style", "Camera style"), {Operation::CameraStyle})
                 .Tag(view.cameraStyle, kStatus)
-                .Hint("Classic, Smart (frames everyone, avoids walls) or Aerial (from above)");
+                .Hint(tr("menu.camera.style_hint", "Classic, Smart (frames everyone, avoids walls) or Aerial (from above)"));
         } else {
-            camera.Section("Dynamic camera unavailable");
+            camera.Section(tr("menu.camera.unavailable", "Dynamic camera unavailable"));
         }
-        Button(camera, "Player markers", {Operation::ToggleMarkers})
-            .Tag(view.markersEnabled ? "On" : "Off", view.markersEnabled ? kTagOn : kTagMuted)
-            .Hint("Map blips, arrows for players off screen, distance warning");
+        Button(camera, tr("menu.markers", "Player markers"), {Operation::ToggleMarkers})
+            .Tag(view.markersEnabled ? tr("common.on", "On") : tr("common.off", "Off"), view.markersEnabled ? kTagOn : kTagMuted)
+            .Hint(tr("menu.markers.hint", "Map blips, arrows for players off screen, distance warning"));
 
-        auto& testing = menu_->AddPage("Testing");
+        auto& testing = menu_->AddPage(tr("menu.testing", "Testing"));
         testingRootIndex_ = static_cast<int>(root.Items().size());
-        root.Submenu("Testing", testing).Tag(view.testingAvailable ? view.testingTarget : "", kStatus);
-        testing.Section("Live control: move characters while this page stays open (D-Pad navigates)");
+        root.Submenu(tr("menu.testing", "Testing"), testing).Tag(view.testingAvailable ? view.testingTarget : "", kStatus);
+        testing.Section(tr("menu.testing.note", "Live control: move characters while this page stays open (D-Pad navigates)"));
         if (view.testingAvailable) {
-            Button(testing, "Control Protagonist", {Operation::SetTestingTarget, 0})
-                .Tag(view.testingTargetIndex == 0 ? "Active" : "", view.testingTargetIndex == 0 ? kTagActive : kTagMuted);
+            Button(testing, tr("menu.testing.control_p1", "Control Protagonist"), {Operation::SetTestingTarget, 0})
+                .Tag(view.testingTargetIndex == 0 ? tr("slot.active", "Active") : "", view.testingTargetIndex == 0 ? kTagActive : kTagMuted);
             for (std::size_t idx = 0; idx < view.clones.size(); ++idx) {
                 if (view.clones[idx].state != SlotState::Active) continue;
-                Button(testing, "Control Clone " + std::to_string(idx + 1), {Operation::SetTestingTarget, idx + 1})
-                    .Tag(view.testingTargetIndex == idx + 1 ? "Active" : "", view.testingTargetIndex == idx + 1 ? kTagActive : kTagMuted);
+                Button(testing, trf("menu.testing.control_clone", "Control Clone {0}", {std::to_string(idx + 1)}), {Operation::SetTestingTarget, idx + 1})
+                    .Tag(view.testingTargetIndex == idx + 1 ? tr("slot.active", "Active") : "", view.testingTargetIndex == idx + 1 ? kTagActive : kTagMuted);
             }
-            Button(testing, "Cycle next character", {Operation::Transfer})
+            Button(testing, tr("menu.testing.cycle", "Cycle next character"), {Operation::Transfer})
                 .Tag(view.testingTarget, kStatus)
-                .Hint("Stays in menu so you can pick the character you want");
+                .Hint(tr("menu.testing.cycle_hint", "Stays in menu so you can pick the character you want"));
         } else if (view.testingEnabled) {
-            testing.Section(view.hasClones ? "Assign a device to the protagonist first" : "Create a clone first");
+            testing.Section(view.hasClones ? tr("menu.testing.needs_device", "Assign a device to the protagonist first") : tr("menu.testing.needs_clone", "Create a clone first"));
         } else {
-            testing.Section("Available in development and Demo mode");
+            testing.Section(tr("menu.testing.dev_only", "Available in development and Demo mode"));
         }
         menu_->RestorePath(path);
         menu_->SetOpen(open);
@@ -313,6 +320,15 @@ public:
         const auto& page = menu_->Current();
         const bool isRoot = &page == &menu_->Root();
         const auto& items = page.Items();
+        // Longer translations widen the panel rather than being cut; short English labels keep the original width.
+        for (const auto& item : items) {
+            const bool section = item.kind == Item::Section;
+            float need = (isRoot ? 0.028f : 0.0f) +
+                TextWidth(item.label, section ? style.subScale : style.itemScale, font::Bold, style);
+            if (!item.tag.empty()) need += TextWidth(item.tag, style.tagScale, font::Regular, style) + 0.044f;
+            else if (item.kind == Item::Submenu) need += 0.020f;
+            style.width = std::min(0.52f, std::max(style.width, need + 2.0f * style.padX + 0.004f));
+        }
         const int top = menu_->ScrollTop(style);
         const int shown = std::min(style.maxVisible, static_cast<int>(items.size()) - top);
         const float left = style.x + style.padX;
@@ -394,7 +410,7 @@ public:
         const float subMid = (headBottom + listTop) * 0.5f;
         const auto [position, total] = menu_->Position();
         const std::string count = std::to_string(position) + " / " + std::to_string(total);
-        const std::string caption = isRoot ? "M A I N   M E N U" : menu_->Breadcrumb();
+        const std::string caption = isRoot ? tr("menu.main_caption", "M A I N   M E N U") : menu_->Breadcrumb();
         const float countWidth = TextWidth(count, style.subScale, font::Regular, style);
         text(FitText(caption, right - left - countWidth - 0.014f, style.subScale, font::Bold, style),
              left, subMid, style.subScale, font::Bold, muted);
@@ -492,13 +508,14 @@ public:
             float backX = left;
             if (hasSelection) {
                 keycap("Enter", left, 0.033f, amber, amberText);
-                text(active->kind == Item::Submenu ? "Open" : "Run", left + 0.040f, footerMid,
-                     style.hintScale, font::Regular, muted);
-                rect(left + 0.071f, footerMid - 0.009f, borderX, 0.018f, frame);
-                backX += 0.082f;
+                const std::string verb = active->kind == Item::Submenu ? tr("menu.key.open", "Open") : tr("menu.key.run", "Run");
+                const float verbEnd = left + 0.040f + TextWidth(verb, style.hintScale, font::Regular, style);
+                text(verb, left + 0.040f, footerMid, style.hintScale, font::Regular, muted);
+                rect(std::max(left + 0.071f, verbEnd + 0.006f), footerMid - 0.009f, borderX, 0.018f, frame);
+                backX = std::max(left + 0.082f, verbEnd + 0.017f);
             }
             keycap("Backspace", backX, 0.053f, frame, white);
-            text("Back", backX + 0.061f, footerMid, style.hintScale, font::Regular, muted);
+            text(tr("menu.key.back", "Back"), backX + 0.061f, footerMid, style.hintScale, font::Regular, muted);
         }
         return draw;
     }
@@ -507,9 +524,9 @@ public:
         using Cmd = shvi::ui::DrawCmd;
         return {
             {Cmd::Rect, 0.032f, 0.055f, 0.41f, 0.112f, {13, 14, 18, 185}, {}},
-            {Cmd::Text, 0.046f, 0.070f, 0, 0, {250, 248, 242, 255}, "Borrow appearance for Clone " + std::to_string(slot + 1)},
+            {Cmd::Text, 0.046f, 0.070f, 0, 0, {250, 248, 242, 255}, trf("borrow.title", "Borrow appearance for Clone {0}", {std::to_string(slot + 1)})},
             {Cmd::Text, 0.046f, 0.100f, 0, 0, {218, 178, 96, 255}, instruction},
-            {Cmd::Text, 0.046f, 0.130f, 0, 0, {158, 154, 144, 255}, "Left/Right or LB/RB: switch NPC | Enter/A: confirm | Backspace/B: cancel"},
+            {Cmd::Text, 0.046f, 0.130f, 0, 0, {158, 154, 144, 255}, tr("borrow.keys", "Left/Right or LB/RB: switch NPC | Enter/A: confirm | Backspace/B: cancel")},
             {Cmd::Rect, 0.032f, 0.055f, 0.41f, 0.0024f, {218, 178, 96, 255}, {}}
         };
     }

@@ -34,5 +34,7 @@ std::filesystem::path LegacyPreferencesPath();
 std::filesystem::path LiveStatePath();
 bool SavePreferences(const std::filesystem::path& path, const std::string& contents);
 bool GameHasFocus();
+// Windows locale name such as "fr-FR", or "" when unavailable.
+std::string SystemLocale();
 
 } // namespace coop_input

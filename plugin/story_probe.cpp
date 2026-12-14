@@ -3,6 +3,7 @@
 #include "coop_menu.h"
 #include "coop_input_bridge.h"
 #include "coop_tracking.h"
+#include "twinport_i18n.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -120,6 +121,8 @@ constexpr float kPi    = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 
 namespace A = shvi::nativedb::all;
+using twinport_i18n::tr;
+using twinport_i18n::trf;
 using Vec3 = shvi::nativedb::Vec3;
 using Ref = shvi_entity_ref;
 
@@ -520,6 +523,53 @@ void set_status(const char* text) {
     if (!f) return;
     std::fputs(text, f);
     std::fclose(f);
+}
+
+std::string read_small_text(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return {};
+    std::string text(64 * 1024, '\0');
+    file.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<std::size_t>(file.gcount()));
+    return text;
+}
+
+// <package>/language.txt ("auto" or a code, written by the launcher), else the language the game was started
+// with, else the Windows locale, else English. Texts come from <package>/lang/<code>.ini; re-read when either
+// file changes, so a choice made in the launcher or an edited translation shows without restarting.
+std::uint64_t now_ms();
+
+void refresh_language(const shvi_api* api) {
+    static std::uint64_t nextCheckMs = 0;
+    static std::string lastKey;
+    const std::uint64_t now = now_ms();
+    if (now < nextCheckMs) return;
+    nextCheckMs = now + 2000;
+    const auto root = coop_input::PackageRoot();
+    std::string choice = root.empty() ? std::string{} : read_small_text(root / "language.txt");
+    std::string game;
+    if (const char* env = std::getenv("LARP_GAME_LANGUAGE")) game = env;
+    const std::string system = coop_input::SystemLocale();
+    const std::string code = twinport_i18n::resolve(choice, game, system);
+    const auto file = root.empty() ? std::filesystem::path{} : root / "lang" / (code + ".ini");
+    std::error_code error;
+    const auto stamp = file.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(file, error);
+    const std::string key = code + "|" + std::to_string(stamp.time_since_epoch().count());
+    if (key == lastKey) return;
+    lastKey = key;
+    auto& catalog = twinport_i18n::catalog();
+    catalog.load(code, code == "en" || file.empty() ? std::string{} : read_small_text(file));
+    char line[200];
+    std::snprintf(line, sizeof(line), "story_probe: language %s (%zu texts; choice '%.16s', game '%.16s', system '%.16s')",
+                  catalog.code().c_str(), catalog.size(), choice.c_str(), game.c_str(), system.c_str());
+    api->log(line);
+}
+
+// Each text missing from the current language, once, so translators see what to add.
+void log_missing_translations(const shvi_api* api) {
+    for (const auto& key : twinport_i18n::catalog().take_missing()) {
+        api->log(("story_probe: translation missing in " + twinport_i18n::catalog().code() + ": " + key).c_str());
+    }
 }
 
 std::uint64_t now_ms() {
@@ -1605,7 +1655,7 @@ void set_clone_weapon(CloneSlot& c, std::size_t cloneNumber, std::uint32_t selec
 std::vector<coop_menu::WeaponChoice> build_clone_weapon_choices(const CloneSlot&, Ref,
                                                                 bool, bool, bool, bool) {
     std::vector<coop_menu::WeaponChoice> choices;
-    choices.push_back({joaat("WEAPON_UNARMED"), "Unarmed"});
+    choices.push_back({joaat("WEAPON_UNARMED"), twinport_i18n::tr("weapon.unarmed", "Unarmed")});
     for (const auto& lo : kCloneLoadouts) {
         choices.push_back({lo.loadoutHash, lo.name});
     }
@@ -2272,6 +2322,7 @@ void run(void*) {
     const bool hasMakeReload    = has("MAKE_PED_RELOAD");
     const bool hasShapeTest     = has("START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE") &&
                                   has("GET_SHAPE_TEST_RESULT") && has("IS_ENTITY_A_PED");
+    bool logCurrentLanguage = has("GET_CURRENT_LANGUAGE");
     const bool hasBlips         = has("BLIP_ADD_FOR_COORDS") && has("_0x62918CED7CBC0752") &&
                                   has("SET_BLIP_SPRITE") && has("SET_BLIP_COORDS") &&
                                   has("REMOVE_BLIP") && has("DOES_BLIP_EXIST");
@@ -2805,26 +2856,30 @@ void run(void*) {
 
         const GamepadMenuEvents padMenuEv = padMenu.poll(
             padStates, padConnected, winmmPads, tNow, menu.IsOnTestingPage());
+        refresh_language(api);
+        if (logCurrentLanguage) {
+            // Logged only: its numbering in this game is not verified, so the menu follows LARP_GAME_LANGUAGE instead.
+            logCurrentLanguage = false;
+            api->log(("story_probe: GET_CURRENT_LANGUAGE = " + std::to_string(A::GET_CURRENT_LANGUAGE())).c_str());
+        }
         const bool toggleMenu = g_reqToggleMenu.exchange(false) || padMenuEv.toggleMenu;
         if (toggleMenu) appearanceRequest.reset();
         if (toggleMenu && !menuAvailable) set_status("Co-op menu requires the ScriptHook overlay");
         if (menuAvailable && (toggleMenu || menu.IsOpen())) {
             const auto device_label = [&](InputDevice device) -> std::string {
-                if (device == InputDevice::None) return "Unassigned";
-                if (device == InputDevice::Keyboard) return "Keyboard";
+                if (device == InputDevice::None) return tr("device.unassigned", "Unassigned");
+                if (device == InputDevice::Keyboard) return tr("device.keyboard", "Keyboard");
                 if (hostRouting) {
                     const auto slot = std::find(kControllerSlots.begin(), kControllerSlots.end(), device);
                     if (slot != kControllerSlots.end()) {
-                        return "Controller " + std::to_string(slot - kControllerSlots.begin() + 1);
+                        return trf("device.controller", "Controller {0}", {std::to_string(slot - kControllerSlots.begin() + 1)});
                     }
                 }
                 const int id = static_cast<int>(device);
                 const int number = device == InputDevice::Pad0 ? 1 :
                     (device >= InputDevice::Joy0 && device <= InputDevice::Joy3)
                     ? id - static_cast<int>(InputDevice::Joy0) + 1 : id;
-                char label[48];
-                std::snprintf(label, sizeof(label), "Controller %d (%s)", number, device_name(device, winmmPads));
-                return label;
+                return trf("device.controller_named", "Controller {0} ({1})", {std::to_string(number), device_name(device, winmmPads)});
             };
             const auto can_assign = [&](std::size_t slot, InputDevice device) {
                 if (device == InputDevice::None) return true;
@@ -2840,24 +2895,24 @@ void run(void*) {
             const auto build_view = [&] {
                 coop_menu::View view{};
                 view.protagonist = hostRouting ? device_label(primaryPad) :
-                    primaryPad == InputDevice::None ? "LARP input" : device_label(primaryPad);
+                    primaryPad == InputDevice::None ? tr("device.game_input", "LARP input") : device_label(primaryPad);
                 if (hostRouting) {
-                    if (protagonistDevice == InputDevice::None) view.protagonist = "Auto - " + view.protagonist;
-                    else if (!is_device_available(primaryPad, padConnected, winmmPads)) view.protagonist += " - disconnected";
-                    view.protagonistDevices.push_back({static_cast<int>(InputDevice::None), "Automatic", true});
+                    if (protagonistDevice == InputDevice::None) view.protagonist = trf("device.auto", "Auto - {0}", {view.protagonist});
+                    else if (!is_device_available(primaryPad, padConnected, winmmPads)) view.protagonist += tr("device.disconnected", " - disconnected");
+                    view.protagonistDevices.push_back({static_cast<int>(InputDevice::None), tr("device.automatic", "Automatic"), true});
                     for (const auto device : {InputDevice::Keyboard, InputDevice::Pad0,
                                               InputDevice::Pad1, InputDevice::Pad2, InputDevice::Pad3}) {
                         if (!is_device_available(device, padConnected, winmmPads)) continue;
                         const bool reserved = reserved_for_clone(device);
                         view.protagonistDevices.push_back({static_cast<int>(device),
-                            device_label(device) + (reserved ? " - assigned to a clone" : ""), !reserved});
+                            device_label(device) + (reserved ? tr("device.reserved", " - assigned to a clone") : std::string{}), !reserved});
                     }
                 }
                 view.hasClones = !clones.empty();
                 view.cameraAvailable = coopCam.supported && (view.hasClones || dynamicCameraSelected);
                 view.cameraSelected = dynamicCameraSelected;
-                view.cameraStyle = coopCam.style == CoopCamera::Smart ? "Smart"
-                    : coopCam.style == CoopCamera::Aerial ? "Aerial" : "Classic";
+                view.cameraStyle = coopCam.style == CoopCamera::Smart ? tr("camera.smart", "Smart")
+                    : coopCam.style == CoopCamera::Aerial ? tr("camera.aerial", "Aerial") : tr("camera.classic", "Classic");
                 view.markersEnabled = markersEnabled;
                 view.borrowingEnabled = borrowingEnabled;
                 view.aimAvailable = hasAimedEntity;
@@ -2866,7 +2921,8 @@ void run(void*) {
                 view.testingEnabled = g_demoEnabled;
                 view.testingAvailable = view.testingEnabled && has_main_device() && view.hasClones;
                 view.testingTargetIndex = g_demoTarget;
-                view.testingTarget = g_demoTarget ? "Clone " + std::to_string(g_demoTarget) : "Protagonist";
+                view.languageGeneration = twinport_i18n::catalog().generation();
+                view.testingTarget = g_demoTarget ? trf("menu.clone", "Clone {0}", {std::to_string(g_demoTarget)}) : tr("menu.protagonist", "Protagonist");
                 struct StorySkinDef { std::uint32_t hash; const char* name; };
                 static constexpr StorySkinDef kStorySkins[] = {
                     {0xD058819Fu, "Lucia"},
@@ -2891,7 +2947,7 @@ void run(void*) {
                 if (cachedStorySkins.empty() || tNow - cachedStorySkinsMs >= 10000) {
                     cachedStorySkinsMs = tNow;
                     cachedStorySkins.clear();
-                    cachedStorySkins.push_back({0u, "Jason (Default)"});
+                    cachedStorySkins.push_back({0u, trf("character.default", "{0} (Default)", {"Jason"})});
                     if (hasPersChar) {
                         for (const auto& def : kStorySkins) {
                             const Ref pc = resolve_perschar(def.hash);
@@ -2912,29 +2968,31 @@ void run(void*) {
                         spawnFailed[slot] ? coop_menu::SlotState::Failed : coop_menu::SlotState::Empty;
                     if (actor != clones.end()) {
                         row.downed = actor->isDowned;
-                        row.weapon = weapon_display_name(clone_effective_weapon(*actor, hasGetCurWpn, hasHeldWpn));
+                        const char* weaponName = weapon_display_name(clone_effective_weapon(*actor, hasGetCurWpn, hasHeldWpn));
+                        row.weapon = std::strcmp(weaponName, "Unarmed") == 0 ? tr("weapon.unarmed", "Unarmed")
+                            : std::strcmp(weaponName, "Weapon") == 0 ? tr("weapon.unknown", "Weapon") : std::string(weaponName);
                         row.weapons = build_clone_weapon_choices(*actor, player, hasHasWeapon, hasGetCurWpn, hasBestWpn, hasHeldWpn);
                         row.character = actor->usesNpcAppearance ? "NPC" : actor->characterName;
                         row.characters = cachedStorySkins;
                     }
                     const auto& preference = slotPreferences[slot];
                     if (preference.autoAssignDevice) {
-                        row.assignment = actor != clones.end() ? device_label(actor->device) : "Automatic";
+                        row.assignment = actor != clones.end() ? device_label(actor->device) : tr("device.automatic", "Automatic");
                     } else {
                         row.assignment = device_label(preference.device);
-                        if (!is_device_available(preference.device, padConnected, winmmPads)) row.assignment += " - disconnected";
+                        if (!is_device_available(preference.device, padConnected, winmmPads)) row.assignment += tr("device.disconnected", " - disconnected");
                     }
-                    row.devices.push_back({-1, "Automatic", true});
+                    row.devices.push_back({-1, tr("device.automatic", "Automatic"), true});
                     for (const auto device : {InputDevice::Keyboard, InputDevice::Pad0, InputDevice::Pad1,
                         InputDevice::Pad2, InputDevice::Pad3, InputDevice::Joy0, InputDevice::Joy1,
                         InputDevice::Joy2, InputDevice::Joy3}) {
                         if (!is_device_available(device, padConnected, winmmPads)) continue;
                         const bool available = can_assign(slot, device);
                         auto label = device_label(device);
-                        if (!available) label += device == primaryPad ? " - protagonist" : " - in use";
+                        if (!available) label += device == primaryPad ? tr("device.taken_p1", " - protagonist") : tr("device.taken", " - in use");
                         row.devices.push_back({static_cast<int>(device), std::move(label), available});
                     }
-                    row.devices.push_back({static_cast<int>(InputDevice::None), "Unassigned", true});
+                    row.devices.push_back({static_cast<int>(InputDevice::None), tr("device.unassigned", "Unassigned"), true});
                 }
                 return view;
             };
@@ -3364,23 +3422,23 @@ void run(void*) {
                         const int count = static_cast<int>(candidates.size());
                         appearanceRequest->candidateIndex = ((appearanceRequest->candidateIndex % count) + count) % count;
                         appearanceRequest->highlightedNpc = candidates[static_cast<std::size_t>(appearanceRequest->candidateIndex)].second;
-                        char info[96];
+                        char distText[16];
                         const float distM = std::sqrt(candidates[static_cast<std::size_t>(appearanceRequest->candidateIndex)].first);
-                        std::snprintf(info, sizeof(info), "NPC %d/%d (%.1f m away) - highlighted in gold",
-                                      appearanceRequest->candidateIndex + 1, count, distM);
-                        appearanceMessage = info;
+                        std::snprintf(distText, sizeof(distText), "%.1f", distM);
+                        appearanceMessage = trf("borrow.candidate", "NPC {0}/{1} ({2} m away) - highlighted in gold",
+                                                {std::to_string(appearanceRequest->candidateIndex + 1), std::to_string(count), distText});
                     } else if (!appearanceRequest->aimed) {
                         appearanceRequest->highlightedNpc = {};
-                        appearanceMessage = "No eligible NPC within 25 m of this clone";
+                        appearanceMessage = tr("borrow.none_near", "No eligible NPC within 25 m of this clone");
                     } else if (hasAimedEntity) {
                         Ref aimed{};
                         if (A::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(A::GET_PLAYER_INDEX(), shvi_p2u(&aimed)) &&
                             valid(aimed) && A::IS_ENTITY_A_PED(aimed) && can_use_skin(aimed)) {
                             appearanceRequest->highlightedNpc = aimed;
-                            appearanceMessage = "Target NPC locked - press Enter or A to confirm";
+                            appearanceMessage = tr("borrow.locked", "Target NPC locked - press Enter or A to confirm");
                         } else {
                             appearanceRequest->highlightedNpc = {};
-                            appearanceMessage = "Aim the protagonist at an eligible NPC within 25 m";
+                            appearanceMessage = tr("borrow.aim_eligible", "Aim the protagonist at an eligible NPC within 25 m");
                         }
                     }
                     if (confirm && coop_input::GameHasFocus()) {
@@ -3394,19 +3452,20 @@ void run(void*) {
             const bool legacyRequest = stealReqs[idx]->exchange(false);
             const bool fromMenu = confirmedAppearance && confirmedAppearance->slot == idx;
             if (!fromMenu && (!legacyRequest || menuAvailable)) continue;
-            const auto appearance_feedback = [&](const char* text) {
-                if (fromMenu) appearanceMessage = text;
+            // English in the status file (diagnostics), translated in the on-screen prompt
+            const auto appearance_feedback = [&](const char* key, const char* text) {
+                if (fromMenu) appearanceMessage = tr(key, text);
                 set_status(text);
             };
             const auto selected = find_active_clone(clones, idx);
             if (selected == clones.end()) {
-                appearance_feedback("Create that clone before changing its appearance");
+                appearance_feedback("borrow.needs_clone", "Create that clone before changing its appearance");
                 if (fromMenu && confirmedAppearance->immediate) appearanceRequest.reset();
                 continue;
             }
             auto& clone = *selected;
             if (hasInVeh && A::IS_PED_IN_ANY_VEHICLE(clone.actor, false, false, true)) {
-                appearance_feedback("The receiving clone must leave its vehicle");
+                appearance_feedback("borrow.in_vehicle", "The receiving clone must leave its vehicle");
                 if (fromMenu && confirmedAppearance->immediate) appearanceRequest.reset();
                 continue;
             }
@@ -3424,7 +3483,7 @@ void run(void*) {
                 const Vec3 playerPos = A::GET_ENTITY_COORDS(player, true);
                 if (!A::IS_ENTITY_A_PED(aimed) || !can_use_skin(aimed) ||
                     !(dist_sq(playerPos, A::GET_ENTITY_COORDS(aimed, true)) <= skinRadius * skinRadius)) {
-                    appearance_feedback("The targeted NPC is unavailable");
+                    appearance_feedback("borrow.target_unavailable", "The targeted NPC is unavailable");
                     continue;
                 }
                 npc = aimed;
@@ -3432,8 +3491,11 @@ void run(void*) {
                 npc = find_nearest_skin_source(position, skinRadius, can_use_skin);
             }
             if (!valid(npc)) {
-                appearance_feedback(fromMenu && confirmedAppearance->aimed ?
-                    "Aim the protagonist at an eligible NPC within 25 m" : "No eligible NPC near this clone");
+                if (fromMenu && confirmedAppearance->aimed) {
+                    appearance_feedback("borrow.aim_eligible", "Aim the protagonist at an eligible NPC within 25 m");
+                } else {
+                    appearance_feedback("borrow.none_near_short", "No eligible NPC near this clone");
+                }
                 if (fromMenu && confirmedAppearance->immediate) appearanceRequest.reset();
                 continue;
             }
@@ -3465,8 +3527,8 @@ void run(void*) {
             update_hud_ready(clones, coopCam.renderConfirmed, winmmPads);
         }
         if (appearanceRequest && !appearanceRequest->immediate) {
-            const char* instruction = appearanceRequest->aimed ?
-                "Aim the protagonist at an NPC within 25 m" : "Select an eligible NPC within 25 m of this clone";
+            const std::string instruction = appearanceRequest->aimed ?
+                tr("borrow.aim", "Aim the protagonist at an NPC within 25 m") : tr("borrow.select", "Select an eligible NPC within 25 m of this clone");
             shvi::ui::DrawList prompt = coop_menu::Menu::AppearancePrompt(
                 appearanceRequest->slot, appearanceMessage.empty() ? instruction : appearanceMessage);
             if (hasScreenCoord && valid(appearanceRequest->highlightedNpc) &&
@@ -4696,9 +4758,8 @@ void run(void*) {
                     if (c.slotId >= 3) continue;
                     const bool cInVeh = idx < cloneInVehList.size() && cloneInVehList[idx];
                     if (c.isDowned) {
-                        char downLbl[16];
-                        std::snprintf(downLbl, sizeof(downLbl), "P%zu DOWN", c.slotId + 2);
-                        append_head_badge(c.actor, cInVeh, {245, 95, 95, 245}, downLbl);
+                        const std::string downLbl = trf("hud.down", "P{0} DOWN", {std::to_string(c.slotId + 2)});
+                        append_head_badge(c.actor, cInVeh, {245, 95, 95, 245}, downLbl.c_str());
                     } else {
                         append_head_badge(c.actor, cInVeh, kCloneColors[c.slotId], kCloneTags[c.slotId]);
                     }
@@ -4729,7 +4790,7 @@ void run(void*) {
                     const Vec3 cp = A::GET_ENTITY_COORDS(c.actor, true);
                     const float meters = finite(cp) ? std::sqrt(dist_sq(ppos, cp)) : 0.0f;
                     if (meters <= 80.0f) continue;
-                    std::string warn = std::string(kCloneTags[c.slotId]) + " is far away: " + coop_tracking::distance_text(meters);
+                    std::string warn = trf("hud.far_away", "{0} is far away: {1}", {kCloneTags[c.slotId], coop_tracking::distance_text(meters)});
                     shvi::ui::DrawCmd text{};
                     text.kind = shvi::ui::DrawCmd::Text;
                     text.x = 0.5f;
@@ -4769,13 +4830,13 @@ void run(void*) {
                         A::GET_SCREEN_COORD_FROM_WORLD_COORD(Vec3{cp.x, cp.y, cp.z + 1.05f},
                                                              shvi_p2u(&sx), shvi_p2u(&sy)) &&
                         sx >= 0.02f && sx <= 0.90f && sy >= 0.05f && sy <= 0.95f) {
-                        char promptText[48];
-                        std::snprintf(promptText, sizeof(promptText), "C%zu: Square/X/Space break free!", c.slotId + 1);
-                        reticles.push_back({shvi::ui::DrawCmd::Text, sx, sy, 0, 0, {255, 230, 80, 255}, promptText});
+                        reticles.push_back({shvi::ui::DrawCmd::Text, sx, sy, 0, 0, {255, 230, 80, 255},
+                                            trf("hud.break_free", "C{0}: Square/X/Space break free!", {std::to_string(c.slotId + 1)})});
                     }
                 }
             }
             if (!reticles.empty()) shvi::ui::Submit(menuRenderer, reticles);
+            log_missing_translations(api);
         }
     }
 }

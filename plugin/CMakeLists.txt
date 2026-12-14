@@ -34,4 +34,8 @@ if(BUILD_TESTING)
         "${SHVI_SOURCE_DIR}/samples/trainer")
     target_link_libraries(coop_regression PRIVATE user32)
     add_test(NAME coop_regression COMMAND coop_regression)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_FOUND)  # every language file complete, placeholders intact, en.ini up to date
+        add_test(NAME translations COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/../tools/i18n-check.py" --strict)
+    endif()
 endif()

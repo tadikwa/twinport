@@ -82,6 +82,15 @@ std::filesystem::path PreferencesPath() {
     return root.empty() ? LegacyPreferencesPath() : root / "coop-input.cfg";
 }
 
+std::string SystemLocale() {
+    wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+    std::string out;
+    if (GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) > 0) {
+        for (const wchar_t* ch = name; *ch; ++ch) out += static_cast<char>(*ch < 128 ? *ch : '?');
+    }
+    return out;
+}
+
 std::filesystem::path LiveStatePath() {
     const auto root = PackageRoot();
     return root.empty() ? std::filesystem::path{} : root / "coop-input-live.txt";
