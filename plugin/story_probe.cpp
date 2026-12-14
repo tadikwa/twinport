@@ -23,6 +23,9 @@
 
 extern "C" {
 __declspec(dllimport) short __stdcall GetAsyncKeyState(int vKey);
+__declspec(dllimport) void* __stdcall GetForegroundWindow();
+__declspec(dllimport) unsigned long __stdcall GetWindowThreadProcessId(void* hWnd, unsigned long* processId);
+__declspec(dllimport) unsigned long __stdcall GetCurrentProcessId();
 __declspec(dllimport) void* __stdcall LoadLibraryA(const char* lpLibFileName);
 __declspec(dllimport) void* __stdcall GetModuleHandleA(const char* name);
 __declspec(dllimport) void* __stdcall GetProcAddress(void* hModule, const char* lpProcName);
@@ -1494,6 +1497,10 @@ struct GamepadMenuPoller {
 };
 
 bool keyboard_gameplay_active() {
+    // GetAsyncKeyState sees the whole desktop: a click in another window must not switch player 1 to the keyboard.
+    unsigned long foreground = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
+    if (foreground != GetCurrentProcessId()) return false;
     if (key_down(kVkCtrl)) return false;
     return key_down(kVkW) || key_down(kVkA) || key_down(kVkS) || key_down(kVkD) ||
            key_down(kVkSpace) || key_down(kVkLShift) || key_down(kVkF) ||
@@ -3451,11 +3458,11 @@ void run(void*) {
             }
             // A second controller can join at any moment: its Start must not reach the game (pause menu)
             // in the frames before the plugin sees it, so only the protagonist's controller is passed on.
+            // With the keyboard route every controller is a spare one (a stray mouse click used to reopen this gap).
+            const std::uint32_t own = route >= coop_input::Route::Controller1
+                ? static_cast<std::uint32_t>(route) - static_cast<std::uint32_t>(coop_input::Route::Controller1) : 4u;
             bool spareController = false;
-            if (route >= coop_input::Route::Controller1) {
-                const auto own = static_cast<std::uint32_t>(route) - static_cast<std::uint32_t>(coop_input::Route::Controller1);
-                for (std::uint32_t pad = 0; pad < 4; ++pad) spareController |= pad != own && padConnected[pad];
-            }
+            for (std::uint32_t pad = 0; pad < 4; ++pad) spareController |= pad != own && padConnected[pad];
             const bool solo = clones.empty() && pendingSpawns.empty() && !muteForMenu && !g_demoTarget && !spareController;
             inputBridge.SetRoute(solo ? coop_input::Route::Legacy : route);
         }
