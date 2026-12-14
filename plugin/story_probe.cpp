@@ -2074,6 +2074,11 @@ bool refresh_walk_task(const CloneSlot& clone, float heading, float pace, std::u
         std::fabs(pace - clone.lastWalkPace) > 0.20f)) || elapsed >= 450;
 }
 
+// A walk task replaces TASK_JUMP, so movement waits until the jump, vault or climb has ended.
+bool jump_still_running(std::uint64_t sinceJump, bool airborne) {
+    return sinceJump < 350 || (airborne && sinceJump < 2000);
+}
+
 Vec3 spot_near_player(Ref player, bool hasForward, int cloneIdx) {
     Vec3 pos = A::GET_ENTITY_COORDS(player, true);
     if (!finite(pos)) return pos;
@@ -2165,6 +2170,9 @@ void run(void*) {
     const bool hasClearTaskImm  = has("CLEAR_PED_TASKS_IMMEDIATELY");
     const bool hasWalkTask      = has("TASK_GO_TO_COORD_ANY_MEANS");
     const bool hasJump          = has("TASK_JUMP");
+    const bool hasInAir         = has("IS_ENTITY_IN_AIR");
+    const bool hasClimbing      = has("IS_PED_CLIMBING");
+    const bool hasFalling       = has("IS_PED_FALLING");
     const bool hasInVeh         = has("IS_PED_IN_ANY_VEHICLE");
     const bool hasGetVehUsing   = has("GET_VEHICLE_PED_IS_USING");
     const bool hasEnterVeh      = has("TASK_ENTER_VEHICLE");
@@ -4444,7 +4452,15 @@ void run(void*) {
                 A::TASK_JUMP(c.actor, false);
                 continue;
             }
-            if (c.lastJumpMs && tNow - c.lastJumpMs < 350) continue;
+            if (c.lastJumpMs) {
+                const auto since = tNow - c.lastJumpMs;
+                const bool airborne = since < 2000 &&
+                    ((hasInAir && A::IS_ENTITY_IN_AIR(c.actor)) ||
+                     (hasClimbing && A::IS_PED_CLIMBING(c.actor)) ||
+                     (hasFalling && A::IS_PED_FALLING(c.actor)));
+                if (jump_still_running(since, airborne)) continue;
+                if (since < 2600) c.lastJumpMs = tNow - 2600; // ended: query the natives only once
+            }
 
             const float inputMag = std::min(1.0f, std::hypot(in.moveFwd, in.moveRight));
             if (inputMag > 0.08f && finite(cpos)) {

@@ -54,6 +54,10 @@ void expect(bool condition, const char* failure) {
 }
 
 int main() {
+    expect(jump_still_running(200, false) && jump_still_running(1200, true),
+        "Movement must wait for the take-off and for as long as the clone is in the air or climbing.");
+    expect(!jump_still_running(400, false) && !jump_still_running(2000, true),
+        "Movement must resume after landing, and after two seconds at most.");
     expect(test_input_page(), "The plugin must use a supported, coherent host input page and update its route.");
     const auto pad = host_gamepad({0x0000800100ff1020, 0x7fff0000});
     expect(pad.wButtons == (kXInputLeftThumb | kXInputY) &&
