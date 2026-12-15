@@ -19,7 +19,7 @@ TwinPort 0.7.0 "Smart Combat" reworks the aim of players 2 to 4. It runs on VODK
 
 Known limitations
 
-- The aim was checked with virtual controllers, four players against waves of six armed enemies (passers-by made hostile by a test build) in an ordinary street, standing and on the move, not yet in a story mission.
+- The aim was checked with virtual controllers, four players against waves of six to twelve armed enemies (passers-by made hostile by a test build) in an ordinary street, standing and on the move, not yet in a story mission. The author played the release candidate with physical controllers before release.
 - The aim mode is one rule for players 2 to 4 together, not a choice per player.
 - The shot to the head over a low wall or a car, and a target picked by a flick kept while it is behind cover, were not singled out in a test run.
 - The aim was checked mostly within 25 m: beyond that, only a few shots were measured.
