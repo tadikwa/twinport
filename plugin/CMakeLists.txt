@@ -39,3 +39,13 @@ if(BUILD_TESTING)
         add_test(NAME translations COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/../tools/i18n-check.py" --strict)
     endif()
 endif()
+
+# TwinPort second view (experimental): the viewer of the runner's shared frame.
+add_executable(twinport_second_view WIN32 ../viewer/second_view.cpp)
+target_compile_features(twinport_second_view PRIVATE cxx_std_17)
+target_link_libraries(twinport_second_view PRIVATE user32 gdi32 winmm shell32)
+if(BUILD_TESTING)
+    add_executable(frame_convert_test ../viewer/frame_convert_test.cpp)
+    target_compile_features(frame_convert_test PRIVATE cxx_std_17)
+    add_test(NAME frame_convert COMMAND frame_convert_test)
+endif()

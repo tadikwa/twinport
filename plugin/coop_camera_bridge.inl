@@ -73,12 +73,54 @@ std::atomic<bool> observedFrustumUpdate{false};
 std::atomic<bool> observedSceneUpdate{false};
 std::atomic<bool> observedControlHeadingOverride{false};
 
+// TwinPort, experimental: a second player's camera rendered on some ticks.
+// Only the render side (scene, frustum, viewport) takes its pose; gameplay
+// heading and locomotion keep the first player's camera. The runner is told
+// each such tick's view, so that its frame leaves through the second output.
+using TickView = void (*)(std::uint32_t);
+TickView tickView = nullptr;
+CoopCameraView secondView{};
+bool hasSecondView = false;
+std::uint64_t secondOnFrame = 0;
+std::uint32_t secondPeriod = 3;
+std::atomic<bool> observedSecondView{false};
+
 struct FrameView {
     CoopCameraView view;
     std::uint64_t generation;
     std::uint64_t frameNumber;
+    bool second;
 };
 thread_local const FrameView* currentFrame = nullptr;
+
+// The main viewport keeps the last frame's camera (pose at +0x830, lens at
+// +0x880, valid bit 0x08 at +0x8A0); ApplyView derives the motion vectors
+// and the motion blur from it. With alternating views that camera is the
+// other player's, so each view keeps its own and puts it back first.
+constexpr std::size_t kLastPoseOffset = 0x830;
+constexpr std::size_t kLastLensOffset = 0x880;
+constexpr std::size_t kLastFlagsOffset = 0x8A0;
+constexpr std::byte kLastValid{0x08};
+struct LastCamera {
+    std::byte pose[0x40];
+    std::byte lens[0x10];
+    bool valid;
+};
+LastCamera lastCamera[2]{};
+bool viewHistoryKnown = false;
+thread_local int currentHistory = -1; // 0 first view, 1 second, -1 no alternation
+// Diagnostic switch (VI_COOP_VIEW_HISTORY): 0 each view keeps its camera,
+// 1 one shared camera (the title's own behaviour), 2 a camera cut every frame.
+std::atomic<int> historyMode{0};
+float loggedMainFov = 0.0f;
+
+std::int32_t SetViewHistory(std::int32_t mode) {
+    if (mode < 0 || mode > 2) return SHVI_E_INVALID_ARG;
+    historyMode.store(mode, std::memory_order_relaxed);
+    static const char* const names[] = {"kept per view", "shared (title)", "cut every frame"};
+    SHVI_LOG("coop camera: last camera %s", names[mode]);
+    return SHVI_OK;
+}
 
 void ClearView() {
     hasRequestedView = false;
@@ -116,6 +158,33 @@ std::int32_t Publish(const CoopCameraView* view, CoopCameraView* rendered) {
     ReleaseSRWLockExclusive(&viewLock);
     if (!view) return SHVI_OK;
     return recentlyApplied ? kCoopViewApplied : SHVI_E_NOT_READY;
+}
+
+bool ValidView(const CoopCameraView& view) {
+    for (const auto& row : view.pose) {
+        for (float value : row) {
+            if (!std::isfinite(value)) return false;
+        }
+    }
+    const auto& position = view.pose[3];
+    return std::abs(position[0]) < 1000000.0f && std::abs(position[1]) < 1000000.0f &&
+           view.fovDegrees >= 30.0f && view.fovDegrees <= 90.0f;
+}
+
+// Sets (or with null clears) the second player's pose, rendered one tick in
+// `period` (2..8). Not ready without a runner that takes the second output.
+std::int32_t PublishSecond(const CoopCameraView* view, std::int32_t period) {
+    if (view && (!ValidView(*view) || period < 2 || period > 8)) return SHVI_E_INVALID_ARG;
+    if (!tickView) return SHVI_E_NOT_READY;
+    AcquireSRWLockExclusive(&viewLock);
+    if (view) {
+        secondView = *view;
+        secondPeriod = static_cast<std::uint32_t>(period);
+        secondOnFrame = gameplayFrame;
+    }
+    hasSecondView = view != nullptr;
+    ReleaseSRWLockExclusive(&viewLock);
+    return SHVI_OK;
 }
 
 void SetPose(EngineCameraPose& pose, const CoopCameraView& view) {
@@ -201,14 +270,49 @@ void BuildGameplayFrame() {
         ClearView();
     }
     const bool haveView = hasSceneView;
-    if (haveView) frame = {sceneView, generation, gameplayFrame};
+    if (haveView) frame = {sceneView, generation, gameplayFrame, false};
+    if (hasSecondView && gameplayFrame - secondOnFrame > kMaxFramesWithoutRequest) hasSecondView = false;
+    // The shared camera wins: the second view runs only with each player's own camera.
+    const bool secondOn = hasSecondView && !haveView && tickView;
+    const bool second = secondOn && gameplayFrame % secondPeriod == 0;
+    if (second) frame = {secondView, generation, gameplayFrame, true};
     ReleaseSRWLockExclusive(&viewLock);
 
+    if (secondOn) tickView(second ? 1u : 0u);
+    if (second && !observedSecondView.exchange(true, std::memory_order_relaxed)) {
+        SHVI_LOG("coop camera: second view rendered one tick in %u", secondPeriod);
+    }
     // Keep one pose per frame even when the script publishes a new one mid-frame.
     const auto* previousFrame = currentFrame;
-    currentFrame = haveView ? &frame : nullptr;
+    const int previousHistory = currentHistory;
+    currentFrame = haveView || second ? &frame : nullptr;
+    // Only this thread builds frames: a stale camera after a pause would be a false motion.
+    const int mode = historyMode.load(std::memory_order_relaxed);
+    if (!secondOn || mode == 1) lastCamera[0].valid = lastCamera[1].valid = false;
+    currentHistory = secondOn && viewHistoryKnown && mode != 1 ? (second ? 1 : 0) : -1;
     originalBuildFrame();
     currentFrame = previousFrame;
+    currentHistory = previousHistory;
+}
+
+void ApplyWithViewHistory(void* owner, const EngineCameraInput* input) {
+    if (currentHistory < 0) {
+        originalApply(owner, input);
+        return;
+    }
+    auto* bytes = static_cast<std::byte*>(owner);
+    auto& last = lastCamera[currentHistory];
+    if (last.valid && historyMode.load(std::memory_order_relaxed) != 2) {
+        std::memcpy(bytes + kLastPoseOffset, last.pose, sizeof(last.pose));
+        std::memcpy(bytes + kLastLensOffset, last.lens, sizeof(last.lens));
+        bytes[kLastFlagsOffset] |= kLastValid;
+    } else {
+        bytes[kLastFlagsOffset] &= ~kLastValid; // the title's camera cut: no motion from the other view
+    }
+    originalApply(owner, input);
+    std::memcpy(last.pose, bytes + kLastPoseOffset, sizeof(last.pose));
+    std::memcpy(last.lens, bytes + kLastLensOffset, sizeof(last.lens));
+    last.valid = (bytes[kLastFlagsOffset] & kLastValid) != std::byte{0};
 }
 
 void PrepareGameplayScene(const EngineCameraPose* pose, float fov, float lensScale, const RenderVector* focus) {
@@ -274,7 +378,12 @@ void ApplyGameplayView(void* owner, const EngineCameraInput* input) {
     }
 
     if (!currentFrame) {
-        originalApply(owner, input);
+        // The first player's lens comes from the game; the second one's from the script.
+        if (currentHistory == 0 && std::fabs(input->fovDegrees - loggedMainFov) > 2.0f) {
+            loggedMainFov = input->fovDegrees;
+            SHVI_LOG("coop camera: first view field of view %.1f degrees", loggedMainFov);
+        }
+        ApplyWithViewHistory(owner, input);
         return;
     }
 
@@ -283,7 +392,8 @@ void ApplyGameplayView(void* owner, const EngineCameraInput* input) {
     EngineCameraInput adjusted = *input;
     SetPose(adjusted.pose, currentFrame->view);
     adjusted.fovDegrees = currentFrame->view.fovDegrees;
-    originalApply(owner, &adjusted);
+    ApplyWithViewHistory(owner, &adjusted);
+    if (currentFrame->second) return;
 
     AcquireSRWLockExclusive(&viewLock);
     if (currentFrame->generation == generation &&
@@ -329,6 +439,14 @@ void Bind(EngineTable& table, std::uintptr_t base, std::size_t size) {
     }
 
     imageBase = base;
+    // ApplyView's reads of the last camera: lea r15,[rsi+830h] and test byte [rsi+8A0h],8.
+    constexpr std::uint8_t lastPoseLoad[]{0x4C, 0x8D, 0xBE, 0x30, 0x08, 0x00, 0x00};
+    constexpr std::uint8_t lastValidTest[]{0xF6, 0x86, 0xA0, 0x08, 0x00, 0x00, 0x08};
+    constexpr std::uint8_t lastLensStore[]{0xC5, 0xFB, 0x11, 0x86, 0x80, 0x08, 0x00, 0x00};
+    viewHistoryKnown = matches(kApplyViewRva + 0x45A, lastPoseLoad) && matches(kApplyViewRva + 0x4C6, lastValidTest) &&
+                       matches(kApplyViewRva + 0x5AE, lastLensStore);
+    SHVI_LOG("coop camera: last camera kept per view %s",
+             viewHistoryKnown ? "(motion vectors of each view)" : "unavailable, signature mismatch");
     const auto createHook = [base](std::uintptr_t rva, auto detour, auto& original) {
         void* trampoline = nullptr;
         const auto result = MH_CreateHook(reinterpret_cast<void*>(base + rva),
@@ -365,11 +483,17 @@ void Bind(EngineTable& table, std::uintptr_t base, std::size_t size) {
 
     table.Bind<std::int32_t(const CoopCameraView*, CoopCameraView*)>(
         EngineHash("VI_COOP_SCENE_CAMERA"), &Publish);
+    tickView = reinterpret_cast<TickView>(GetProcAddress(GetModuleHandleW(nullptr), "vodka_coop_tick_view"));
+    table.Bind<std::int32_t(const CoopCameraView*, std::int32_t)>(
+        EngineHash("VI_COOP_SECOND_VIEW"), &PublishSecond);
+    table.Bind<std::int32_t(std::int32_t)>(EngineHash("VI_COOP_VIEW_HISTORY"), &SetViewHistory);
+    SHVI_LOG("coop camera: second view output %s", tickView ? "available" : "not offered by this runner");
     SHVI_LOG("coop camera: scene camera, control heading and viewport hooks installed");
 }
 
 void Disable() {
     Publish(nullptr, nullptr);
+    if (tickView) PublishSecond(nullptr, 0);
     if (!imageBase) return;
     for (const auto rva : {kBuildFrameRva, kPrepareSceneRva, kBuildFrustumRva, kApplyViewRva,
                            kPublishSceneCameraRva, kUpdatePlayerControlCamRva}) {

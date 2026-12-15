@@ -1,0 +1,1008 @@
+diff --git a/apps/larp/build.rs b/apps/larp/build.rs
+index a12cca6..da11201 100644
+--- a/apps/larp/build.rs
++++ b/apps/larp/build.rs
+@@ -37,6 +37,8 @@ fn main() {
+         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
+         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
+         println!("cargo:rustc-link-arg-bins=/EXPORT:vodka_coop_world_ready");
++        println!("cargo:rustc-link-arg-bins=/EXPORT:vodka_coop_tick_view");
++        println!("cargo:rustc-link-arg-bins=/EXPORT:vodka_coop_split_layout");
+     }
+     replacements();
+     build_id();
+diff --git a/apps/larp/src/heap_events.rs b/apps/larp/src/heap_events.rs
+index 8a14a5a..6bdc435 100644
+--- a/apps/larp/src/heap_events.rs
++++ b/apps/larp/src/heap_events.rs
+@@ -212,6 +212,7 @@ extern "system" fn flipping() -> u64 {
+     let original: extern "system" fn() -> u64 = unsafe { original(FLIP) };
+     // The tick's frame is built: its number goes to the render thread.
+     larp_hle::reflex::frame_built();
++    larp_hle::coopview::frame_built();
+     if !heapfeed::on() {
+         return original();
+     }
+diff --git a/apps/larp/src/hooks.rs b/apps/larp/src/hooks.rs
+index f0e4837..07a32bc 100644
+--- a/apps/larp/src/hooks.rs
++++ b/apps/larp/src/hooks.rs
+@@ -1262,6 +1262,7 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
+     // SAFETY: the function as it was.
+     let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(POST_FRAME_TOKEN.load(Ordering::Acquire)) };
+     larp_hle::reflex::frame_posted(token);
++    larp_hle::coopview::frame_posted(token);
+     larp_hle::dlss::render_frame_begins();
+     original(token)
+ }
+diff --git a/apps/larp/src/scripthook_host.rs b/apps/larp/src/scripthook_host.rs
+index ab44082..0f61a0f 100644
+--- a/apps/larp/src/scripthook_host.rs
++++ b/apps/larp/src/scripthook_host.rs
+@@ -90,6 +90,22 @@ pub extern "C" fn vodka_coop_world_ready() {
+     }
+ }
+ 
++/// TwinPort, experimental: the co-op script host names the view of the
++/// frame the update thread is building (0 the window's, 1 the second
++/// player's), from inside the game tick (`larp_gpu::coopview`).
++#[unsafe(no_mangle)]
++pub extern "C" fn vodka_coop_tick_view(view: u32) {
++    larp_hle::coopview::tick_view(if view == 1 { larp_hle::coopview::SECOND } else { larp_hle::coopview::MAIN });
++}
++
++/// TwinPort, experimental: how the co-op script shows the second view (0
++/// a separate viewer, 1 split top and bottom, 2 side by side), and whether
++/// each view keeps its DLSS history (`larp_gpu::coopview::set_layout`).
++#[unsafe(no_mangle)]
++pub extern "C" fn vodka_coop_split_layout(layout: u32, keep_history: u32) {
++    larp_hle::coopview::set_layout(u8::try_from(layout).unwrap_or(u8::MAX), keep_history != 0);
++}
++
+ /// A custom executable chosen in the VODKA launcher keeps the launcher's
+ /// environment. The portable script can still explicitly select Play or Solo.
+ pub(crate) fn configure_for_run() -> anyhow::Result<bool> {
+diff --git a/crates/larp-gpu/src/coopview.rs b/crates/larp-gpu/src/coopview.rs
+new file mode 100644
+index 0000000..1ea42d8
+--- /dev/null
++++ b/crates/larp-gpu/src/coopview.rs
+@@ -0,0 +1,669 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! TwinPort, experimental: the frames the game renders from the second
++//! player's camera.
++//!
++//! The co-op script host (ScriptHook VI's camera bridge) gives some game
++//! ticks the second camera's pose, for the render side alone, and says so
++//! through [`tick_view`] while the tick builds its frame. That tick's frame
++//! is followed as [`crate::reflex`] follows a frame number, without NVAPI:
++//! taken at the heap flip ([`frame_built`]), at the render thread's token
++//! item ([`frame_posted`]), at the origin event ([`submit_begin`]), and at
++//! the present ([`present_view`]). In split screen ([`set_layout`]) each
++//! present copies its frame's centre band into its player's half of a
++//! picture kept on the card ([`record_split`]), shown in the window: the
++//! other half keeps the other view's last frame. With [`VIEWER`] a
++//! second-view frame goes instead to a shared frame that another process
++//! reads (`Local\TwinPortSecondView`, [`publish`]).
++
++use std::cell::RefCell;
++use std::collections::VecDeque;
++use std::sync::Mutex;
++use std::sync::OnceLock;
++use std::sync::PoisonError;
++use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering, fence};
++
++use windows::Win32::Graphics::Direct3D12::*;
++use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
++
++/// The first player's view: the window's.
++pub const MAIN: u8 = 0;
++/// The second player's view: the shared frame.
++pub const SECOND: u8 = 1;
++const NONE: u8 = u8::MAX;
++
++/// Set the first time the script host names a tick's view.
++static ACTIVE: AtomicBool = AtomicBool::new(false);
++/// The view of the frame the update thread is building, for the next flip.
++static PENDING: AtomicU8 = AtomicU8::new(NONE);
++/// The view of the frame flipped and not yet begun by the render thread.
++static BUILT: AtomicU8 = AtomicU8::new(NONE);
++
++/// As [`crate::reflex`]: one present is in flight, so more posted frames
++/// than this are of items that never came to the origin event.
++const POSTED: usize = 4;
++
++struct Submitting {
++    posted: VecDeque<u8>,
++    current: Option<u8>,
++}
++
++static SUBMITTING: Mutex<Submitting> = Mutex::new(Submitting { posted: VecDeque::new(), current: None });
++
++fn submitting() -> std::sync::MutexGuard<'static, Submitting> {
++    SUBMITTING.lock().unwrap_or_else(PoisonError::into_inner)
++}
++
++/// How the second view is shown: [`VIEWER`] the shared frame (the first
++/// prototype), [`TOP_BOTTOM`] or [`SIDE_BY_SIDE`] split screen (each half
++/// the centre band of its view's frame), or [`SIDE_BY_SIDE_WHOLE`] and
++/// [`TOP_BOTTOM_WHOLE`]: each view's frame whole, with its own projection,
++/// in its half of a picture twice as wide or as tall (two 2560x1440 views
++/// fill a 5120x1440 screen).
++pub const VIEWER: u8 = 0;
++pub const TOP_BOTTOM: u8 = 1;
++pub const SIDE_BY_SIDE: u8 = 2;
++pub const SIDE_BY_SIDE_WHOLE: u8 = 3;
++pub const TOP_BOTTOM_WHOLE: u8 = 4;
++static LAYOUT: AtomicU8 = AtomicU8::new(VIEWER);
++/// Each view's DLSS history kept across the other view's frames, rather
++/// than started again at each frame while the views alternate.
++static KEEP_HISTORY: AtomicBool = AtomicBool::new(false);
++/// The view of the frame the render thread is recording.
++static RENDERING: AtomicU8 = AtomicU8::new(MAIN);
++/// The view of the frame being presented, and presents since the last
++/// second-view one (the split ends when the second player stops).
++static SHOWING: AtomicU8 = AtomicU8::new(MAIN);
++static SINCE_SECOND: AtomicU64 = AtomicU64::new(u64::MAX);
++/// Presents without a second-view frame after which the window is whole again.
++const SPLIT_LINGER: u64 = 30;
++
++/// The script host's choice of layout and DLSS history, once at its start.
++pub fn set_layout(layout: u8, keep_history: bool) {
++    let layout = if layout <= TOP_BOTTOM_WHOLE { layout } else { VIEWER };
++    LAYOUT.store(layout, Ordering::Relaxed);
++    KEEP_HISTORY.store(keep_history, Ordering::Relaxed);
++    tracing::info!(
++        layout,
++        keep_history,
++        "TwinPort second view: layout set (0 viewer, 1 top and bottom, 2 side by side, 3 and 4 the same with whole views)"
++    );
++}
++
++/// The layout shows each view's frame whole.
++pub(crate) fn whole(layout: u8) -> bool {
++    matches!(layout, SIDE_BY_SIDE_WHOLE | TOP_BOTTOM_WHOLE)
++}
++
++/// The window's picture for a present of a `frame`-sized frame: twice as
++/// wide or as tall when the split shows whole views, else the frame's size.
++pub(crate) fn picture(split: Option<(u8, u8)>, [width, height]: [u32; 2]) -> [u32; 2] {
++    match split {
++        Some((_, SIDE_BY_SIDE_WHOLE)) => [width * 2, height],
++        Some((_, TOP_BOTTOM_WHOLE)) => [width, height * 2],
++        _ => [width, height],
++    }
++}
++
++/// Whether the second view's frames are coming (the views alternate).
++fn alternating() -> bool {
++    ACTIVE.load(Ordering::Relaxed) && SINCE_SECOND.load(Ordering::Relaxed) <= SPLIT_LINGER
++}
++
++/// The present being recorded is split: its view and the layout.
++pub(crate) fn split() -> Option<(u8, u8)> {
++    let layout = LAYOUT.load(Ordering::Relaxed);
++    (layout != VIEWER && alternating()).then(|| (SHOWING.load(Ordering::Relaxed), layout))
++}
++
++/// A second-view frame is presented in the shared frame, not the window.
++pub(crate) fn diverted(view: u8) -> bool {
++    view == SECOND && LAYOUT.load(Ordering::Relaxed) == VIEWER
++}
++
++/// The view whose DLSS history the render thread's frame uses.
++pub(crate) fn rendering() -> u8 {
++    RENDERING.load(Ordering::Relaxed)
++}
++
++/// DLSS starts its history again at each frame while the views alternate,
++/// unless asked to keep one per view: the title's motion vectors go from
++/// the frame before, which is the other camera's (hypothesis, to measure).
++pub(crate) fn history_reset() -> bool {
++    alternating() && !KEEP_HISTORY.load(Ordering::Relaxed)
++}
++
++static DIVERTED: AtomicU64 = AtomicU64::new(0);
++static SHOWN: AtomicU64 = AtomicU64::new(0);
++static NOT_BEGUN: AtomicU64 = AtomicU64::new(0);
++static NOT_RUN: AtomicU64 = AtomicU64::new(0);
++static SHOWN_AGAIN: AtomicU64 = AtomicU64::new(0);
++static UNPUBLISHED: AtomicU64 = AtomicU64::new(0);
++
++/// The update thread builds a frame from view `view` ([`MAIN`] or
++/// [`SECOND`]); called by the script host inside the tick, before the frame
++/// is flipped.
++pub fn tick_view(view: u8) {
++    ACTIVE.store(true, Ordering::Relaxed);
++    PENDING.store(if view == SECOND { SECOND } else { MAIN }, Ordering::Relaxed);
++}
++
++/// The update thread flips the frame heaps. Only the first flip after a
++/// named view takes it.
++pub fn frame_built() {
++    if !ACTIVE.load(Ordering::Relaxed) {
++        return;
++    }
++    let view = PENDING.swap(NONE, Ordering::Relaxed);
++    if view != NONE && BUILT.swap(view, Ordering::Relaxed) != NONE {
++        NOT_BEGUN.fetch_add(1, Ordering::Relaxed);
++    }
++}
++
++/// The render thread posts a frame's token item (`token` 0: a new frame,
++/// whose item the submit thread runs as the origin event).
++pub fn frame_posted(token: u64) {
++    if !ACTIVE.load(Ordering::Relaxed) {
++        return;
++    }
++    let built = BUILT.swap(NONE, Ordering::Relaxed);
++    let view = if built == NONE || token != 0 { MAIN } else { built };
++    RENDERING.store(view, Ordering::Relaxed);
++    if token != 0 {
++        // A record shown again, with no origin event: presented as the main view.
++        SHOWN_AGAIN.fetch_add(1, Ordering::Relaxed);
++        return;
++    }
++    let mut submitting = submitting();
++    submitting.posted.push_back(view);
++    while submitting.posted.len() > POSTED {
++        submitting.posted.pop_front();
++        NOT_RUN.fetch_add(1, Ordering::Relaxed);
++    }
++}
++
++/// The submit thread begins a frame at the origin event.
++pub(crate) fn submit_begin() {
++    if !ACTIVE.load(Ordering::Relaxed) {
++        return;
++    }
++    let mut submitting = submitting();
++    let view = submitting.posted.pop_front().unwrap_or(MAIN);
++    submitting.current = Some(view);
++}
++
++/// The title presents: the view of the frame its submission ends.
++pub(crate) fn present_view() -> u8 {
++    if !ACTIVE.load(Ordering::Relaxed) {
++        return MAIN;
++    }
++    let view = submitting().current.take().unwrap_or(MAIN);
++    SHOWING.store(view, Ordering::Relaxed);
++    if view == SECOND {
++        SINCE_SECOND.store(0, Ordering::Relaxed);
++    } else {
++        let _ = SINCE_SECOND.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_add(1)));
++    }
++    timings().frame(view, std::time::Instant::now());
++    let count = if view == SECOND { &DIVERTED } else { &SHOWN }.fetch_add(1, Ordering::Relaxed) + 1;
++    if view == SECOND && count.is_power_of_two() && count >= 64 {
++        tracing::info!(
++            second = count,
++            main = SHOWN.load(Ordering::Relaxed),
++            not_begun = NOT_BEGUN.load(Ordering::Relaxed),
++            not_run = NOT_RUN.load(Ordering::Relaxed),
++            shown_again = SHOWN_AGAIN.load(Ordering::Relaxed),
++            unpublished = UNPUBLISHED.load(Ordering::Relaxed),
++            "TwinPort second view: frames so far"
++        );
++    }
++    view
++}
++
++/// Each view's present intervals, summed up in the log every few seconds.
++struct Timings {
++    last: [Option<std::time::Instant>; 2],
++    intervals: [Vec<f32>; 2],
++    since: Option<std::time::Instant>,
++}
++
++static TIMINGS: Mutex<Timings> =
++    Mutex::new(Timings { last: [None, None], intervals: [Vec::new(), Vec::new()], since: None });
++
++fn timings() -> std::sync::MutexGuard<'static, Timings> {
++    TIMINGS.lock().unwrap_or_else(PoisonError::into_inner)
++}
++
++impl Timings {
++    fn frame(&mut self, view: u8, now: std::time::Instant) {
++        let v = usize::from(view == SECOND);
++        if let Some(last) = self.last[v].replace(now) {
++            self.intervals[v].push(now.duration_since(last).as_secs_f32() * 1000.0);
++        }
++        let since = *self.since.get_or_insert(now);
++        if now.duration_since(since).as_secs() < 5 {
++            return;
++        }
++        self.since = Some(now);
++        let [main, second] = std::mem::take(&mut self.intervals).map(|mut i| summary(&mut i));
++        if second.is_none() {
++            return;
++        }
++        let show = |s: Option<Summary>| s.map_or_else(|| "none".to_owned(), |s| format!("{:.1} fps, {:.1} ms avg, {:.1} ms p99, {:.1} fps 1% low", s.fps, s.avg_ms, s.p99_ms, s.low_fps));
++        tracing::info!(first = %show(main), second = %show(second), layout = LAYOUT.load(Ordering::Relaxed), "TwinPort views: each player's frames, last 5 s");
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++struct Summary {
++    fps: f32,
++    avg_ms: f32,
++    p99_ms: f32,
++    /// The rate the slowest 1% of intervals would give.
++    low_fps: f32,
++}
++
++/// Frame rate, mean, 99th percentile and 1% low of present intervals in ms.
++fn summary(intervals: &mut [f32]) -> Option<Summary> {
++    if intervals.is_empty() {
++        return None;
++    }
++    intervals.sort_by(f32::total_cmp);
++    let total: f32 = intervals.iter().sum();
++    let avg_ms = total / intervals.len() as f32;
++    let p99_ms = intervals[(intervals.len() * 99).div_ceil(100) - 1];
++    let worst = &intervals[intervals.len() - intervals.len().div_ceil(100)..];
++    let low_ms = worst.iter().sum::<f32>() / worst.len() as f32;
++    Some(Summary { fps: 1000.0 / avg_ms, avg_ms, p99_ms, low_fps: 1000.0 / low_ms })
++}
++
++/// The centre band of a `width`×`height` frame of `view` that its half of
++/// the split picture shows (the frame's aspect is kept), and the corner of
++/// that half: the first player on top or on the left.
++pub(crate) fn split_region(view: u8, layout: u8, width: u32, height: u32) -> (D3D12_BOX, [u32; 2]) {
++    let second = view == SECOND;
++    if whole(layout) {
++        let all = D3D12_BOX { left: 0, top: 0, front: 0, right: width, bottom: height, back: 1 };
++        let at = match (second, layout) {
++            (false, _) => [0, 0],
++            (true, SIDE_BY_SIDE_WHOLE) => [width, 0],
++            (true, _) => [0, height],
++        };
++        return (all, at);
++    }
++    if layout == SIDE_BY_SIDE {
++        let half = width / 2;
++        let left = (width - half) / 2;
++        (D3D12_BOX { left, top: 0, front: 0, right: left + half, bottom: height, back: 1 }, [if second { width - half } else { 0 }, 0])
++    } else {
++        let half = height / 2;
++        let top = (height - half) / 2;
++        (D3D12_BOX { left: 0, top, front: 0, right: width, bottom: top + half, back: 1 }, [0, if second { height - half } else { 0 }])
++    }
++}
++
++thread_local! {
++    /// The present thread's split picture, kept on the card while the frame's size and format hold.
++    static COMPOSED: RefCell<Option<ID3D12Resource>> = const { RefCell::new(None) };
++}
++
++/// Records, on the present's list, the split picture into `back` (which is
++/// in the copy-destination state, `format`, the picture's size): `source`'s
++/// centre band, or with whole views all of it (in the copy-source state),
++/// into the half of `view`, then the whole picture. With whole views the
++/// `planes` laid over the frame (the title's interface) are drawn into that
++/// half too, so each half keeps its own. The picture is made at the first
++/// call and again for another size or format; the one it replaces is
++/// returned, to hold until the list has run. None when it could not be
++/// made: the caller copies `source` itself.
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn record_split(
++    host: &crate::host::Host,
++    list: &ID3D12GraphicsCommandList,
++    source: &ID3D12Resource,
++    back: &ID3D12Resource,
++    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
++    view: u8,
++    layout: u8,
++    planes: &[crate::dlssfg::Over],
++) -> Option<Option<ID3D12Resource>> {
++    // SAFETY: live textures.
++    let (desc, picture) = unsafe { (source.GetDesc(), back.GetDesc()) };
++    let mut replaced = None;
++    let composed = COMPOSED.with(|kept| {
++        let mut kept = kept.borrow_mut();
++        if let Some(have) = kept.as_ref() {
++            // SAFETY: a live texture.
++            let had = unsafe { have.GetDesc() };
++            if had.Width == picture.Width && had.Height == picture.Height && had.Format == format {
++                return Some(have.clone());
++            }
++        }
++        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
++        let made_desc = D3D12_RESOURCE_DESC {
++            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
++            Alignment: 0,
++            Width: picture.Width,
++            Height: picture.Height,
++            DepthOrArraySize: 1,
++            MipLevels: 1,
++            Format: format,
++            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
++            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
++        };
++        let mut made: Option<ID3D12Resource> = None;
++        // SAFETY: plain creation; a committed texture starts zeroed (black).
++        unsafe {
++            host.device
++                .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &made_desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut made)
++                .ok()?;
++        }
++        let made = made?;
++        crate::hostmem::committed(crate::hostmem::Pool::Diagnostics, &heap, &made);
++        tracing::info!(width = picture.Width, height = picture.Height, format = format.0, "TwinPort split screen: picture made on the card");
++        replaced = kept.replace(made.clone());
++        Some(made)
++    })?;
++    let (band, [x, y]) = split_region(view, layout, desc.Width as u32, desc.Height);
++    // SAFETY: an open list; live resources in the states named above.
++    unsafe {
++        let to = D3D12_TEXTURE_COPY_LOCATION {
++            pResource: std::mem::transmute_copy(&composed),
++            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
++        };
++        let from = D3D12_TEXTURE_COPY_LOCATION {
++            pResource: std::mem::transmute_copy(source),
++            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
++        };
++        list.CopyTextureRegion(&to, x, y, 0, &from, Some(&band));
++        let mut state = D3D12_RESOURCE_STATE_COPY_DEST;
++        if whole(layout) && !planes.is_empty() {
++            list.ResourceBarrier(&[crate::host::transition(&composed, state, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
++            state = D3D12_RESOURCE_STATE_RENDER_TARGET;
++            let half = [band.right - band.left, band.bottom - band.top];
++            for plane in planes {
++                crate::planes::record_at(host, list, &composed, [x, y], half, format, &plane.0.texture, plane.1, true);
++            }
++        }
++        list.ResourceBarrier(&[crate::host::transition(&composed, state, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
++        list.CopyResource(back, &composed);
++        list.ResourceBarrier(&[crate::host::transition(&composed, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
++    }
++    Some(replaced)
++}
++
++/// The fallback when the split picture could not be made: `source` (in
++/// the copy-source state) into the top left of `back` (copy destination),
++/// which may be larger.
++pub(crate) fn record_copy(list: &ID3D12GraphicsCommandList, source: &ID3D12Resource, back: &ID3D12Resource) {
++    // SAFETY: an open list; live resources in the states named above.
++    unsafe {
++        let to = D3D12_TEXTURE_COPY_LOCATION {
++            pResource: std::mem::transmute_copy(back),
++            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
++        };
++        let from = D3D12_TEXTURE_COPY_LOCATION {
++            pResource: std::mem::transmute_copy(source),
++            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
++        };
++        list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
++    }
++}
++
++thread_local! {
++    /// The present thread's readback buffer, kept while the size holds.
++    static READBACK: RefCell<Option<(ID3D12Resource, u64)>> = const { RefCell::new(None) };
++}
++
++/// Records a copy of subresource 0 of `texture` (in the copy-source state)
++/// into this thread's readback buffer.
++pub(crate) fn record_read_back(
++    device: &ID3D12Device,
++    list: &ID3D12GraphicsCommandList,
++    texture: &ID3D12Resource,
++) -> Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)> {
++    let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
++    let mut total = 0;
++    // SAFETY: a live texture; outputs for one subresource.
++    unsafe {
++        let desc = texture.GetDesc();
++        device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut footprint), None, None, Some(&mut total));
++    }
++    let buffer = READBACK.with(|kept| {
++        let mut kept = kept.borrow_mut();
++        if let Some((buffer, size)) = kept.as_ref()
++            && *size == total
++        {
++            return Some(buffer.clone());
++        }
++        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
++        let desc = D3D12_RESOURCE_DESC {
++            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
++            Width: total,
++            Height: 1,
++            DepthOrArraySize: 1,
++            MipLevels: 1,
++            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
++            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
++            ..Default::default()
++        };
++        let mut buffer: Option<ID3D12Resource> = None;
++        // SAFETY: plain creation.
++        unsafe {
++            device
++                .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer)
++                .ok()?;
++        }
++        let buffer = buffer?;
++        crate::hostmem::committed(crate::hostmem::Pool::Diagnostics, &heap, &buffer);
++        *kept = Some((buffer.clone(), total));
++        Some(buffer)
++    })?;
++    // SAFETY: an open list; locations naming live resources.
++    unsafe {
++        let to = D3D12_TEXTURE_COPY_LOCATION {
++            pResource: std::mem::transmute_copy(&buffer),
++            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
++        };
++        let from = D3D12_TEXTURE_COPY_LOCATION {
++            pResource: std::mem::transmute_copy(texture),
++            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
++        };
++        list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
++    }
++    Some((buffer, footprint))
++}
++
++/// The shared frame's name, header size and pixel capacity.
++pub const SHARED_NAME: &str = "Local\\TwinPortSecondView";
++pub const HEADER_BYTES: usize = 4096;
++pub const PIXEL_BYTES: usize = 64 << 20;
++pub const MAGIC: u32 = u32::from_le_bytes(*b"TPV1");
++
++/// At the start of the shared frame. `sequence` is odd while the frame is
++/// written (a seqlock): a reader copies, then checks it did not move.
++#[repr(C)]
++pub struct Header {
++    pub magic: u32,
++    pub version: u32,
++    pub sequence: AtomicU64,
++    /// The present's frame number (the window's counter).
++    pub frame: u64,
++    /// Second-view frames published since the start.
++    pub published: u64,
++    pub width: u32,
++    pub height: u32,
++    pub row_pitch: u32,
++    /// The picture's DXGI format.
++    pub format: u32,
++    /// Microseconds since the run began, when the frame was written.
++    pub written_us: u64,
++}
++const _: () = assert!(std::mem::size_of::<Header>() == 56);
++
++fn shared() -> Option<*mut u8> {
++    static VIEW: OnceLock<usize> = OnceLock::new();
++    let at = *VIEW.get_or_init(|| {
++        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
++        use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE};
++        let name: Vec<u16> = SHARED_NAME.encode_utf16().chain([0]).collect();
++        let size = (HEADER_BYTES + PIXEL_BYTES) as u64;
++        // SAFETY: a page-file mapping of our own; the name is terminated.
++        unsafe {
++            let mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, (size >> 32) as u32, size as u32, name.as_ptr());
++            if mapping.is_null() {
++                tracing::warn!("TwinPort second view: the shared frame could not be made");
++                return 0;
++            }
++            // The mapping stays for the run: its handle is never closed.
++            let view = MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0);
++            if view.Value.is_null() {
++                tracing::warn!("TwinPort second view: the shared frame could not be mapped");
++                return 0;
++            }
++            let header = &mut *(view.Value as *mut Header);
++            header.magic = MAGIC;
++            header.version = 1;
++            tracing::info!(name = SHARED_NAME, "TwinPort second view: the shared frame is open");
++            view.Value as usize
++        }
++    });
++    (at != 0).then_some(at as *mut u8)
++}
++
++/// Writes a frame read back by [`record_read_back`] (the copy has run) to
++/// the shared frame.
++pub(crate) fn publish(frame: u64, buffer: &ID3D12Resource, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT) {
++    static START: OnceLock<std::time::Instant> = OnceLock::new();
++    let f = footprint.Footprint;
++    // The last row ends at its width: the buffer may be shorter than the pitch times the rows.
++    // SAFETY: a live buffer.
++    let len = (f.RowPitch as usize * f.Height as usize).min(unsafe { buffer.GetDesc() }.Width as usize);
++    if len > PIXEL_BYTES {
++        if UNPUBLISHED.fetch_add(1, Ordering::Relaxed) == 0 {
++            tracing::warn!(width = f.Width, height = f.Height, "TwinPort second view: the picture is larger than the shared frame");
++        }
++        return;
++    }
++    let Some(base) = shared() else { return };
++    let mut data = std::ptr::null_mut();
++    // SAFETY: the copy has run (the list was waited for); the mapping spans
++    // the footprint's rows; the shared frame holds `PIXEL_BYTES` after its header.
++    unsafe {
++        if buffer.Map(0, Some(&D3D12_RANGE { Begin: 0, End: len }), Some(&mut data)).is_err() {
++            UNPUBLISHED.fetch_add(1, Ordering::Relaxed);
++            return;
++        }
++        let header = &mut *(base as *mut Header);
++        let sequence = header.sequence.load(Ordering::Relaxed);
++        header.sequence.store(sequence | 1, Ordering::Relaxed);
++        fence(Ordering::Release);
++        header.frame = frame;
++        header.published += 1;
++        header.width = f.Width;
++        header.height = f.Height;
++        header.row_pitch = f.RowPitch;
++        header.format = f.Format.0 as u32;
++        header.written_us = START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64;
++        std::ptr::copy_nonoverlapping(data.cast::<u8>(), base.add(HEADER_BYTES), len);
++        header.sequence.store((sequence | 1) + 1, Ordering::Release);
++        buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The viewer (`twinport/viewer/second_view.cpp`) reads these offsets.
++    #[test]
++    fn the_shared_header_keeps_its_layout() {
++        use std::mem::offset_of;
++        assert_eq!(
++            [offset_of!(Header, sequence), offset_of!(Header, frame), offset_of!(Header, published), offset_of!(Header, width),
++             offset_of!(Header, height), offset_of!(Header, row_pitch), offset_of!(Header, format), offset_of!(Header, written_us)],
++            [8, 16, 24, 32, 36, 40, 44, 48]
++        );
++        assert_eq!(MAGIC, 0x3156_5054);
++    }
++
++    #[test]
++    fn each_half_shows_the_centre_band_of_its_view() {
++        let (b, at) = split_region(SECOND, TOP_BOTTOM, 3840, 2160);
++        assert_eq!((b.left, b.top, b.right, b.bottom, at), (0, 540, 3840, 1620, [0, 1080]));
++        let (b, at) = split_region(MAIN, TOP_BOTTOM, 3840, 2160);
++        assert_eq!((b.top, b.bottom, at), (540, 1620, [0, 0]));
++        let (b, at) = split_region(SECOND, SIDE_BY_SIDE, 2560, 1440);
++        assert_eq!((b.left, b.top, b.right, b.bottom, at), (640, 0, 1920, 1440, [1280, 0]));
++        // Odd sizes: the band fits the frame and the half fits the picture.
++        let (b, at) = split_region(SECOND, TOP_BOTTOM, 1366, 767);
++        assert!(b.bottom <= 767 && at[1] + (b.bottom - b.top) == 767);
++    }
++
++    #[test]
++    fn whole_views_fill_a_picture_twice_as_large() {
++        // Two 2560x1440 views side by side on a 5120x1440 screen.
++        assert_eq!(picture(Some((MAIN, SIDE_BY_SIDE_WHOLE)), [2560, 1440]), [5120, 1440]);
++        assert_eq!(picture(Some((SECOND, TOP_BOTTOM_WHOLE)), [2560, 720]), [2560, 1440]);
++        assert_eq!(picture(Some((SECOND, SIDE_BY_SIDE)), [2560, 1440]), [2560, 1440]);
++        assert_eq!(picture(None, [2560, 1440]), [2560, 1440]);
++        let (b, at) = split_region(SECOND, SIDE_BY_SIDE_WHOLE, 2560, 1440);
++        assert_eq!((b.left, b.top, b.right, b.bottom, at), (0, 0, 2560, 1440, [2560, 0]));
++        let (b, at) = split_region(MAIN, SIDE_BY_SIDE_WHOLE, 2560, 1440);
++        assert_eq!((b.right, b.bottom, at), (2560, 1440, [0, 0]));
++        let (_, at) = split_region(SECOND, TOP_BOTTOM_WHOLE, 2560, 720);
++        assert_eq!(at, [0, 720]);
++        assert!(whole(SIDE_BY_SIDE_WHOLE) && whole(TOP_BOTTOM_WHOLE) && !whole(SIDE_BY_SIDE) && !whole(VIEWER));
++    }
++
++    #[test]
++    fn a_summary_gives_the_rate_and_the_slow_frames() {
++        assert_eq!(summary(&mut []), None);
++        let mut even = vec![33.3f32; 100];
++        let s = summary(&mut even).unwrap();
++        assert!((s.fps - 30.03).abs() < 0.1 && (s.low_fps - s.fps).abs() < 0.01);
++        // One frame in a hundred at 100 ms: the 1% low is 10 fps.
++        let mut once = vec![20.0f32; 99];
++        once.push(100.0);
++        let s = summary(&mut once).unwrap();
++        assert!((s.low_fps - 10.0).abs() < 0.01 && s.p99_ms == 20.0);
++    }
++
++    /// One test for the whole chain: the statics are shared.
++    #[test]
++    fn a_second_view_tick_reaches_its_present() {
++        assert_eq!(present_view(), MAIN, "nothing before the script host names a view");
++        // Tick A, then tick B: each flipped, posted and submitted in turn.
++        for view in [MAIN, SECOND, MAIN] {
++            tick_view(view);
++            frame_built();
++            frame_built(); // a second flip in the tick takes nothing
++            frame_posted(0);
++            submit_begin();
++            assert_eq!(present_view(), view);
++        }
++        // Two frames posted before the submit thread runs either.
++        tick_view(SECOND);
++        frame_built();
++        frame_posted(0);
++        tick_view(MAIN);
++        frame_built();
++        frame_posted(0);
++        submit_begin();
++        assert_eq!(present_view(), SECOND);
++        submit_begin();
++        assert_eq!(present_view(), MAIN);
++        // A record shown again is the main view; a present with no submission too.
++        tick_view(SECOND);
++        frame_built();
++        frame_posted(7);
++        assert_eq!(present_view(), MAIN);
++    }
++}
+diff --git a/crates/larp-gpu/src/dlss.rs b/crates/larp-gpu/src/dlss.rs
+index 63c4e82..a7f3d2e 100644
+--- a/crates/larp-gpu/src/dlss.rs
++++ b/crates/larp-gpu/src/dlss.rs
+@@ -962,6 +962,10 @@ struct Context {
+     feature: Mutex<FeatureSlot>,
+     rr_feature: Mutex<FeatureSlot>,
+     dispatches: AtomicU64,
++    /// TwinPort: the second player's view's own upscale history, and each
++    /// view's dispatches (`crate::coopview::rendering`).
++    second_feature: Mutex<FeatureSlot>,
++    view_dispatches: [AtomicU64; 2],
+     /// Made for FSR: the runtime's side ([`crate::fsr`]); none, for DLSS.
+     fsr: Option<crate::fsr::Context>,
+     /// Made for XeSS: the runtime's side ([`crate::xess`]).
+@@ -1113,6 +1117,8 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
+         max_upscale: [read(desc, 0x1C), read(desc, 0x20)],
+         feature: Mutex::default(),
+         rr_feature: Mutex::default(),
++        second_feature: Mutex::default(),
++        view_dispatches: [AtomicU64::new(0), AtomicU64::new(0)],
+         dispatches: AtomicU64::new(0),
+         fsr,
+         xess,
+@@ -1958,7 +1964,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+             if !crate::rr::ready() && release_idle(&ctx.rr_feature) {
+                 crate::rr::release_guides();
+             }
+-            let (feature, made) = ensure_feature(ngx, ctx, &ctx.feature, raw, render, request);
++            // TwinPort: one history per view (shortcut: Ray Reconstruction keeps one for both, add a slot if it is used in split screen).
++            let second = crate::coopview::rendering() == crate::coopview::SECOND;
++            let slot = if second { &ctx.second_feature } else { &ctx.feature };
++            let view_dispatch = ctx.view_dispatches[usize::from(second)].fetch_add(1, Relaxed) + 1;
++            let (feature, made) = ensure_feature(ngx, ctx, slot, raw, render, request);
+             let Some(feature) = feature else {
+                 if made {
+                     state.after_foreign(list);
+@@ -1967,11 +1977,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+             };
+             let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
+             crate::cardzones::own(list, "layer: DLSS upscale");
+-            let sr_reset = reset || crate::rr::switching(false);
++            let sr_reset = reset || crate::rr::switching(false) || crate::coopview::history_reset();
+             let sr_reactive = bias_mask::for_dispatch(false, reactive, None);
+             let result = {
+                 let _held = lock();
+-                evaluate_with_history(&feature.last_evaluated, dispatch, sr_reset, |reset| {
++                evaluate_with_history(&feature.last_evaluated, view_dispatch, sr_reset, |reset| {
+                     set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, reset);
+                     map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", sr_reactive.unwrap_or(std::ptr::null_mut()));
+                     // SAFETY: an open host list, a live feature and its map.
+diff --git a/crates/larp-gpu/src/frame.rs b/crates/larp-gpu/src/frame.rs
+index f70c950..0c8a1e8 100644
+--- a/crates/larp-gpu/src/frame.rs
++++ b/crates/larp-gpu/src/frame.rs
+@@ -294,6 +294,7 @@ pub(crate) extern "system" fn wait(
+         crate::cardmem::pressure_tick(frame);
+         crate::stall::start();
+         crate::reflex::submit_begin();
++        crate::coopview::submit_begin();
+         if !token.is_null() {
+             // SAFETY: checked non-null; the title passes its token.
+             unsafe { token.write(frame) };
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 71b32c3..2ffd557 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -15727,7 +15727,12 @@ impl Host {
+             .collect();
+         // The scene plane sets the presentation size. Overlay planes, including
+         // the Series S 4K UI, are sampled at that size when composed.
+-        let size @ [width, height] = [desc.Width as u32, desc.Height];
++        let frame_size = [desc.Width as u32, desc.Height];
++        // TwinPort split screen: with whole views the window's picture holds
++        // two frames, side by side or one above the other.
++        let split = crate::coopview::split();
++        let whole = split.is_some_and(|(_, layout)| crate::coopview::whole(layout));
++        let size @ [width, height] = crate::coopview::picture(split, frame_size);
+         if !over.is_empty() {
+             static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+             if !ONCE.swap(true, Ordering::Relaxed) {
+@@ -15816,7 +15821,8 @@ impl Host {
+         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
+         let xefg = crate::xefg::presents();
+         let dlssfg_t0 = std::time::Instant::now();
+-        let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
++        // Frame generation and Frame Warp work on the frame's size: not with whole views.
++        let dlssfg_presented = !xefg && !whole && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
+         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
+         if dlssfg_presented {
+             p.meter.frame(p.hwnd);
+@@ -15856,7 +15862,8 @@ impl Host {
+             crate::cardzones::layer(list, false, "layer: the present's copy");
+             // The picture: the first plane, then the others over it. With
+             // planes drawn, a saved frame is read from the picture.
+-            let drawn = !over.is_empty();
++            // With whole views the split picture draws them into the frame's half.
++            let drawn = !over.is_empty() && !whole;
+             let mut state = D3D12_RESOURCE_STATE_PRESENT;
+             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
+                 list.ResourceBarrier(&[transition(&back, *state, next)]);
+@@ -15867,7 +15874,7 @@ impl Host {
+             // scene before `planes::record` and `overlay::record` composite the
+             // HUD/UI unwarped on top.
+             let sl_warped = crate::dlssfg::take_streamline_warped();
+-            let direct_warped = if sl_warped.is_none() && !xefg && crate::framewarp::active() {
++            let direct_warped = if sl_warped.is_none() && !xefg && !whole && crate::framewarp::active() {
+                 crate::dlssfg::take_for_framewarp().and_then(|fw_in| {
+                     let mut work = crate::framewarp::WarpWork::default();
+                     let target = crate::framewarp::record_warp(
+@@ -15895,12 +15902,25 @@ impl Host {
+                 unread.extend(from);
+             }
+             crate::barriers::record_textures(list, &read);
+-            list.CopyResource(&back, copy_src);
++            // TwinPort split screen: this frame into its player's half of the picture.
++            let planes: &[crate::dlssfg::Over] = if whole { &laid } else { &[] };
++            match split.and_then(|(view, layout)| {
++                crate::coopview::record_split(self, list, copy_src, &back, format, view, layout, planes)
++            }) {
++                Some(replaced) => {
++                    if let Some(old) = replaced {
++                        copy.hold(Box::new(old));
++                    }
++                }
++                // shortcut: without the split picture a whole view shows alone, without its interface.
++                None if whole => crate::coopview::record_copy(list, copy_src, &back),
++                None => list.CopyResource(&back, copy_src),
++            }
+             if let Some(ref w) = sl_warped {
+                 copy.hold(Box::new(w.clone()));
+             }
+             if xefg {
+-                if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
++                if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, frame_size) {
+                     copy.hold(Box::new(inputs));
+                 }
+             }
+@@ -15987,6 +16007,32 @@ impl Host {
+         }
+     }
+ 
++    /// TwinPort: copies `shown`, a frame the game rendered from the second
++    /// player's camera, to the shared frame (`crate::coopview`) instead of
++    /// the window. Waits for the copy.
++    ///
++    /// shortcut: a read back through the CPU, waited for at each such
++    /// frame; a copy on the card to the encoder would not stall the frame.
++    pub(crate) fn read_view(&self, shown: &crate::resource::HostTexture, frame: u64) {
++        let _zone = larp_tracy::zone!("present: TwinPort second view read back");
++        let presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
++        // The present's own list: idle, as it is only sent waited for.
++        let Some(p) = presenter.as_ref() else { return };
++        let copy = &p.copy;
++        copy.reset();
++        copy.note_gpu_work();
++        let list = &copy.list;
++        let (read, unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
++        crate::barriers::record_textures(list, &read);
++        let back = crate::coopview::record_read_back(&self.device, list, &shown.texture);
++        crate::barriers::record_textures(list, &unread);
++        copy.close();
++        self.execute(&[copy]);
++        if let Some((buffer, footprint)) = back {
++            crate::coopview::publish(frame, &buffer, &footprint);
++        }
++    }
++
+     /// Graphics queue timestamp frequency in Hz for GPU timing passes (`framewarp`).
+     pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
+         // SAFETY: live graphics command queue.
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+index fe576dc..7aa8ad7 100644
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -104,6 +104,7 @@ pub mod query;
+ pub mod queue;
+ mod queues;
+ pub mod reflex;
++pub mod coopview;
+ pub mod streamline;
+ pub mod regions;
+ mod residency;
+diff --git a/crates/larp-gpu/src/planes.rs b/crates/larp-gpu/src/planes.rs
+index a645ee9..401d535 100644
+--- a/crates/larp-gpu/src/planes.rs
++++ b/crates/larp-gpu/src/planes.rs
+@@ -256,6 +256,23 @@ pub(crate) fn record(
+     plane: &ID3D12Resource,
+     viewed: DXGI_FORMAT,
+     blend: bool,
++) -> bool {
++    record_at(host, list, back, [0, 0], size, format, plane, viewed, blend)
++}
++
++/// As [`record`], over the `size` rectangle of `back` at `at` (TwinPort's
++/// whole-view split screen: one view's half of the picture).
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn record_at(
++    host: &crate::host::Host,
++    list: &ID3D12GraphicsCommandList,
++    back: &ID3D12Resource,
++    at: [u32; 2],
++    size: [u32; 2],
++    format: DXGI_FORMAT,
++    plane: &ID3D12Resource,
++    viewed: DXGI_FORMAT,
++    blend: bool,
+ ) -> bool {
+     let Some(pass) = pass(&host.device) else { return false };
+     let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
+@@ -286,14 +303,15 @@ pub(crate) fn record(
+         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
+         list.OMSetRenderTargets(1, Some(&target), false, None);
+         list.RSSetViewports(&[D3D12_VIEWPORT {
+-            TopLeftX: 0.0,
+-            TopLeftY: 0.0,
++            TopLeftX: at[0] as f32,
++            TopLeftY: at[1] as f32,
+             Width: size[0] as f32,
+             Height: size[1] as f32,
+             MinDepth: 0.0,
+             MaxDepth: 1.0,
+         }]);
+-        list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 }]);
++        let (left, top) = (at[0] as i32, at[1] as i32);
++        list.RSSetScissorRects(&[RECT { left, top, right: left + size[0] as i32, bottom: top + size[1] as i32 }]);
+         list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4));
+         list.DrawInstanced(3, 1, 0, 0);
+     }
+diff --git a/crates/larp-gpu/src/queue.rs b/crates/larp-gpu/src/queue.rs
+index 5be4776..0da85a1 100644
+--- a/crates/larp-gpu/src/queue.rs
++++ b/crates/larp-gpu/src/queue.rs
+@@ -1194,6 +1194,14 @@ extern "system" fn present(
+             if crate::capture::listed(frame) {
+                 tracing::debug!(frame, resource = ?resource, layouts = ?texture.layouts(), "present: a captured frame's picture");
+             }
++            // TwinPort: a frame rendered from the second player's camera
++            // goes to its half of the window (split screen, in `present`)
++            // or to the shared frame (`crate::coopview`).
++            if crate::coopview::diverted(crate::coopview::present_view()) {
++                let reflex = crate::reflex::present_begin();
++                host.read_view(&texture, frame);
++                crate::reflex::present_end(reflex);
++            } else {
+             // The remaining planes, laid over the base plane in order.
+             let over: Vec<_> = all
+                 .iter()
+@@ -1213,6 +1221,7 @@ extern "system" fn present(
+             blinks(frame, resource, shown);
+             #[cfg(not(feature = "diagnostics"))]
+             let _ = shown;
++            }
+         }
+     }
+     // Diagnostics: the pass recorder's frame, triggers and saves.
+diff --git a/crates/larp-hle/src/lib.rs b/crates/larp-hle/src/lib.rs
+index 213e889..5bf9f3d 100644
+--- a/crates/larp-hle/src/lib.rs
++++ b/crates/larp-hle/src/lib.rs
+@@ -43,6 +43,7 @@ pub use larp_gpu::console;
+ pub use larp_gpu::copyback;
+ pub use larp_gpu::descriptor::translate_as_host;
+ pub use larp_gpu::reflex;
++pub use larp_gpu::coopview;
+ pub use larp_gpu::nvprofile;
+ pub use modules::xmem::alias_pool_pages;
+ pub use larp_gpu::title_wc_heap;

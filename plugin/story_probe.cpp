@@ -908,6 +908,505 @@ struct CoopCamera {
     }
 };
 
+constexpr auto kPublishSecondView = shvi::sdk::EngineHash("VI_COOP_SECOND_VIEW");
+constexpr auto kViewHistory = shvi::sdk::EngineHash("VI_COOP_VIEW_HISTORY");
+
+// TwinPort, experimental: the second player's own camera, orbiting the first
+// clone. ScriptHook renders it on one game tick in `period` and the runner
+// shows those frames in the second player's half of the window (split
+// screen) or sends them to a separate viewer. The first player keeps the
+// game's own camera. Set TWINPORT_SECOND_VIEW=2..8, or write that number in
+// twinport-second-view.cfg at the package root, then optionally a layout
+// word (top-bottom, the default; side-by-side; viewer), whole (each view
+// rendered whole with its own projection, in its half of a window twice as
+// wide or as tall: "2 side-by-side whole" with the game at 2560x1440 fills
+// a 5120x1440 screen with two 16:9 views) and keep-history (each view keeps
+// its DLSS history instead of starting it again), e.g. "2 side-by-side".
+struct SecondView {
+    int period = 0;
+    bool supported = false;
+    bool running = false;
+    bool hasPose = false;
+    float yawRad = 0.0f;
+    float pitch = 0.22f;
+    float stickRight = 0.0f;
+    float stickUp = 0.0f;
+    bool stickFresh = false;
+    Vec3 lookAt{0, 0, 0};
+    Vec3 camPos{0, 0, 0};
+    std::int32_t lastResult = 0;
+    using SplitLayout = void (*)(unsigned, unsigned);
+    SplitLayout setLayout = nullptr;
+    unsigned layout = 1;  // 0 viewer, 1 top and bottom, 2 side by side
+    bool wholeViews = false;
+    bool keepHistory = false;
+
+    // The runner's layout: 3 and 4 are side by side and top and bottom with whole views.
+    unsigned runner_layout() const { return wholeViews && layout ? (layout == 2 ? 3u : 4u) : layout; }
+    bool layoutKeyWasDown = false;
+
+    void configure(bool engineHasIt) {
+        char value[8]{};
+        const auto length = GetEnvironmentVariableA("TWINPORT_SECOND_VIEW", value, sizeof(value));
+        int asked = length > 0 && length < sizeof(value) ? std::atoi(value) : 0;
+        // Or a file at the package root, for a launcher that does not pass the environment.
+        if (!asked) {
+            const auto root = coop_input::PackageRoot();
+            std::ifstream file(root.empty() ? std::filesystem::path{} : root / "twinport-second-view.cfg");
+            if (file) file >> asked;
+            for (std::string word; file >> word;) {
+                if (word == "viewer") layout = 0;
+                else if (word == "top-bottom") layout = 1;
+                else if (word == "side-by-side") layout = 2;
+                else if (word == "keep-history") keepHistory = true;
+                else if (word == "whole") wholeViews = true;
+                else if (word == "bench") bench.asked = true;
+            }
+        }
+        period = asked >= 2 && asked <= 8 ? asked : 0;
+        supported = engineHasIt;
+        if (period) {
+            setLayout = reinterpret_cast<SplitLayout>(
+                GetProcAddress(GetModuleHandleA(nullptr), "vodka_coop_split_layout"));
+            if (setLayout) setLayout(runner_layout(), keepHistory ? 1u : 0u);
+            char line[192];
+            std::snprintf(line, sizeof(line),
+                          "story_probe: TwinPort second view asked, one tick in %d, layout %u%s%s (%s, runner %s)", period,
+                          layout, wholeViews ? ", whole views" : "", keepHistory ? ", DLSS history kept" : "",
+                          supported ? "engine function present" : "engine function missing",
+                          setLayout ? "takes the layout" : "without layout");
+            shvi::api()->log(line);
+        }
+    }
+
+    bool on() const { return period != 0 && supported; }
+
+    // F11 swaps the split between top and bottom and side by side (F9 is
+    // VODKA's performance panel). For the image tests: Shift+F11 keeps or
+    // restarts each view's DLSS history, Ctrl+F11 cycles the title's last
+    // camera (kept per view, shared, cut every frame).
+    int cameraHistory = 0;
+    void poll_layout_key() {
+        const bool down = key_down(0x7A);  // VK_F11
+        if (down && !layoutKeyWasDown) {
+            char line[128];
+            if (key_down(0x11)) {
+                cameraHistory = (cameraHistory + 1) % 3;
+                const auto result = shvi::invoke<std::int32_t>(kViewHistory, static_cast<std::int32_t>(cameraHistory));
+                std::snprintf(line, sizeof(line), "story_probe: TwinPort last camera mode %d, result %d (Ctrl+F11)",
+                              cameraHistory, static_cast<int>(result));
+                shvi::api()->log(line);
+            } else if (setLayout && layout != 0) {
+                if (key_down(0x10)) keepHistory = !keepHistory;
+                else layout = layout == 1 ? 2 : 1;
+                setLayout(runner_layout(), keepHistory ? 1u : 0u);
+                std::snprintf(line, sizeof(line), "story_probe: TwinPort split %s%s, DLSS history %s (F11)",
+                              layout == 1 ? "top and bottom" : "side by side", wholeViews ? ", whole views" : "",
+                              keepHistory ? "kept per view" : "restarted every frame");
+                shvi::api()->log(line);
+            }
+        }
+        layoutKeyWasDown = down;
+    }
+
+    // The second player's sticks this tick (right stick orbits unless aiming).
+    void take_input(float right, float up, bool aiming) {
+        stickRight = aiming ? 0.0f : right;
+        stickUp = aiming ? 0.0f : up;
+        stickFresh = true;
+    }
+
+    void basis(float& fx, float& fy, float& rx, float& ry) const {
+        fx = -std::sin(yawRad);
+        fy = std::cos(yawRad);
+        rx = fy;
+        ry = -fx;
+    }
+
+    void update(Vec3 target, float headingDeg, bool hasHeading, float dt) {
+        if (!on() || !finite(target)) return;
+        if (!hasPose) {
+            yawRad = hasHeading && std::isfinite(headingDeg) ? wrap_rad(headingDeg * 0.0174532925f) : 0.0f;
+            lookAt = Vec3{target.x, target.y, target.z + 0.65f};
+            hasPose = true;
+        }
+        if (!stickFresh) stickRight = stickUp = 0.0f;
+        stickFresh = false;
+        yawRad = wrap_rad(yawRad - stickRight * 2.6f * dt);
+        pitch = clampf(pitch - stickUp * 1.6f * dt, -0.35f, 1.10f);
+        const Vec3 desired{target.x, target.y, target.z + 0.65f};
+        lookAt = lerp_vec3(lookAt, desired, 1.0f - std::exp(-12.0f * dt));
+        constexpr float kRadius = 4.6f;
+        const float horiz = kRadius * std::cos(pitch);
+        const float vert = kRadius * std::sin(pitch);
+        camPos = Vec3{lookAt.x + std::sin(yawRad) * horiz, lookAt.y - std::cos(yawRad) * horiz, lookAt.z + vert};
+        Vec3 forward, right, up;
+        if (!build_cam_basis_3d(camPos, lookAt, forward, right, up)) return;
+        publish(camPos, forward, right, up, 60.0f);
+    }
+
+    void publish(Vec3 pos, Vec3 forward, Vec3 right, Vec3 up, float fov) {
+        const CoopCameraView view{{{right.x, right.y, right.z, 0.0f},
+                                   {forward.x, forward.y, forward.z, 0.0f},
+                                   {up.x, up.y, up.z, 0.0f},
+                                   {pos.x, pos.y, pos.z, 1.0f}}, fov};
+        const auto result = shvi::invoke<std::int32_t>(kPublishSecondView, &view, static_cast<std::int32_t>(period));
+        if (result != lastResult) {
+            char line[96];
+            std::snprintf(line, sizeof(line), "story_probe: TwinPort second view publish result %d", static_cast<int>(result));
+            shvi::api()->log(line);
+            lastResult = result;
+        }
+        running = true;
+    }
+
+    void stop() {
+        if (!running) return;
+        shvi::invoke<std::int32_t>(kPublishSecondView, static_cast<const CoopCameraView*>(nullptr), std::int32_t{0});
+        running = false;
+        hasPose = false;
+        lastResult = 0;
+        shvi::api()->log("story_probe: TwinPort second view stopped");
+    }
+
+    // Image bench (cfg word "bench", with LARP_CAPTURE set): alone, pads left
+    // alone, one setting at a time, a second view made from the first
+    // player's own camera, and 8 frames captured per setting for
+    // tools/flicker-stats.py. Each phase checks its own capture (the runner
+    // took the request, 8 new frames are on disk, the camera kept still, no
+    // pad touched, no idle camera) and is tried twice before it is marked
+    // invalid or failed. A panel on screen says where the bench is; it is
+    // frozen while frames are taken. No second player can join meanwhile.
+    enum class BenchStage { Off, Wait, Settle, Capture, Collect, Done };
+    struct Bench {
+        bool asked = false;
+        BenchStage stage = BenchStage::Off;
+        int phase = 0;
+        int attempt = 0;
+        int valid = 0;
+        std::uint64_t stageMs = 0, lastMs = 0, scanMs = 0, pokeMs = 0;
+        std::filesystem::path folder;
+        std::vector<std::uint64_t> before;  // frame numbers on disk when the capture was asked
+        Vec3 cam0{}, rot0{};
+        float moved = 0.0f, turned = 0.0f;
+        bool idle = false, touched = false;
+        std::string note;          // the panel's last line
+        shvi::ui::DrawList hud;    // drawn every tick by the caller
+    } bench;
+
+    struct BenchPhase {
+        const char* name;
+        int view;    // 0 none, 1 same camera, 2 1.5 m aside and 15 degrees, 3 turned round
+        bool keep;   // DLSS history kept per view
+        int camera;  // title's last camera: 0 per view, 1 shared, 2 cut every frame
+    };
+    static constexpr BenchPhase kBenchPhases[] = {
+        {"solo-a", 0, false, 0},
+        {"mirror-reset", 1, false, 0},
+        {"mirror-keep", 1, true, 0},
+        {"near-reset", 2, false, 0},
+        {"near-keep", 2, true, 0},
+        {"near-keep-shared", 2, true, 1},
+        {"turned-reset", 3, false, 0},
+        {"turned-keep", 3, true, 0},
+        {"turned-keep-shared", 3, true, 1},
+        {"turned-keep-cut", 3, true, 2},
+        {"solo-b", 0, false, 0},
+    };
+    static constexpr int kBenchCount = static_cast<int>(std::size(kBenchPhases));
+    static constexpr std::uint64_t kBenchWaitMs = 20000, kBenchSettleMs = 3500, kBenchTakeMs = 3000,
+                                   kBenchCollectMs = 12000, kBenchFrames = 8;
+    static constexpr float kBenchMaxMoveM = 0.10f, kBenchMaxTurnDeg = 1.0f;
+
+    bool bench_active() const { return bench.asked && on() && bench.stage != BenchStage::Done; }
+
+    // Numbers n of the frame-<n>.png files in the folder, sorted.
+    static std::vector<std::uint64_t> frame_numbers(const std::filesystem::path& folder) {
+        std::vector<std::uint64_t> out;
+        try {
+            for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+                const auto name = entry.path().filename().string();
+                if (name.size() <= 10 || name.rfind("frame-", 0) != 0 || name.compare(name.size() - 4, 4, ".png") != 0)
+                    continue;
+                const auto digits = name.substr(6, name.size() - 10);
+                if (digits.size() < 19 && digits.find_first_not_of("0123456789") == std::string::npos)
+                    out.push_back(std::stoull(digits));
+            }
+        } catch (const std::exception&) {
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
+    // The longest run of consecutive numbers in `now` that were not in `before`.
+    static std::uint64_t new_run(const std::vector<std::uint64_t>& now, const std::vector<std::uint64_t>& before,
+                                 std::uint64_t& first, std::uint64_t& last) {
+        std::uint64_t best = 0, start = 0, prev = 0;
+        bool any = false;
+        first = last = 0;
+        for (const auto n : now) {
+            if (std::binary_search(before.begin(), before.end(), n)) continue;
+            if (!any || n != prev + 1) start = n;
+            any = true;
+            prev = n;
+            if (n - start + 1 > best) best = n - start + 1, first = start, last = n;
+        }
+        return best;
+    }
+
+    void bench_panel(const std::string& status, const std::string& detail, float progress, bool error) {
+        using Cmd = shvi::ui::DrawCmd;
+        constexpr float x = 0.015f, y = 0.03f, w = 0.25f, h = 0.125f;
+        const shvi::ui::Color accent = error ? shvi::ui::Color{235, 96, 84, 255} : shvi::ui::Color{218, 178, 96, 255};
+        auto& d = bench.hud;
+        d.clear();
+        d.push_back({Cmd::Rect, x, y, w, h, {13, 14, 18, 205}, {}});
+        d.push_back({Cmd::Rect, x, y, w, 0.0024f, accent, {}});
+        d.push_back({Cmd::Text, x + 0.01f, y + 0.012f, 0, 0, {250, 248, 242, 255}, "Banc d'image TwinPort", 0.35f,
+                     shvi::ui::font::Bold});
+        d.push_back({Cmd::Text, x + 0.01f, y + 0.043f, 0, 0, accent, status});
+        d.push_back({Cmd::Text, x + 0.01f, y + 0.072f, 0, 0, {170, 166, 156, 255}, detail, 0.30f});
+        const float bx = x + 0.01f, bw = w - 0.02f, by = y + 0.105f;
+        d.push_back({Cmd::Rect, bx, by, bw, 0.008f, {255, 255, 255, 40}, {}});
+        d.push_back({Cmd::Rect, bx, by, bw * clampf(progress, 0.0f, 1.0f), 0.008f, accent, {}});
+    }
+
+    std::string phase_title(const char* what) const {
+        char text[160];
+        std::snprintf(text, sizeof(text), "Phase %d/%d : %s \xE2\x80\x94 %s", bench.phase + 1, kBenchCount,
+                      kBenchPhases[bench.phase].name, what);
+        return text;
+    }
+
+    void bench_finish(const char* why) {
+        if (setLayout) setLayout(runner_layout(), keepHistory ? 1u : 0u);
+        shvi::invoke<std::int32_t>(kViewHistory, std::int32_t{0});
+        cameraHistory = 0;
+        stop();
+        bench.stage = BenchStage::Done;
+        char line[200];
+        if (why) {
+            std::snprintf(line, sizeof(line), "story_probe: TwinPort bench stopped: %s", why);
+            shvi::api()->log(line);
+            bench_panel("Banc impossible", why, 0.0f, true);
+            return;
+        }
+        std::ofstream(bench.folder / "bench-phases.txt", std::ios::app)
+            << "# done " << bench.valid << '/' << kBenchCount << " valid\n";
+        std::snprintf(line, sizeof(line), "story_probe: TwinPort bench done, %d/%d phases valid, settings back to the cfg",
+                      bench.valid, kBenchCount);
+        shvi::api()->log(line);
+        char status[96];
+        std::snprintf(status, sizeof(status), "Banc termin\xC3\xA9" " \xE2\x80\x94 %d/%d phases valides", bench.valid,
+                      kBenchCount);
+        bench_panel(status, "Fermez le jeu puis le lanceur : l'analyse se lance seule.", 1.0f,
+                    bench.valid < kBenchCount);
+    }
+
+    // One script tick alone (no clone). True while the bench drives the second view.
+    bool bench_step(std::uint64_t nowMs, bool canPoke, bool idleCamera, bool padTouched) {
+        auto& b = bench;
+        if (!b.asked || !period || b.stage == BenchStage::Done) return false;
+        char line[320];
+        const auto log = [&](const char* text) { shvi::api()->log(text); };
+        // A look input now and then: the title's idle camera stays away (as for the coop camera).
+        const auto poke = [&]() {
+            static bool left = false;
+            left = !left;
+            if (canPoke) A::SET_CONTROL_VALUE_NEXT_FRAME(0, 0xA987235Fu /* INPUT_LOOK_LR */, left ? -0.35f : 0.35f);
+            b.pokeMs = nowMs;
+        };
+        const auto enter = [&](BenchStage stage) { b.stage = stage, b.stageMs = nowMs; };
+        const auto settle = [&]() {
+            const auto& p = kBenchPhases[b.phase];
+            if (setLayout) setLayout(runner_layout(), p.keep ? 1u : 0u);
+            cameraHistory = p.camera;
+            shvi::invoke<std::int32_t>(kViewHistory, static_cast<std::int32_t>(p.camera));
+            poke();
+            enter(BenchStage::Settle);
+            std::snprintf(line, sizeof(line), "story_probe: TwinPort bench phase %d/%d %s, try %d", b.phase + 1,
+                          kBenchCount, p.name, b.attempt + 1);
+            log(line);
+        };
+
+        if (b.stage == BenchStage::Off) {
+            if (!supported) {
+                bench_finish("le jeu n'offre pas la seconde vue (fonction moteur absente).");
+                return false;
+            }
+            if (!setLayout) {
+                bench_finish("le runner ne prend pas la disposition (vodka_coop_split_layout absent).");
+                return false;
+            }
+            char value[520]{};
+            const auto length = GetEnvironmentVariableA("LARP_CAPTURE", value, sizeof(value));
+            if (!length || length >= sizeof(value)) {
+                bench_finish("LARP_CAPTURE absent : lancez le banc avec tools/bench-split.ps1.");
+                return false;
+            }
+            b.folder = value;
+            std::error_code ec;
+            if (!std::filesystem::is_directory(b.folder, ec)) {
+                bench_finish("le dossier LARP_CAPTURE n'existe pas.");
+                return false;
+            }
+            std::ofstream header(b.folder / "bench-phases.txt", std::ios::trunc);
+            header << "# idx name view keep camera status first last try idle moved_m turned_deg touched\n";
+            if (!header) {
+                bench_finish("bench-phases.txt ne peut pas \xC3\xAA" "tre \xC3\xA9" "crit.");
+                return false;
+            }
+            enter(BenchStage::Wait);
+            b.lastMs = nowMs;
+            log("story_probe: TwinPort bench: starts in 20 s, touch nothing");
+        }
+
+        // The game paused or was in a menu: the current step starts again.
+        if (nowMs - b.lastMs > 1000) {
+            b.note = "Reprise apr\xC3\xA8s une pause.";
+            if (b.stage == BenchStage::Wait) enter(BenchStage::Wait);
+            else settle();
+            log("story_probe: TwinPort bench paused, current step starts again");
+        }
+        b.lastMs = nowMs;
+
+        if (b.stage == BenchStage::Wait) {
+            if (padTouched) {
+                if (nowMs - b.stageMs > 500) log("story_probe: TwinPort bench: a pad was touched, the wait starts again");
+                enter(BenchStage::Wait);
+                b.note = "Manette touch\xC3\xA9" "e : compte \xC3\xA0" " rebours relanc\xC3\xA9.";
+            }
+            if (nowMs - b.pokeMs >= 5000) poke();
+            const auto left = (kBenchWaitMs - std::min(kBenchWaitMs, nowMs - b.stageMs) + 999) / 1000;
+            char status[96];
+            std::snprintf(status, sizeof(status), "D\xC3\xA9" "marrage dans %u s \xE2\x80\x94 posez la manette",
+                          static_cast<unsigned>(left));
+            bench_panel(status, b.note.empty() ? "Ne touchez plus \xC3\xA0" " rien jusqu'\xC3\xA0" " la fin du banc."
+                                               : b.note, 0.0f, false);
+            if (nowMs - b.stageMs < kBenchWaitMs) return false;
+            b.phase = b.attempt = 0;
+            b.note.clear();
+            settle();
+        }
+
+        const auto& p = kBenchPhases[b.phase];
+        const float base = static_cast<float>(b.phase) / kBenchCount, slice = 1.0f / kBenchCount;
+        const Vec3 cam = A::GET_GAMEPLAY_CAM_COORD();
+        const Vec3 rot = A::GET_GAMEPLAY_CAM_ROT(2);
+
+        if (b.stage == BenchStage::Settle) {
+            if (padTouched) {
+                b.stageMs = nowMs;
+                b.note = "Manette touch\xC3\xA9" "e : stabilisation relanc\xC3\xA9" "e.";
+            }
+            if (nowMs - b.pokeMs >= 5000) poke();
+            const float part = static_cast<float>(nowMs - b.stageMs) / kBenchSettleMs;
+            bench_panel(phase_title("stabilisation"),
+                        b.note.empty() ? std::string("Ne touchez \xC3\xA0" " rien.") : b.note,
+                        base + slice * 0.5f * clampf(part, 0.0f, 1.0f), false);
+            if (nowMs - b.stageMs >= kBenchSettleMs && finite(cam) && finite(rot)) {
+                b.before = frame_numbers(b.folder);
+                b.cam0 = cam, b.rot0 = rot;
+                b.moved = b.turned = 0.0f;
+                b.idle = b.touched = false;
+                std::ofstream request(b.folder / "now");
+                if (!request) {
+                    bench_finish("le fichier de demande de capture ne peut pas \xC3\xAA" "tre \xC3\xA9" "crit.");
+                    return false;
+                }
+                request.close();
+                enter(BenchStage::Capture);
+                // Frozen until the frames are on disk: the panel is the same in all of them.
+                bench_panel(phase_title("capture"), "Capture en cours, ne touchez \xC3\xA0" " rien.",
+                            base + slice * 0.6f, false);
+            }
+        } else {
+            // Capture and collect: how far the camera went since the request.
+            if (finite(cam) && finite(rot)) {
+                const float dx = cam.x - b.cam0.x, dy = cam.y - b.cam0.y, dz = cam.z - b.cam0.z;
+                b.moved = std::max(b.moved, std::sqrt(dx * dx + dy * dy + dz * dz));
+                const float turn = std::max({std::fabs(std::remainder(rot.x - b.rot0.x, 360.0f)),
+                                             std::fabs(std::remainder(rot.z - b.rot0.z, 360.0f))});
+                b.turned = std::max(b.turned, turn);
+            }
+            b.idle = b.idle || (idleCamera && A::IS_CINEMATIC_IDLE_CAM_RENDERING());
+            b.touched = b.touched || padTouched;
+            std::error_code ec;
+            if (b.stage == BenchStage::Capture && !std::filesystem::exists(b.folder / "now", ec)) {
+                enter(BenchStage::Collect);
+                b.scanMs = 0;
+            }
+            bool over = false, taken = b.stage == BenchStage::Collect;
+            std::uint64_t first = 0, last = 0, count = 0;
+            if (b.stage == BenchStage::Capture && nowMs - b.stageMs >= kBenchTakeMs) {
+                std::filesystem::remove(b.folder / "now", ec);
+                over = true;
+            }
+            if (b.stage == BenchStage::Collect && nowMs - b.scanMs >= 500) {
+                b.scanMs = nowMs;
+                count = new_run(frame_numbers(b.folder), b.before, first, last);
+                over = count >= kBenchFrames || nowMs - b.stageMs >= kBenchCollectMs;
+            }
+            if (over) {
+                const bool still = b.moved < kBenchMaxMoveM && b.turned < kBenchMaxTurnDeg;
+                const bool complete = count >= kBenchFrames;
+                const bool ok = complete && still && !b.idle && !b.touched;
+                const char* status = ok ? "ok" : complete ? "invalid" : "failed";
+                std::ofstream(b.folder / "bench-phases.txt", std::ios::app)
+                    << b.phase << ' ' << p.name << ' ' << p.view << ' ' << p.keep << ' ' << p.camera << ' ' << status
+                    << ' ' << first << ' ' << last << ' ' << b.attempt + 1 << ' ' << b.idle << ' ' << b.moved << ' '
+                    << b.turned << ' ' << b.touched << '\n';
+                std::string why;
+                if (!taken) why = "le runner n'a pas pris la demande de capture";
+                else if (!complete) why = "moins de 8 images enregistr\xC3\xA9" "es";
+                else if (b.touched) why = "manette touch\xC3\xA9" "e";
+                else if (b.idle) why = "cam\xC3\xA9" "ra d'attente du jeu \xC3\xA0" " l'\xC3\xA9" "cran";
+                else if (!still) why = "cam\xC3\xA9" "ra d\xC3\xA9" "plac\xC3\xA9" "e";
+                std::snprintf(line, sizeof(line),
+                              "story_probe: TwinPort bench phase %d/%d %s: %s, frames %llu..%llu (%llu), moved %.3f m, "
+                              "turned %.2f deg, idle %d, touched %d%s%s",
+                              b.phase + 1, kBenchCount, p.name, status, static_cast<unsigned long long>(first),
+                              static_cast<unsigned long long>(last), static_cast<unsigned long long>(count), b.moved,
+                              b.turned, b.idle ? 1 : 0, b.touched ? 1 : 0, why.empty() ? "" : ": ", why.c_str());
+                log(line);
+                if (ok) ++b.valid;
+                if (!ok && b.attempt == 0) {
+                    b.attempt = 1;
+                    b.note = "Essai 2/2 : " + why + ".";
+                    settle();
+                } else {
+                    b.note = ok ? std::string() : std::string("Phase pr\xC3\xA9" "c\xC3\xA9" "dente non valide : ") + why + ".";
+                    b.attempt = 0;
+                    if (++b.phase >= kBenchCount) {
+                        bench_finish(nullptr);
+                        return false;
+                    }
+                    settle();
+                }
+            }
+        }
+
+        const auto& now = kBenchPhases[b.phase];
+        if (now.view == 0) {
+            stop();
+            return true;
+        }
+        if (!finite(cam) || !finite(rot)) return true;
+        const float yaw = (rot.z + (now.view == 2 ? 15.0f : now.view == 3 ? 180.0f : 0.0f)) * 0.0174532925f;
+        const float pitch = rot.x * 0.0174532925f;
+        const Vec3 look{-std::sin(yaw) * std::cos(pitch), std::cos(yaw) * std::cos(pitch), std::sin(pitch)};
+        Vec3 pos = cam;
+        if (now.view == 2) {
+            pos.x += std::cos(rot.z * 0.0174532925f) * 1.5f;
+            pos.y += std::sin(rot.z * 0.0174532925f) * 1.5f;
+        }
+        Vec3 forward, right, up;
+        if (!build_cam_basis_3d(pos, Vec3{pos.x + look.x, pos.y + look.y, pos.z + look.z}, forward, right, up)) return true;
+        publish(pos, forward, right, up, A::GET_GAMEPLAY_CAM_FOV());
+        return true;
+    }
+};
+
 // Build exact 3D camera basis from (lookTarget - camPos)
 bool build_cam_basis_3d(Vec3 camPos, Vec3 lookTarget, Vec3& outFwd, Vec3& outRight, Vec3& outUp) {
     Vec3 look{lookTarget.x - camPos.x, lookTarget.y - camPos.y, lookTarget.z - camPos.z};
@@ -1524,6 +2023,17 @@ bool keyboard_gameplay_active() {
            key_down(kVkSpace) || key_down(kVkLShift) || key_down(kVkF) ||
            key_down(kVkLButton) || key_down(kVkRButton) || key_down(kVkTab) ||
            key_down('E') || key_down('R');
+}
+
+// Any button, trigger or stick past its dead zone on a connected pad (the image bench waits for none).
+bool pad_touched(const XInputState padStates[4], const bool padConnected[4]) {
+    for (int s = 0; s < 4; ++s) {
+        const auto& g = padStates[s].Gamepad;
+        if (padConnected[s] && (g.wButtons || g.bLeftTrigger > 40 || g.bRightTrigger > 40 || std::abs(g.sThumbLX) > 9000 ||
+                                std::abs(g.sThumbLY) > 9000 || std::abs(g.sThumbRX) > 9000 || std::abs(g.sThumbRY) > 9000))
+            return true;
+    }
+    return false;
 }
 
 bool pad_gameplay_active(InputDevice dev, const XInputState padStates[4], const bool padConnected[4]) {
@@ -2819,6 +3329,7 @@ void run(void*) {
     const bool hasIdleCamera    = has("IS_CINEMATIC_IDLE_CAM_RENDERING");
     const bool hasScreenFade    = has("IS_SCREEN_FADED_IN");
     const bool hasHeading       = has("SET_ENTITY_HEADING");
+    const bool hasGetHeading    = has("GET_ENTITY_HEADING");
     const bool hasDesHeading    = has("SET_PED_DESIRED_HEADING");
     const bool hasDesBlend      = has("SET_PED_DESIRED_MOVE_BLEND_RATIO");
     const bool hasMoveRate      = has("SET_PED_MOVE_RATE_OVERRIDE");
@@ -2955,6 +3466,8 @@ void run(void*) {
 
     CoopCamera coopCam;
     coopCam.supported = hasCamCoord && hasGameplayView && api->native_exists(kPublishCoopView);
+    SecondView secondView;
+    secondView.configure(api->native_exists(kPublishSecondView));
 
     const auto rules_path = [] {
         const auto input = coop_input::PreferencesPath();
@@ -3150,6 +3663,12 @@ void run(void*) {
     const auto request_create = [&](std::size_t slotId) {
         if (slotId >= kMaxClones || find_active_clone(clones, slotId) != clones.end() ||
             find_pending_clone(slotId) != pendingSpawns.end()) return false;
+        // The image bench measures one player alone: nobody joins until it ends.
+        if (secondView.bench_active()) {
+            set_status("Image bench running: players can join once it ends");
+            api->log("story_probe: TwinPort bench running, a player join was refused");
+            return false;
+        }
         PendingSpawn spawn{};
         spawn.slotId = slotId;
         pendingSpawns.push_back(std::move(spawn));
@@ -3236,7 +3755,8 @@ void run(void*) {
                                                         : "story_probe: Ctrl+6 ready (keyboard polling)");
 
     while (true) {
-        api->script_wait((!pendingSpawns.empty() || !clones.empty() || coopCam.active || menu.IsOpen()) ? 0 : 30);
+        api->script_wait((!pendingSpawns.empty() || !clones.empty() || coopCam.active || menu.IsOpen() ||
+                          secondView.bench.asked) ? 0 : 30);
 
         std::uint64_t tNow = now_ms();
         float dt = static_cast<float>(tNow - lastTickMs) / 1000.0f;
@@ -3256,6 +3776,7 @@ void run(void*) {
             release_protected_drivers();
             primaryEnterWasDown = false;
             if (coopCam.active) coopCam.disable();
+            secondView.stop();
             coopCamPausedForVeh = false;
             nextCameraAttemptMs = 0;
             continue;
@@ -4361,11 +4882,14 @@ void run(void*) {
             }
         }
 
+        if (menuAvailable && !secondView.bench.hud.empty()) shvi::ui::Submit(menuRenderer, secondView.bench.hud);
         if (clones.empty()) {
             release_protected_drivers();
             passengerEntry.redirect(false);
             passengerEntry.take_request();
             if (coopCam.active) coopCam.disable();
+            if (!secondView.bench_step(tNow, hasSetCtrlVal, hasIdleCamera, pad_touched(padStates, padConnected)))
+                secondView.stop();
             coopCamPausedForVeh = false;
             nextCameraAttemptMs = 0;
             continue;
@@ -4566,6 +5090,7 @@ void run(void*) {
         const bool gameplayView = hasGameplayView && A::IS_GAMEPLAY_CAM_RENDERING();
         const bool cinematicView = (hasCinematicView && A::IS_CINEMATIC_CAM_RENDERING()) ||
             (hasIdleCamera && A::IS_CINEMATIC_IDLE_CAM_RENDERING());
+        // With the second view each player keeps a camera of their own: no shared camera.
         // Player 1 aims with the game's own aim. The game aims from its own camera, so while it is up the screen
         // shows that camera: stance, crosshair and bullets agree, as in solo. The shared camera comes back after.
         // The aim button with a gun in hand also counts: the aim camera alone flickers while the gun comes up,
@@ -4620,7 +5145,7 @@ void run(void*) {
             }
         }
 #endif
-        const bool useDynamicCamera = dynamicCameraSelected && !pauseForVehicle && groupPositions.size() >= 2 &&
+        const bool useDynamicCamera = !secondView.on() && dynamicCameraSelected && !pauseForVehicle && groupPositions.size() >= 2 &&
             !p1NativeAim && (gameplayView || cinematicView) && (!hasScreenFade || A::IS_SCREEN_FADED_IN());
         if (coopCam.active && !useDynamicCamera) {
             coopCam.disable();
@@ -5124,6 +5649,14 @@ void run(void*) {
                 in.aim = false;
                 in.fire = false;
             }
+            // TwinPort second view: the first clone moves and aims relative to its
+            // player's own camera. These shadow the shared basis for this clone only.
+            float ownFx = camFx, ownFy = camFy, ownRx = camRx, ownRy = camRy;
+            if (secondView.on() && i == 0) {
+                secondView.take_input(in.aimRight, in.aimUp, in.aim);
+                secondView.basis(ownFx, ownFy, ownRx, ownRy);
+            }
+            const float camFx = ownFx, camFy = ownFy, camRx = ownRx, camRy = ownRy;
             // Never let native AI start autonomous combat or fleeing on a clone when its player isn't aiming/firing
             if (!inVeh && !in.aim && !in.fire && !valid(c.targetVeh) &&
                 ((hasInCombat && A::IS_PED_IN_COMBAT(c.actor, Ref{})) ||
@@ -5644,6 +6177,16 @@ void run(void*) {
                 for (const auto& c : clones) if (c.slotId == s) owner = c.actor;
                 if (rules.markers && valid(owner) && A::DOES_ENTITY_EXIST(owner)) update_team_blip(teamBlips[s], owner, kBlipStyles[s]);
                 else if (teamBlips[s].id) remove_team_blip(teamBlips[s]);
+            }
+        }
+
+        if (secondView.on()) {
+            secondView.poll_layout_key();
+            if (!clones[0].isDowned && valid(clones[0].actor)) {
+                secondView.update(clonePositions[0], hasGetHeading ? A::GET_ENTITY_HEADING(clones[0].actor) : 0.0f,
+                                  hasGetHeading, dt);
+            } else {
+                secondView.stop();
             }
         }
 
