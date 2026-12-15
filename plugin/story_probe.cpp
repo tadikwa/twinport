@@ -940,6 +940,9 @@ struct SecondView {
     unsigned layout = 1;  // 0 viewer, 1 top and bottom, 2 side by side
     bool wholeViews = false;
     bool keepHistory = false;
+    // TwinPort Labs (R1): the runner keeps each view's state on the card apart.
+    bool swapState = false;
+    unsigned runner_flags(bool keep) const { return (keep ? 1u : 0u) | (swapState ? 2u : 0u); }
 
     // The runner's layout: 3 and 4 are side by side and top and bottom with whole views.
     unsigned runner_layout() const { return wholeViews && layout ? (layout == 2 ? 3u : 4u) : layout; }
@@ -959,6 +962,7 @@ struct SecondView {
                 else if (word == "top-bottom") layout = 1;
                 else if (word == "side-by-side") layout = 2;
                 else if (word == "keep-history") keepHistory = true;
+                else if (word == "swap-state") swapState = true;
                 else if (word == "whole") wholeViews = true;
                 else if (word == "bench") bench.asked = true;
             }
@@ -968,11 +972,12 @@ struct SecondView {
         if (period) {
             setLayout = reinterpret_cast<SplitLayout>(
                 GetProcAddress(GetModuleHandleA(nullptr), "vodka_coop_split_layout"));
-            if (setLayout) setLayout(runner_layout(), keepHistory ? 1u : 0u);
-            char line[192];
+            if (setLayout) setLayout(runner_layout(), runner_flags(keepHistory));
+            char line[256];
             std::snprintf(line, sizeof(line),
-                          "story_probe: TwinPort second view asked, one tick in %d, layout %u%s%s (%s, runner %s)", period,
+                          "story_probe: TwinPort second view asked, one tick in %d, layout %u%s%s%s (%s, runner %s)", period,
                           layout, wholeViews ? ", whole views" : "", keepHistory ? ", DLSS history kept" : "",
+                          swapState ? ", state swapped per view" : "",
                           supported ? "engine function present" : "engine function missing",
                           setLayout ? "takes the layout" : "without layout");
             shvi::api()->log(line);
@@ -996,10 +1001,16 @@ struct SecondView {
                 std::snprintf(line, sizeof(line), "story_probe: TwinPort last camera mode %d, result %d (Ctrl+F11)",
                               cameraHistory, static_cast<int>(result));
                 shvi::api()->log(line);
+            } else if (setLayout && key_down(0x12)) {  // Alt+F11: R1 on or off
+                swapState = !swapState;
+                setLayout(runner_layout(), runner_flags(keepHistory));
+                std::snprintf(line, sizeof(line), "story_probe: TwinPort state swap per view %s (Alt+F11)",
+                              swapState ? "on" : "off");
+                shvi::api()->log(line);
             } else if (setLayout && layout != 0) {
                 if (key_down(0x10)) keepHistory = !keepHistory;
                 else layout = layout == 1 ? 2 : 1;
-                setLayout(runner_layout(), keepHistory ? 1u : 0u);
+                setLayout(runner_layout(), runner_flags(keepHistory));
                 std::snprintf(line, sizeof(line), "story_probe: TwinPort split %s%s, DLSS history %s (F11)",
                               layout == 1 ? "top and bottom" : "side by side", wholeViews ? ", whole views" : "",
                               keepHistory ? "kept per view" : "restarted every frame");
@@ -1179,7 +1190,7 @@ struct SecondView {
     }
 
     void bench_finish(const char* why) {
-        if (setLayout) setLayout(runner_layout(), keepHistory ? 1u : 0u);
+        if (setLayout) setLayout(runner_layout(), runner_flags(keepHistory));
         shvi::invoke<std::int32_t>(kViewHistory, std::int32_t{0});
         cameraHistory = 0;
         stop();
@@ -1219,7 +1230,7 @@ struct SecondView {
         const auto enter = [&](BenchStage stage) { b.stage = stage, b.stageMs = nowMs; };
         const auto settle = [&]() {
             const auto& p = kBenchPhases[b.phase];
-            if (setLayout) setLayout(runner_layout(), p.keep ? 1u : 0u);
+            if (setLayout) setLayout(runner_layout(), runner_flags(p.keep));
             cameraHistory = p.camera;
             shvi::invoke<std::int32_t>(kViewHistory, static_cast<std::int32_t>(p.camera));
             poke();
