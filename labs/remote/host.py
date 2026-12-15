@@ -1,0 +1,393 @@
+"""TwinPort LAN proof of concept. No game, desktop capture or hardware codec."""
+import argparse
+import asyncio
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from functools import partial
+from ipaddress import IPv4Address, IPv4Network
+import json
+import logging
+import os
+from pathlib import Path
+import secrets
+import ssl
+import time
+
+from aiohttp import WSMsgType, web
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
+import aioice.ice
+
+from video import SeatVideo
+
+ROOT = Path(__file__).resolve().parent
+ZERO = {"axes": [0.0] * 4, "buttons": [0.0] * 17}
+STALE_SECONDS = 0.250
+RESERVE_SECONDS = 10
+MAX_SEQUENCE = 2 ** 32 - 1
+SUBNETS = tuple(map(IPv4Network, ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+LOG = logging.getLogger("twinport")
+
+
+def time_now():
+    return time.monotonic()
+
+
+def pad_state(message):
+    axes, buttons = message.get("axes"), message.get("buttons")
+    if not isinstance(axes, list) or not isinstance(buttons, list):
+        return None
+    if len(axes) != 4 or len(buttons) != 17:
+        return None
+    if any(type(x) not in (int, float) or not -1 <= x <= 1 for x in axes):
+        return None
+    if any(type(x) not in (int, float) or not 0 <= x <= 1 for x in buttons):
+        return None
+    return {"axes": axes, "buttons": buttons}
+
+
+@dataclass
+class Seat:
+    number: int
+    generation: int = 0
+    token: str = ""
+    ws: web.WebSocketResponse | None = None
+    peer: RTCPeerConnection | None = None
+    video: SeatVideo | None = None
+    reserve_until: float = 0.0
+    sequence: int = -1
+    lease: int = 0
+    last_input: float = 0.0
+    pad: dict = field(default_factory=lambda: ZERO)
+    active: bool = False
+    count: int = 0
+
+    def neutral(self, reason):
+        if self.active:
+            LOG.info("P%s neutralisé, %s, %s états acceptés", self.number, reason, self.count)
+            self.lease += 1
+        self.active = False
+        self.pad = ZERO
+
+    def release(self):
+        self.neutral("détachement")
+        self.ws = None
+        self.token = ""
+        self.reserve_until = 0.0
+
+    async def close_media(self):
+        peer, self.peer = self.peer, None
+        video, self.video = self.video, None
+        if video:
+            video.stop()
+        if peer:
+            await peer.close()
+
+
+class Host:
+    def __init__(self, code, name, port, network):
+        self.code = code
+        self.origin = f"https://{name}:{port}"
+        self.host = f"{name}:{port}"
+        self.network = network
+        self.seats = [Seat(n) for n in (2, 3, 4)]
+        self.failures = defaultdict(deque)
+        self.connections = set()
+
+    @web.middleware
+    async def guard(self, request, handler):
+        try:
+            local_client = IPv4Address(request.remote) in self.network
+        except (ValueError, TypeError):
+            local_client = False
+        if not local_client or request.host != self.host:
+            raise web.HTTPForbidden()
+        if request.path == "/connect" and request.headers.get("Origin") != self.origin:
+            raise web.HTTPForbidden()
+        response = await handler(request)
+        if not isinstance(response, web.WebSocketResponse):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; script-src 'self'; style-src 'self'; "
+                f"connect-src 'self' {self.origin.replace('https:', 'wss:')}; "
+                "base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+            )
+        return response
+
+    def app(self):
+        app = web.Application(middlewares=[self.guard], client_max_size=16_384)
+        for url, file, content_type in (
+            ("/", "index.html", "text/html"),
+            ("/ui.css", "ui.css", "text/css"),
+            ("/ui.js", "ui.js", "text/javascript"),
+        ):
+            app.router.add_get(url, partial(self.serve, file, content_type))
+        app.router.add_get("/connect", self.connect)
+        app.cleanup_ctx.append(self.lifecycle)
+        return app
+
+    async def serve(self, file, content_type, _request):
+        return web.Response(text=(ROOT / file).read_text(encoding="utf-8"), content_type=content_type)
+
+    async def lifecycle(self, _app):
+        worker = asyncio.create_task(self.watch_connections())
+        yield
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        for ws in list(self.connections):
+            await ws.close()
+        for seat in self.seats:
+            await seat.close_media()
+
+    async def watch_connections(self):
+        while True:
+            now = time_now()
+            for seat in self.seats:
+                if seat.active and now - seat.last_input >= STALE_SECONDS:
+                    seat.neutral("silence ≥250 ms")
+                if not seat.ws and seat.token and now >= seat.reserve_until:
+                    LOG.info("P%s, réservation expirée", seat.number)
+                    seat.release()
+            for ip, attempts in tuple(self.failures.items()):
+                while attempts and now - attempts[0] > 60:
+                    attempts.popleft()
+                if not attempts:
+                    del self.failures[ip]
+            await asyncio.sleep(.025)
+
+    def allocate(self, message, ip):
+        now = time_now()
+        token = message.get("resume")
+        if isinstance(token, str) and token.isascii() and 0 < len(token) <= 64:
+            for seat in self.seats:
+                if seat.token and secrets.compare_digest(seat.token, token):
+                    if seat.ws or now < seat.reserve_until:
+                        return seat, None
+            return None, "reprise_expirée"
+        attempts = self.failures.get(ip)
+        if attempts and len(attempts) >= 5:
+            return None, "réessayez_dans_une_minute"
+        code = message.get("code")
+        if not isinstance(code, str) or not (len(code) == 6 and code.isascii() and code.isdigit()
+                                               and secrets.compare_digest(code, self.code)):
+            self.failures[ip].append(now)
+            return None, "code_incorrect"
+        requested = message.get("seat", 0)
+        if type(requested) is not int or requested not in (0, 2, 3, 4):
+            return None, "slot_invalide"
+        for seat in self.seats:
+            if requested in (0, seat.number) and not seat.ws and (not seat.token or now >= seat.reserve_until):
+                return seat, None
+        return None, "slot_indisponible"
+
+    async def connect(self, request):
+        if len(self.connections) >= 12:
+            raise web.HTTPServiceUnavailable()
+        ws = web.WebSocketResponse(max_msg_size=16_384, heartbeat=5)
+        self.connections.add(ws)
+        seat = None
+        try:
+            await ws.prepare(request)
+            msg = await ws.receive(timeout=5)
+            data = self.parse(msg)
+            if data.get("type") != "join":
+                return ws
+            seat, error = self.allocate(data, request.remote)
+            if error:
+                await ws.send_json({"type": "error", "reason": error})
+                return ws
+            old = seat.ws
+            seat.neutral("changement de connexion")
+            seat.generation += 1
+            g = seat.generation
+            seat.token = secrets.token_urlsafe(24)
+            seat.ws = ws
+            seat.sequence = -1
+            seat.lease = 0
+            seat.count = 0
+            seat.last_input = 0.0
+            await seat.close_media()
+            if old:
+                await old.close(code=4001, message=b"seat resumed")
+            if seat.ws is not ws:
+                return ws
+            await ws.send_json({"type": "joined", "seat": seat.number, "generation": g, "lease": seat.lease,
+                                "resume": seat.token})
+            LOG.info("P%s appairé, génération %s", seat.number, g)
+            await self.read_commands(ws, seat, g)
+        except (asyncio.TimeoutError, ConnectionError):
+            pass
+        finally:
+            self.connections.discard(ws)
+            if seat and seat.ws is ws:
+                seat.neutral("connexion terminée")
+                seat.ws = None
+                seat.reserve_until = time_now() + RESERVE_SECONDS
+                await seat.close_media()
+                LOG.info("P%s déconnecté, réservation %s s", seat.number, RESERVE_SECONDS)
+            await ws.close()
+        return ws
+
+    @staticmethod
+    def parse(msg):
+        if msg.type == WSMsgType.TEXT:
+            try:
+                value = json.loads(msg.data)
+                if isinstance(value, dict):
+                    return value
+            except (ValueError, RecursionError):
+                pass
+        return {}
+
+    async def read_commands(self, ws, seat, generation):
+        last_ack = 0.0
+        job = None
+        try:
+            async for message in ws:
+                if seat.ws is not ws:
+                    break
+                msg = self.parse(message)
+                kind = msg.get("type")
+                if type(msg.get("generation")) is not int or msg["generation"] != generation:
+                    continue
+                if kind == "leave":
+                    seat.release()
+                    await seat.close_media()
+                    LOG.info("P%s libéré", seat.number)
+                    break
+                if kind == "neutral":
+                    if self.next_sequence(seat, msg):
+                        seat.neutral("manette absente ou page masquée")
+                        await self.ack(ws, seat)
+                elif kind == "input":
+                    state = pad_state(msg)
+                    now = time_now()
+                    if (state is None or type(msg.get("lease")) is not int or msg["lease"] != seat.lease
+                            or now - seat.last_input < .008 or not self.next_sequence(seat, msg)):
+                        continue
+                    seat.pad, seat.last_input = state, now
+                    if not seat.active:
+                        LOG.info("P%s reçoit les états de manette", seat.number)
+                    seat.active = True
+                    seat.count += 1
+                    if now - last_ack >= .08:
+                        await self.ack(ws, seat)
+                        last_ack = now
+                elif kind == "status":
+                    now = time_now()
+                    if now - last_ack >= .08:
+                        await self.ack(ws, seat)
+                        last_ack = now
+                elif kind == "offer" and (job is None or job.done()) and seat.peer is None:
+                    job = asyncio.create_task(self.negotiate(ws, seat, msg))
+        finally:
+            if job:
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+
+    async def negotiate(self, ws, seat, msg):
+        try:
+            async with asyncio.timeout(6):
+                await self.answer(ws, seat, msg)
+        except (ValueError, TypeError, AttributeError, IndexError, ConnectionError, asyncio.TimeoutError):
+            if seat.ws is ws:
+                await seat.close_media()
+                await ws.send_json({"type": "video_error"})
+
+    @staticmethod
+    def next_sequence(seat, msg):
+        seq = msg.get("seq")
+        if type(seq) is not int or not seat.sequence < seq <= MAX_SEQUENCE:
+            return False
+        seat.sequence = seq
+        return True
+
+    @staticmethod
+    async def ack(ws, seat):
+        await ws.send_json({"type": "echo", "seq": seat.sequence, "count": seat.count,
+                            "active": seat.active, "lease": seat.lease, **seat.pad})
+
+    async def answer(self, ws, seat, msg):
+        if seat.ws is not ws:
+            return
+        sdp = msg.get("sdp")
+        if not isinstance(sdp, str) or len(sdp) > 12_000 or sdp.count("\nm=") != 1 or "\nm=video " not in sdp:
+            raise ValueError("one video section required")
+        peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        video = SeatVideo(seat.number)
+        seat.peer, seat.video = peer, video
+        await peer.setRemoteDescription(RTCSessionDescription(type="offer", sdp=sdp))
+        peer.addTrack(video)
+        vp8 = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType.lower() == "video/vp8"]
+        peer.getTransceivers()[0].setCodecPreferences(vp8)
+        await peer.setLocalDescription(await peer.createAnswer())
+        if seat.ws is ws and seat.peer is peer:
+            await ws.send_json({"type": "answer", "sdp": peer.localDescription.sdp})
+            LOG.info("P%s, flux synthétique VP8 préparé", seat.number)
+
+
+def setup_ice(bind):
+    # aioice 0.15.1 has no public interface allowlist. Limit its address
+    # enumeration in this standalone process, before any peer is created.
+    aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: [bind] if use_ipv4 else []
+
+
+def server_tls(cert, key):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert, key)
+    return ctx
+
+
+async def serve_host(host, args, tls):
+    runner = web.AppRunner(host.app(), access_log=None)
+    await runner.setup()
+    try:
+        # Only publish the new invitation after the socket has been acquired.
+        await web.TCPSite(runner, host=args.bind, port=args.port, ssl_context=tls).start()
+        (args.state_dir / "pair-code.txt").write_text(host.code + "\n", encoding="ascii")
+        (args.state_dir / "host.pid").write_text(str(os.getpid()) + "\n", encoding="ascii")
+        request_stop = args.state_dir / "stop-host"
+        request_stop.unlink(missing_ok=True)
+        LOG.info("TwinPort Host, %s, accès %s. Code dans le dossier local.", host.origin, host.network)
+        while not request_stop.exists():
+            await asyncio.sleep(.5)
+        request_stop.unlink(missing_ok=True)
+    finally:
+        await runner.cleanup()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--prefix", type=int, default=24)
+    parser.add_argument("--name", help="Nom HTTPS si différent de l'IP de bind")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--state-dir", type=Path, default=ROOT / ".local")
+    parser.add_argument("--cert", type=Path)
+    parser.add_argument("--key", type=Path)
+    args = parser.parse_args()
+    address = IPv4Address(args.bind)
+    network = IPv4Network((address, args.prefix if not address.is_loopback else 8), strict=False)
+    if not any(network.subnet_of(subnet) for subnet in SUBNETS) or address in (network.network_address, network.broadcast_address):
+        parser.error("adresse privée IPv4 ou loopback et préfixe correspondant requis")
+    if not 1024 <= args.port <= 65535:
+        parser.error("port dans 1024..65535 requis")
+    name = args.name or args.bind
+    if not name or not name.isascii() or any(not (c.isalnum() or c in ".-") for c in name):
+        parser.error("nom HTTPS ASCII invalide")
+    args.state_dir.mkdir(parents=True, exist_ok=True)
+    tls = server_tls(args.cert or args.state_dir / "host.pem", args.key or args.state_dir / "host-key.pem")
+    code = f"{secrets.randbelow(1_000_000):06}"
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    logging.getLogger("aioice").setLevel(logging.WARNING)
+    setup_ice(args.bind)
+    host = Host(code, name, args.port, network)
+    try:
+        asyncio.run(serve_host(host, args, tls))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
