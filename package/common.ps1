@@ -35,9 +35,23 @@ function Get-VodkaVersion($Target, $Reference) {
     (Get-Content -Raw -LiteralPath (Join-Path $Target 'versions.json') | ConvertFrom-Json).$hash
 }
 
-# Files the package does not ship, fetched once and checked against hashes.json: the NativeDB
-# table from its pinned ScriptHook VI commit, the shader replacements from the user's own VODKA.
-$NativeTableUrl = 'https://raw.githubusercontent.com/modpapi/scripthook-vi/78032d49a1e67941f370962707bb324670f82ca1/nativedb/db/1794606036/native_table_full.json'
+# Files the package does not ship, taken once and checked against hashes.json: the NativeDB
+# table (a ScriptHook VI file, see THIRD_PARTY_NOTICES.md), the shader replacements from the
+# user's own VODKA.
+# shortcut: the NativeDB table is imported from a local copy only (its upstream repository is
+# offline and its redistribution is not settled), ship it or add a source once that is settled.
+function Find-NativeTable($Payload, $Hash) {
+    $payloads = Split-Path -Parent $Payload
+    $root = Split-Path -Parent $payloads
+    # A table kept by an earlier TwinPort payload, then any .json file put in TwinPort\natives.
+    $folders = @(Get-ChildItem -LiteralPath $payloads -Directory | ForEach-Object { Join-Path $_.FullName 'shvi\natives' }) +
+        @(Join-Path $root 'natives')
+    $candidates = $folders | Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+        ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter '*.json' -File }
+    foreach ($candidate in $candidates) {
+        if ((Get-FileHash -LiteralPath $candidate.FullName -Algorithm SHA256).Hash -eq $Hash) { return $candidate.FullName }
+    }
+}
 function Complete-CoopPayload($Payload, $Reference, $Hashes) {
     foreach ($file in $Hashes.PSObject.Properties) {
         $path = Join-Path $Payload $file.Name
@@ -45,9 +59,13 @@ function Complete-CoopPayload($Payload, $Reference, $Hashes) {
         $part = "$path.part"
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
         if ($file.Name -like 'shvi/natives/*') {
-            Write-Output 'Downloading the ScriptHook VI native table from GitHub (once).'
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -UseBasicParsing -Uri $NativeTableUrl -OutFile $part
+            $source = Find-NativeTable $Payload $file.Value
+            if (!$source) {
+                $folder = Join-Path (Split-Path -Parent (Split-Path -Parent $Payload)) 'natives'
+                throw "TwinPort needs the ScriptHook VI NativeDB table for game build 1794606036 (native_table_full.json, SHA-256 $($file.Value)). Put that file in $folder, then click Play again. See README.txt."
+            }
+            Write-Output "Using the ScriptHook VI native table: $source"
+            Copy-Item -LiteralPath $source -Destination $part
         } elseif ($file.Name -like 'shader-replace/*' -and $Reference) {
             # An older VODKA updater can leave out shader binding files (.cbvs, .srvs, .tsrvs, .tuavs).
             if (!(Test-Path -LiteralPath (Join-Path $Reference $file.Name) -PathType Leaf)) {

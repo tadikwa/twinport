@@ -9,9 +9,9 @@
 TwinPort completes itself the first time you click Play, and checks every file against a fixed SHA-256:
 
 - it copies VODKA's own shader replacements and graphics runtimes from your VODKA folder;
-- it downloads the ScriptHook VI native table (1.2 MB) from a pinned commit of [scripthook-vi](https://github.com/modpapi/scripthook-vi).
+- it takes the ScriptHook VI native table (1.2 MB) from an earlier TwinPort payload, or from the `TwinPort\natives` folder where you put it.
 
-If a check or the download fails, VODKA stays in Solo.
+If a check fails or the table is missing, VODKA stays in Solo.
 
 ## What it changes
 

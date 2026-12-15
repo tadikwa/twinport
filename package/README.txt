@@ -12,8 +12,11 @@ Works with VODKA 0.7.5 only, with the game build VODKA already runs.
 Open the VODKA launcher once before, so it knows your game folder.
 
 The first time, TwinPort copies the shader files from your VODKA folder and
-downloads the ScriptHook VI native table from GitHub (about 1.2 MB). Both are
-checked against fixed SHA-256 fingerprints.
+needs the ScriptHook VI native table for game build 1794606036
+(native_table_full.json, about 1.2 MB). An update from TwinPort 0.3.0 to 0.5.1
+reuses the copy it already has. Otherwise put that file in TwinPort\natives.
+Both are checked against fixed SHA-256 fingerprints; the table must be:
+4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7
 
 Controllers
 - One controller per player, up to four. Player 1 plays with the first

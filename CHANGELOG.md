@@ -11,6 +11,7 @@ TwinPort 0.6.0 runs on VODKA 0.7.5 only: update VODKA to 0.7.5 first, TwinPort r
 - The aim assist looks at every person in the world (the game holds about 290), not only the first 128.
 - Players 2 to 4 walk to a free passenger seat when the driver's seat is taken, open the door and sit down, instead of appearing in the seat. If the walk does not finish in five seconds, they are seated directly.
 - Player 1 aims exactly as in 0.5.1.
+- TwinPort no longer downloads the ScriptHook VI native table: its GitHub repository is offline, so the download failed (Failed, code 1, before the VODKA launcher). An update keeps the copy from the earlier TwinPort; a new install takes `native_table_full.json` from the `TwinPort\natives` folder (see README.txt). The SHA-256 check is unchanged.
 
 Known limitations
 
@@ -20,6 +21,7 @@ Known limitations
 - Real ammo does not limit players 2 to 4 yet: in our tests on VODKA 0.7.3 and 0.7.5 their reserve did not go down when they fired (since 0.5.0). Unlimited ammo works.
 - Leave VODKA's Reflex 2 Frame Warp (experimental, off by default) off when playing with TwinPort: it predicts the view from player 1's right stick, while TwinPort's Smart and Aerial cameras follow the whole team. Not tested with TwinPort.
 - VODKA's View + Menu shortcut (overlay, new in VODKA 0.7.4) only answers player 1's controller with TwinPort. Not tested in game.
+- A new install needs the ScriptHook VI native table from a local copy (see above): TwinPort cannot ship or download it at the moment.
 - The 0.5.0 limitations still apply, except the two about the auto-aim (mission companions, locking onto another player).
 
 ## 0.5.1

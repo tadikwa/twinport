@@ -67,11 +67,15 @@ Outputs: `rust-release-075\…\release\vodka.exe` (VODKA 0.7.5 core), `out\core\
 
 ## Comparing with the release
 
-Not checked yet for 0.6.0: the rebuild from the source archive is compared with the released binaries before publication. For 0.3.0, only timestamps, the PDB identifier and the MSVC code layout (which hashes the source path) differed.
+Checked for 0.6.0 by rebuilding everything from `TwinPort-0.6.0-source.zip` with the commands above:
+
+- `vodka-coop.exe`: identical apart from the link timestamp and the PDB identifier; the `gameinput` tests pass (181 passed, 2 ignored).
+- `TwinPort.exe`: identical apart from the timestamp once `launcher/launcher.manifest` has CRLF line endings, as on the release machine (the archive stores LF, which changes the embedded manifest by 13 bytes).
+- `story_probe.asi` and `shvi_core.dll`: MSVC hashes the source path into anonymous-namespace names, which also moves code. Built from the same drive path, the plugin from the archive is identical to the release build apart from the timestamp. `shvi_core.dll` is the 0.4.0 binary; the rebuild differs only by those names.
 
 ## Assembling the download
 
-`package/stage.ps1` builds the `TwinPort` folder for VODKA 0.7.5. It takes the binaries above and the official VODKA 0.7.5 release (zip or extracted folder), whose fingerprints it checks. It records the SHA-256 of the native table and of VODKA's shader replacements without copying them: TwinPort fetches them on the player's machine at first launch.
+`package/stage.ps1` builds the `TwinPort` folder for VODKA 0.7.5. It takes the binaries above and the official VODKA 0.7.5 release (zip or extracted folder), whose fingerprints it checks. It records the SHA-256 of the native table and of VODKA's shader replacements without copying them: TwinPort takes them on the player's machine at first launch (the table from an earlier TwinPort payload or from `TwinPort\natives`).
 
 ```powershell
 package\stage.ps1 -Destination dist\stage\TwinPort -UpstreamZip <official VODKA 0.7.5 vodka-win64.zip> `
