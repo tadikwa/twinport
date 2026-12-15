@@ -2138,7 +2138,7 @@ Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
             const bool pointing = std::hypot(in.aimRight, in.aimUp) >= coop_aim::kStickDeadzone;
             if (pointing && !fresh) coop_aim::steer(c.aim.yaw, in.aimRight, in.aimUp, camFx, camFy, camRx, camRy, dt);
             const auto cands = hostile_candidates(c.actor, eye, 60.0f, player, clones, f);
-            const float gap = fresh ? 1.05f : chain ? coop_aim::kPi : pointing ? tune.coneRad : 1.05f;
+            const float gap = fresh || chain ? coop_aim::kPi : pointing ? tune.coneRad : 1.05f;
             const int pick = pick_auto_target(cands, eye, chain ? c.lockPos : eye, c.aim.yaw, gap, c.actor, {}, f.shapeTest);
             lock = {};
             if (pick >= 0) {
@@ -4727,7 +4727,14 @@ void run(void*) {
         // Test build only: BACK on controller 4 sends the nearest passer-by at player 1, to check the aim assist.
         static bool testBackWas = false;
         static Ref testFoe{};
-        const bool testBack = padConnected[3] && (padStates[3].Gamepad.wButtons & kXInputBack) != 0;
+        // The control pad is the connected XInput pad no player uses (its slot depends on what else is plugged in).
+        int ctlPad = -1;
+        for (int k = 0; k < 4 && ctlPad < 0; ++k)
+            if (padConnected[k] && kControllerSlots[k] != primaryPad &&
+                std::none_of(clones.begin(), clones.end(), [&](const CloneSlot& o) { return o.device == kControllerSlots[k]; }))
+                ctlPad = k;
+        const auto ctlHeld = [&](std::uint16_t b) { return ctlPad >= 0 && (padStates[ctlPad].Gamepad.wButtons & b) != 0; };
+        const bool testBack = ctlHeld(kXInputBack);
         if (testBack && !testBackWas && hasCombatPed && valid(player)) {
             const Vec3 pp = A::GET_ENTITY_COORDS(player, true);
             Ref any{};
@@ -4762,9 +4769,22 @@ void run(void*) {
                 api->log(dl);
                 if (!valid(any) && gotClosest && valid(closest) && !is_teammate(closest, player, clones, {})) any = closest;
             }
+            // A passer-by sent at P1 flees and never counts as hostile; put it in a group that hates the team.
+            const auto make_hostile = [&](Ref q) {
+                if (hasGetRelGroup && hasSetRelGroup && hasSetRelBetween) {
+                    const std::uint32_t team = A::GET_PED_RELATIONSHIP_GROUP_HASH(player), foes = joaat("HATES_PLAYER");
+                    A::SET_PED_RELATIONSHIP_GROUP_HASH(q, foes);
+                    A::SET_RELATIONSHIP_BETWEEN_GROUPS(5, foes, team);
+                    A::SET_RELATIONSHIP_BETWEEN_GROUPS(5, team, foes);
+                }
+                // The group change alone leaves them fleeing; having hurt P1 (1 point) is what the team's hostility check reads.
+                if (hasApplyDmg) A::APPLY_DAMAGE_TO_PED(player, 1, 0, q, false, joaat("WEAPON_UNARMED"));
+                if (hasBlockAI) A::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(q, true);
+                A::TASK_COMBAT_PED(q, player, 0, 0, 0, 0);
+            };
             if (valid(any)) {
                 if (hasGiveWpnCol) A::_GIVE_WEAPON_COLLECTION_TO_PED(any, 0x0541F4BDu, 0x066532DDu);
-                A::TASK_COMBAT_PED(any, player, 0, 0, 0, 0);
+                make_hostile(any);
                 testFoe = any;
                 api->log("story_probe: test hook sent a passer-by at player 1");
                 // Two more, so target selection and switching can be checked.
@@ -4782,7 +4802,7 @@ void run(void*) {
                     }
                     if (!valid(next)) break;
                     if (hasGiveWpnCol) A::_GIVE_WEAPON_COLLECTION_TO_PED(next, 0x0541F4BDu, 0x066532DDu);
-                    A::TASK_COMBAT_PED(next, player, 0, 0, 0, 0);
+                    make_hostile(next);
                     sentFoes.push_back(next);
                     ++extra;
                 }
@@ -4796,7 +4816,7 @@ void run(void*) {
         testBackWas = testBack;
         // Test build only: D-pad up on controller 4 cycles the aim mode of players 2 to 4.
         static bool testUpWas = false;
-        const bool testUp = padConnected[3] && (padStates[3].Gamepad.wButtons & kXInputDpadUp) != 0;
+        const bool testUp = ctlHeld(kXInputDpadUp);
         if (testUp && !testUpWas) {
             rules.aimMode = coop_aim::next(rules.aimMode);
             api->log((std::string("story_probe: test hook aim mode ") + coop_aim::kModeKeys[static_cast<int>(rules.aimMode)]).c_str());
@@ -4810,10 +4830,11 @@ void run(void*) {
             // Keep downed clones dead until the player manually revives them from the Co-op menu
             // (reviving uses RESURRECT_PED on the exact same entity, preserving any stolen NPC skin).
 #ifdef TWINPORT_TEST_HOOKS
-            // Test build only, never shipped: holding BACK on controller N+1 knocks player N+1 down.
-            if (!c.isDowned && c.slotId < 3 && padConnected[c.slotId + 1] &&
-                (padStates[c.slotId + 1].Gamepad.wButtons & kXInputBack) != 0 && hasSetHealth)
-                A::SET_ENTITY_HEALTH(c.actor, 0, Ref{}, false, false);
+            // Test build only, never shipped: holding BACK on a player's own controller knocks that player down.
+            for (int k = 0; k < 4; ++k)
+                if (!c.isDowned && kControllerSlots[k] == c.device && padConnected[k] &&
+                    (padStates[k].Gamepad.wButtons & kXInputBack) != 0 && hasSetHealth)
+                    A::SET_ENTITY_HEALTH(c.actor, 0, Ref{}, false, false);
 #endif
             bool isDead = (hasIsDead && A::IS_ENTITY_DEAD(c.actor)) ||
                           (hasPedDead && A::IS_PED_DEAD_OR_DYING(c.actor, true));
