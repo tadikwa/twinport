@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+TwinPort 0.5.1 fixes the 0.5.0 download only. Same plugin, runner and features as 0.5.0.
+
+- Play no longer stops with "Missing or incompatible file: ...story_probe.asi" (Failed, code 1). The 0.5.0 download listed the fingerprint of an earlier build of the plugin in `payload\0.7.3\hashes.json`, so TwinPort refused the plugin it shipped and never opened the VODKA launcher.
+- To update, extract the 0.5.1 ZIP over your TwinPort folder (or into a new one) and click Play. Saves, settings, mods and caches are not touched.
+
 ## 0.5.0
 
 TwinPort 0.5.0 runs on VODKA 0.7.3 only. It changes the launcher and the in-game plugin; `vodka-coop.exe` and `shvi_core.dll` are the 0.4.0 binaries.

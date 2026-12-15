@@ -1,8 +1,8 @@
-# Building TwinPort 0.5.0 from source
+# Building TwinPort 0.5.1 from source
 
-`TwinPort-0.5.0-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.5.0-win64.zip`:
+`TwinPort-0.5.1-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.5.1-win64.zip`:
 
-TwinPort 0.5.0 only changes the launcher and the plugin: `vodka-coop.exe` and `shvi_core.dll` are the 0.4.0 binaries, so the runner still reports the build ID `0.4.0-twinport+vodka.0.7.3`.
+TwinPort 0.5.1 changes the launcher version only; the plugin is the 0.5.0 one: `vodka-coop.exe` and `shvi_core.dll` are the 0.4.0 binaries, so the runner still reports the build ID `0.4.0-twinport+vodka.0.7.3`.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
@@ -67,7 +67,7 @@ Outputs: `rust-release-073-040\…\release\vodka.exe` (VODKA 0.7.3 core), `out\c
 
 ## Comparing with the release
 
-Not checked yet for 0.5.0: the rebuild from the source archive is compared with the released binaries before publication. For 0.3.0, only timestamps, the PDB identifier and the MSVC code layout (which hashes the source path) differed.
+Not checked yet for 0.5.1: the rebuild from the source archive is compared with the released binaries before publication. For 0.3.0, only timestamps, the PDB identifier and the MSVC code layout (which hashes the source path) differed.
 
 ## Assembling the download
 
@@ -78,4 +78,10 @@ package\stage.ps1 -Destination dist\stage\TwinPort -UpstreamZip <official VODKA 
   -HostExe rust-release-073\x86_64-pc-windows-msvc\release\vodka.exe -CoreDll out\core\shvi_core.dll `
   -PluginAsi out\plugin\story_probe.asi -NativeTable <native_table_full.json from ScriptHook VI 78032d49> `
   -LauncherExe build\launcher\TwinPort.exe
+```
+
+Never swap a file in a staged folder by hand: stage again. Before publishing, check the ZIP itself; it fails when a shipped payload file does not match `hashes.json` (the 0.5.0 download did not start for that reason):
+
+```powershell
+python -I tools\check-package.py TwinPort-X.Y.Z-win64.zip
 ```

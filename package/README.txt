@@ -1,4 +1,4 @@
-TwinPort 0.5.0 - local co-op for GTA VI on VODKA
+TwinPort 0.5.1 - local co-op for GTA VI on VODKA
 ================================================
 
 1. Unzip this TwinPort folder into your VODKA folder (the one with vodka.exe).
@@ -54,7 +54,7 @@ Update from an earlier TwinPort
 
 Other mods
 - Tick "Load external mods" in TwinPort to load your VODKA mods folder in
-  co-op. Kerosene is not fully verified with TwinPort 0.5.0 yet.
+  co-op. Kerosene is not fully verified with TwinPort 0.5.1 yet.
 - Use one camera mod at a time.
 
 Language
