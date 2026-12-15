@@ -397,6 +397,9 @@ int main() {
     const Ref locked1 = update_aim_lock(lock, switchMs, prot, Vec3{0, 0, 0}, 0.0f, 0.0f,
                                         1.0f, 0.0f, 0.0f, 1.0f, 40.0f, prot, clones, false, false, 1000, aimDx, aimDy);
     expect(same(locked1, foeA), "Auto-aim must lock onto the closest non-teammate foe.");
+    expect(is_teammate(teammate, prot, clones) && !is_teammate(Ref{teammate.lo, 77}, prot, clones) &&
+               !is_teammate(Ref{prot.lo, 78}, prot, clones),
+           "Only the same ped is a teammate: a shared low half does not make every ped one.");
     const Ref locked2 = update_aim_lock(lock, switchMs, prot, Vec3{0, 0, 0}, 0.1f, 0.0f,
                                         1.0f, 0.0f, 0.0f, 1.0f, 40.0f, prot, clones, false, false, 1200, aimDx, aimDy);
     expect(same(locked2, foeA), "Sticky auto-aim must hold the current lock while aiming.");

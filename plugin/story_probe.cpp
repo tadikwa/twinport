@@ -2230,8 +2230,15 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
 }
 
 bool is_teammate(Ref ped, Ref player, const std::vector<CloneSlot>& clones, Ref ignorePed = {}) {
+    // Same ped: same reference, or the same engine object behind two references. The low half alone is
+    // shared by every ped, so it made every ped a teammate (or none, when skipping `self`).
     const auto matches_ref = [](Ref a, Ref b) {
-        return valid(a) && valid(b) && (same(a, b) || (a.lo != 0 && a.lo == b.lo));
+        if (!valid(a) || !valid(b)) return false;
+        if (same(a, b)) return true;
+        const shvi_api* api = shvi::api();
+        if (!api || !SHVI_API_HAS(api, entity_ptr) || !api->entity_ptr) return false;
+        const void* pa = api->entity_ptr(&a);
+        return pa && pa == api->entity_ptr(&b);
     };
     if (!valid(ped) || matches_ref(ped, ignorePed)) return false;
     if (matches_ref(ped, player)) return true;
@@ -4552,6 +4559,27 @@ void run(void*) {
                 const Vec3 qp = A::GET_ENTITY_COORDS(q, true);
                 const float d = std::hypot(qp.x - pp.x, qp.y - pp.y);
                 if (d < bestD) { bestD = d; any = q; }
+            }
+            {
+                int near = 0, teammates = 0;
+                float nearest = 1e9f;
+                for (const Ref q : peds) {
+                    if (!valid(q)) continue;
+                    if (is_teammate(q, player, clones, {})) { ++teammates; continue; }
+                    const Vec3 qp = A::GET_ENTITY_COORDS(q, true);
+                    const float d = std::hypot(qp.x - pp.x, qp.y - pp.y);
+                    nearest = std::min(nearest, d);
+                    if (d < 40.0f) ++near;
+                }
+                alignas(16) std::uint64_t cp[2] = {};
+                const bool gotClosest = A::GET_CLOSEST_PED(pp, 40.0f, true, true, shvi_p2u(cp), false, false, true, -1);
+                Ref closest{};
+                std::memcpy(&closest, cp, std::min(sizeof(closest), sizeof(cp)));
+                char dl[200];
+                std::snprintf(dl, sizeof(dl), "story_probe: test hook peds=%zu teammates=%d within40=%d nearest=%.1f closest_native=%d valid=%d",
+                              peds.size(), teammates, near, nearest, gotClosest ? 1 : 0, valid(closest) ? 1 : 0);
+                api->log(dl);
+                if (!valid(any) && gotClosest && valid(closest) && !is_teammate(closest, player, clones, {})) any = closest;
             }
             if (valid(any)) {
                 if (hasGiveWpnCol) A::_GIVE_WEAPON_COLLECTION_TO_PED(any, 0x0541F4BDu, 0x066532DDu);
