@@ -20,7 +20,7 @@ enum class Operation {
     ToggleAppearance, BorrowNearby, BorrowAimed, BorrowQuickNearest, SetCloneCharacter,
     CopyWeaponsToClone, CopyWeaponsToAll, CycleCloneWeapon, SetCloneWeapon,
     ToggleClonePickups, ToggleSharePickups, CameraStyle, ToggleMarkers,
-    ToggleFriendlyFire, ToggleAmmo, ToggleRevive, CycleHealthBars, CycleAimAssist
+    ToggleFriendlyFire, ToggleAmmo, ToggleRevive, CycleHealthBars, CycleAimMode
 };
 enum class SlotState { Empty, Creating, Active, Failed };
 
@@ -94,13 +94,13 @@ struct View {
     bool unlimitedAmmo = false;
     bool autoRevive = false;
     int healthBars = 3;  // coop_health::Mode: off, HUD, above heads, both
-    int aimAssist = 1;   // coop_aim::Assist: off, light, strong
+    int aimMode = 2;     // coop_aim::Mode: free, assisted, auto
     std::string language;
     int languageGeneration = 0;
     bool operator==(const View& other) const {
         return languageGeneration == other.languageGeneration && language == other.language &&
             friendlyFire == other.friendlyFire && unlimitedAmmo == other.unlimitedAmmo &&
-            autoRevive == other.autoRevive && healthBars == other.healthBars && aimAssist == other.aimAssist &&
+            autoRevive == other.autoRevive && healthBars == other.healthBars && aimMode == other.aimMode &&
             protagonist == other.protagonist && protagonistDevices == other.protagonistDevices &&
             clones == other.clones && hasClones == other.hasClones &&
             cameraAvailable == other.cameraAvailable && cameraSelected == other.cameraSelected &&
@@ -197,11 +197,13 @@ public:
         Button(rules, tr("menu.rules.friendly_fire", "Friendly fire"), {Operation::ToggleFriendlyFire})
             .Tag(onOff(view.friendlyFire), view.friendlyFire ? kTagDowned : kTagMuted)
             .Hint(tr("menu.rules.friendly_fire_hint", "On: players can hurt each other"));
-        Button(rules, tr("menu.rules.aim_assist", "Aim assist (players 2-4)"), {Operation::CycleAimAssist})
-            .Tag(view.aimAssist == 0 ? tr("common.off", "Off")
-                 : view.aimAssist == 2 ? tr("menu.rules.aim_strong", "Strong") : tr("menu.rules.aim_light", "Light"),
-                 view.aimAssist == 0 ? kTagMuted : kTagOn)
-            .Hint(tr("menu.rules.aim_assist_hint", "The right stick aims freely; the assist pulls the aim toward enemies, never toward a teammate"));
+        Button(rules, tr("menu.rules.aim_mode", "Aim (players 2-4)"), {Operation::CycleAimMode})
+            .Tag(view.aimMode == 0 ? tr("menu.rules.aim_free", "Free")
+                 : view.aimMode == 1 ? tr("menu.rules.aim_assisted", "Assisted") : tr("menu.rules.aim_auto", "Automatic"),
+                 view.aimMode == 0 ? kTagMuted : kTagOn)
+            .Hint(view.aimMode == 0 ? tr("menu.rules.aim_free_hint", "Free: the right stick aims, with no help")
+                  : view.aimMode == 1 ? tr("menu.rules.aim_assisted_hint", "Assisted: the right stick aims; the aim is pulled toward a nearby enemy and a near miss hits it")
+                  : tr("menu.rules.aim_auto_hint", "Automatic: LT locks the best enemy; flick the right stick to switch target. Never a teammate"));
         Button(rules, tr("menu.rules.ammo", "Ammo"), {Operation::ToggleAmmo})
             .Tag(view.unlimitedAmmo ? tr("menu.rules.ammo_unlimited", "Unlimited") : tr("menu.rules.ammo_real", "Real"), kTagOn)
             .Hint(tr("menu.rules.ammo_hint", "Real: players 2 to 4 use up their ammo like Player 1"));
@@ -511,6 +513,35 @@ public:
         out.push_back({Cmd::Rect, sx - kThickX * 0.5f, sy + kGap, kThickX, kArm * 1.6f, color, {}});
         if (label && *label) {
             out.push_back({Cmd::Text, sx + kGap + kArm + 0.003f, sy - 0.011f, 0, 0, color, label});
+        }
+    }
+
+    // The target a player's shots go to: four corners in their colour around it, their tag above.
+    // `row` > 0 when another player holds the same target: a wider frame, the tag one line up.
+    static void AppendTargetMark(shvi::ui::DrawList& out, float sx, float sy, float dist, int row,
+                                 shvi::ui::Color color, const std::string& label) {
+        using Cmd = shvi::ui::DrawCmd;
+        const float d = dist < 2.0f ? 2.0f : dist;
+        float halfH = 0.9f / d;
+        halfH = halfH < 0.03f ? 0.03f : halfH > 0.2f ? 0.2f : halfH;
+        float halfW = halfH * 0.35f < 0.012f ? 0.012f : halfH * 0.35f;
+        halfW += 0.006f * static_cast<float>(row);
+        halfH += 0.010f * static_cast<float>(row);
+        constexpr float kThickX = 0.0018f, kThickY = 0.0032f;
+        const float armX = halfW * 0.55f, armY = halfH * 0.3f;
+        const float l = sx - halfW, r = sx + halfW, t = sy - halfH, b = sy + halfH;
+        out.push_back({Cmd::Rect, l, t, armX, kThickY, color, {}});
+        out.push_back({Cmd::Rect, l, t, kThickX, armY, color, {}});
+        out.push_back({Cmd::Rect, r - armX, t, armX, kThickY, color, {}});
+        out.push_back({Cmd::Rect, r - kThickX, t, kThickX, armY, color, {}});
+        out.push_back({Cmd::Rect, l, b - kThickY, armX, kThickY, color, {}});
+        out.push_back({Cmd::Rect, l, b - armY, kThickX, armY, color, {}});
+        out.push_back({Cmd::Rect, r - armX, b - kThickY, armX, kThickY, color, {}});
+        out.push_back({Cmd::Rect, r - kThickX, b - armY, kThickX, armY, color, {}});
+        out.push_back({Cmd::Rect, sx - 0.0015f, sy - 0.0027f, 0.003f, 0.0054f, color, {}});
+        if (!label.empty()) {
+            Cmd text{Cmd::Text, sx, t - 0.026f, 0, 0, color, label, 0.27f, shvi::ui::font::Bold, shvi::ui::Align::Center};
+            out.push_back(std::move(text));
         }
     }
 

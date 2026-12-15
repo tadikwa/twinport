@@ -85,16 +85,51 @@ int main() {
         expect(std::fabs(std::fabs(half.yaw) - M::kPi) < 1e-3f && std::fabs(half.pitch - 0.2f) < 1e-4f,
                "the assist blend takes the short way round");
         float k = 0.0f;
-        for (int i = 0; i < 10; ++i) k = M::settle(k, true, M::tuning(M::Assist::Light).rate, 0.016f);
+        for (int i = 0; i < 10; ++i) k = M::settle(k, true, M::tuning(M::Mode::Assisted).rate, 0.016f);
         expect(k > 0.9f && M::settle(k, false, 7.0f, 1.0f) == 0.0f, "the assist settles in a fraction of a second");
-        expect(M::tuning(M::Assist::Off).coneRad == 0.0f &&
-               M::tuning(M::Assist::Strong).coneRad > M::tuning(M::Assist::Light).coneRad, "assist levels");
-        expect(M::next(M::next(M::next(M::Assist::Light))) == M::Assist::Light, "the menu cycles the three levels");
+        expect(M::tuning(M::Mode::Free).coneRad == 0.0f && M::tuning(M::Mode::Free).correctRad == 0.0f &&
+               M::tuning(M::Mode::Auto).coneRad > M::tuning(M::Mode::Assisted).coneRad, "three aim modes");
+        expect(M::next(M::Mode::Auto) == M::Mode::Assisted && M::next(M::Mode::Assisted) == M::Mode::Free &&
+               M::next(M::Mode::Free) == M::Mode::Auto, "the menu cycles the three modes");
         coop_rules::Rules r;
-        expect(r.aimAssist == M::Assist::Light, "light assist by default");
-        r.aimAssist = M::Assist::Strong;
+        expect(r.aimMode == M::Mode::Auto, "automatic aim by default");
+        r.aimMode = M::Mode::Free;
         const auto back = coop_rules::parse(coop_rules::serialize(r));
-        expect(back.aimAssist == M::Assist::Strong && back == r, "the assist level is saved");
+        expect(back.aimMode == M::Mode::Free && back == r, "the aim mode is saved");
+        expect(coop_rules::parse("aim_assist = off\n").aimMode == M::Mode::Free &&
+               coop_rules::parse("aim_assist = light\n").aimMode == M::Mode::Assisted &&
+               coop_rules::parse("aim_assist = strong\n").aimMode == M::Mode::Auto, "0.6.0 rules files still read");
+
+        // A flick switches once per push; the stick must come back to the centre first.
+        bool armed = true;
+        expect(!M::flicked(armed, 0.5f, 0.0f), "half a push is not a flick");
+        expect(M::flicked(armed, 0.9f, 0.0f) && !M::flicked(armed, 1.0f, 0.0f), "one flick, one switch");
+        expect(!M::flicked(armed, 0.1f, 0.0f) && M::flicked(armed, -0.9f, 0.0f), "back to the centre, flick again");
+
+        // Hostiles around the current target, in camera axes (x right, y away from the camera).
+        const float ox[] = {0.0f, 6.0f, -4.0f, 3.0f, 0.3f};
+        const float oy[] = {0.0f, 0.5f, 0.0f, 9.0f, 0.2f};
+        expect(M::pick_switch(ox, oy, 5, 1.0f, 0.0f) == 1, "flick right takes the hostile to the right");
+        expect(M::pick_switch(ox, oy, 5, -1.0f, 0.0f) == 2, "flick left takes the hostile to the left");
+        expect(M::pick_switch(ox, oy, 5, 0.0f, 1.0f) == 3, "flick up takes the one further away");
+        expect(M::pick_switch(ox, oy, 5, 0.0f, -1.0f) == -1, "nobody that way: keep the target");
+
+        // Auto: a hostile in sight beats a closer one behind a wall; one shooting at me beats a passive one.
+        expect(M::acquire_score(0.2f, 20.0f, false, true) < M::acquire_score(0.1f, 8.0f, false, false), "in sight first");
+        expect(M::acquire_score(0.3f, 15.0f, true, true) < M::acquire_score(0.2f, 12.0f, false, true), "threat first");
+        expect(M::acquire_score(0.05f, 20.0f, false, true) < M::acquire_score(0.6f, 20.0f, false, true), "where I point");
+
+        // Assisted: a near miss lands on the hostile, a wide miss does not.
+        const M::Tuning at = M::tuning(M::Mode::Assisted);
+        expect(M::corrects({0.0f, 0.0f}, {0.05f, 0.0f}, 20.0f, at), "3 degrees off at 20 m: corrected");
+        expect(!M::corrects({0.0f, 0.0f}, {0.2f, 0.0f}, 20.0f, at), "11 degrees off at 20 m: a miss");
+        expect(M::corrects({0.0f, 0.0f}, {0.15f, 0.0f}, 3.0f, at), "half a metre off up close: corrected");
+        expect(!M::corrects({0.0f, 0.0f}, {0.01f, 0.0f}, 20.0f, M::tuning(M::Mode::Free)), "free aim is never corrected");
+
+        // A teammate standing in the line of fire, or beside it.
+        expect(M::near_segment(0, 0, 1, 0, 20, 1, 0.3f, 10, 1, 0.65f), "teammate in the line");
+        expect(!M::near_segment(0, 0, 1, 0, 20, 1, 1.5f, 10, 1, 0.65f), "teammate beside the line");
+        expect(!M::near_segment(0, 0, 1, 0, 20, 1, 0.0f, 22, 1, 0.65f), "teammate behind the target");
     }
     {
         namespace T = coop_tracking;
