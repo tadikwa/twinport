@@ -15,6 +15,7 @@ import asyncio
 from fractions import Fraction
 import logging
 import mmap
+import os
 import struct
 import threading
 import time
@@ -30,6 +31,7 @@ MAGIC = 0x31565054  # "TPV1"
 FORMATS = {24: "x2bgr10le", 28: "rgba", 29: "rgba", 87: "bgra", 91: "bgra", 103: "nv12"}
 CLOCK = 90_000
 LOG = logging.getLogger("twinport.video")
+DUMP = os.environ.get("TWINPORT_HOST_DUMP")  # path prefix: <prefix>.h264 and <prefix>.txt
 
 RING_NAME = "Local\\TwinPortSecondViewH264"
 RING_MAGIC = 0x31485054  # "TPH1"
@@ -177,6 +179,11 @@ class SecondViewEncoder(threading.Thread):
                     self.ring.ask_key()
                 return True
             self.need_key = False
+        if DUMP:  # tests only: the P2 stream as the runner encoded it, and its frame numbers
+            with open(DUMP + ".h264", "ab") as f:
+                f.write(data)
+            with open(DUMP + ".txt", "a", encoding="ascii") as f:
+                f.write(f"{_frame} {int(key)} {len(data)} {time.monotonic():.4f}\n")
         packet = av.Packet(data)
         packet.pts = int(time.monotonic() * CLOCK)
         packet.time_base = Fraction(1, CLOCK)

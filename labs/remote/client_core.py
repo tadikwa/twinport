@@ -80,7 +80,7 @@ def tls_context(trust):
 def connection(client, endpoint, trust):
     return client.ws_connect(
         endpoint.origin + "/connect", origin=endpoint.origin, heartbeat=2,
-        ssl=tls_context(trust), server_hostname=tls_name(endpoint.id), max_msg_size=16_384,
+        ssl=tls_context(trust), server_hostname=tls_name(endpoint.id), max_msg_size=131_072,  # P2's HUD lines
     )
 
 
@@ -101,7 +101,7 @@ def restrict_ice(address):
     aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: [source] if use_ipv4 else []
 
 
-async def play_session(ws, joined, read_pad, on_state, on_track, active):
+async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=None):
     generation = joined["generation"]
     lease = joined["lease"]
     seq = 0
@@ -153,6 +153,8 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active):
                 on_state(message)
             elif message["type"] == "video_error":
                 on_state({"video_error": True})
+            elif message["type"] == "hud" and on_hud:
+                on_hud(str(message.get("text", "")))
     finally:
         inputs.cancel()
         await asyncio.gather(inputs, return_exceptions=True)

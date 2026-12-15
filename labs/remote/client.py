@@ -14,11 +14,12 @@ import threading
 import traceback
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import font as tkfont, ttk
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from aiortc.mediastreams import MediaStreamError
 
+from hud_draw import Painter, parse as parse_hud
 from client_core import PairError, SeatError, acquire, connection, pair, play_session, restrict_ice
 from lan import Discovery, Endpoint, split_invite
 from windows_io import Credentials, XInput
@@ -42,8 +43,8 @@ gdi32.StretchDIBits.argtypes = (wintypes.HDC,) + (ctypes.c_int,) * 8 + (
     ctypes.c_char_p, ctypes.POINTER(BitmapHeader), wintypes.UINT, wintypes.DWORD)
 
 
-def draw(hwnd, frame):
-    """Decoded frame straight into the window with GDI, letterboxed. Any thread may draw."""
+def draw(hwnd, frame, hud=None, painter=None):
+    """Decoded frame into the window with GDI, letterboxed, with P2's HUD items on top when given."""
     bgra = frame.reformat(format="bgra")
     plane = bgra.planes[0]
     header = BitmapHeader(ctypes.sizeof(BitmapHeader), plane.line_size // 4, -bgra.height, 1, 32)
@@ -53,11 +54,51 @@ def draw(hwnd, frame):
     w, h = int(bgra.width * scale), int(bgra.height * scale)
     dc = user32.GetDC(hwnd)
     try:
-        gdi32.SetStretchBltMode(dc, 3)  # COLORONCOLOR: fast, enough for a prototype
-        gdi32.StretchDIBits(dc, (rect.right - w) // 2, (rect.bottom - h) // 2, w, h, 0, 0, bgra.width, bgra.height,
-                            bytes(plane), ctypes.byref(header), 0, 0x00CC0020)
+        pixels = bytes(plane)
+
+        def stretch(target, x, y):
+            gdi32.SetStretchBltMode(target, 3)  # COLORONCOLOR: fast, enough for a prototype
+            gdi32.StretchDIBits(target, x, y, w, h, 0, 0, bgra.width, bgra.height,
+                                pixels, ctypes.byref(header), 0, 0x00CC0020)
+
+        if hud and painter:
+            painter.present(dc, (rect.right - w) // 2, (rect.bottom - h) // 2, w, h, stretch, hud)
+        else:
+            stretch(dc, (rect.right - w) // 2, (rect.bottom - h) // 2)
     finally:
         user32.ReleaseDC(hwnd, dc)
+
+
+# TwinPort look: black, Matrix green, one monospace face for the brand and Segoe icons for the buttons.
+BG, PANEL, LINE, GREEN, DIM, TEXT, MUTED = "#030604", "#08110c", "#123a22", "#00ff6a", "#0f7a3d", "#d8ffe7", "#6d927c"
+ICONS = "Segoe MDL2 Assets"
+BRAND = ("Cascadia Mono", "Consolas")
+
+
+class Button(tk.Label):
+    """Flat icon button of the top bar and the pages; the window's focus ring (pad, arrows) highlights it."""
+
+    def __init__(self, parent, icon, text, command, big=False):
+        self.base = PANEL if big else BG
+        super().__init__(parent, text=f"{icon}  {text}" if text else icon, cursor="hand2", bg=self.base, fg=GREEN,
+                         padx=26 if big else 12, pady=12 if big else 6, bd=0, highlightthickness=1,
+                         highlightbackground=LINE if big else BG,
+                         font=("Segoe UI Semibold", 18 if big else 11) if text else (ICONS, 15))
+        self.command, self.enabled, self.focused, self.hover = command, True, False, False
+        self.bind("<Button-1>", lambda _e: self.enabled and self.command())
+        self.bind("<Enter>", lambda _e: self.paint(True))
+        self.bind("<Leave>", lambda _e: self.paint(False))
+
+    def set(self, enabled):
+        self.enabled = enabled
+        self.paint()
+
+    def paint(self, hover=None):
+        if hover is not None:
+            self.hover = hover
+        lit = self.enabled and (self.hover or self.focused)
+        self.configure(fg=BG if lit else GREEN if self.enabled else DIM, bg=GREEN if lit else self.base,
+                       cursor="hand2" if self.enabled else "arrow")
 
 
 class Window:
@@ -72,56 +113,176 @@ class Window:
         self.focused.set()
         self.worker = None
         self.fullscreen = False
+        self.playing = False
         self.hosts = ()
+        self.page = None
+        self.ring, self.ring_at = [], 0
+        self.pad, self.pad_prev, self.pad_seen = XInput(options.pad), {}, None
+        self.idle_at = time.monotonic()
+        self.stats = {"vidéo": "—", "état": "—"}
         root.title("TwinPort Client")
-        root.geometry(options.geometry or "860x580")
+        root.geometry(options.geometry or "1100x660")
         if options.topmost:
             root.attributes("-topmost", True)
-        root.minsize(580, 400)
-        root.configure(bg="#101416")
+        root.minsize(720, 440)
+        root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.exit)
-        root.bind("<Escape>", lambda _event: self.exit_fullscreen())
-        root.bind("<F11>", lambda _event: self.toggle_fullscreen())
-        root.bind("<FocusIn>", lambda _event: self.focused.set())
-        root.bind("<FocusOut>", lambda _event: self.focused.clear())
-        theme = ttk.Style(root)
-        theme.theme_use("clam")
-        theme.configure(".", background="#142022", foreground="#edf4f2", fieldbackground="#142022")
-        theme.configure("TButton", padding=8)
-        self.top = ttk.Frame(root, padding=16)
-        self.top.pack(fill="x")
-        ttk.Label(self.top, text="TwinPort", font=("Segoe UI", 26, "bold"), foreground="#7affc9").pack(anchor="w")
-        self.pick = ttk.Combobox(self.top, state="readonly")
-        self.pick.pack(fill="x", pady=(8, 8))
-        self.pick.bind("<<ComboboxSelected>>", self.show_pair)
-        self.actions = ttk.Frame(self.top)
-        self.actions.pack(fill="x")
-        self.code = ttk.Entry(self.actions, width=35, show="•")
-        self.code.pack(side="left", padx=(0, 7))
-        self.code.bind("<Return>", lambda _event: self.go())
-        ttk.Label(self.actions, text="Invitation").pack(side="left", padx=(0, 7))
-        # VPN (Tailscale, Hamachi, WireGuard): no LAN discovery there, so the host's address and an invitation.
-        self.address = ttk.Entry(self.actions, width=16)
-        self.address.pack(side="left", padx=(0, 7))
-        self.address.insert(0, options.address or "")
-        ttk.Label(self.actions, text="Adresse (VPN)").pack(side="left", padx=(0, 7))
-        if options.invitation:
-            self.code.insert(0, options.invitation.read_text(encoding="ascii").strip())
-        self.join = ttk.Button(self.actions, text="Jouer", command=self.go, state="disabled")
-        self.join.pack(side="left")
-        self.disconnect = ttk.Button(self.actions, text="Quitter", command=self.stop, state="disabled")
-        self.disconnect.pack(side="left", padx=8)
-        ttk.Button(self.actions, text="Plein écran (F11)", command=self.toggle_fullscreen).pack(side="right")
-        self.hint = ttk.Label(self.top, text="Recherche des hôtes TwinPort sur le LAN…")
-        self.hint.pack(anchor="w", pady=(8, 0))
-        self.picture = tk.Label(root, text="En attente du flux", bg="#080d0e", fg="#a7bdb7")
+        root.bind("<Escape>", lambda _e: self.back())
+        root.bind("<F11>", lambda _e: self.toggle_fullscreen())
+        root.bind("<FocusIn>", lambda _e: self.focused.set())
+        root.bind("<FocusOut>", lambda _e: self.focused.clear())
+        root.bind("<Motion>", lambda _e: self.wake())
+        for key, step in (("<Left>", -1), ("<Up>", -1), ("<Right>", 1), ("<Down>", 1)):
+            root.bind(key, lambda e, s=step: None if isinstance(e.widget, tk.Entry) else self.move(s))
+        root.bind("<Return>", lambda e: self.go() if isinstance(e.widget, tk.Entry) else self.press())
+        family = next((f for f in BRAND if f in tkfont.families(root)), "Consolas")
+
+        # top bar: brand, then the actions; hidden while playing until the mouse moves
+        self.bar = tk.Frame(root, bg=BG, highlightthickness=1, highlightbackground=LINE)
+        self.bar.pack(fill="x")
+        logo = tk.Canvas(self.bar, width=30, height=22, bg=BG, highlightthickness=0)
+        logo.create_rectangle(2, 4, 14, 18, outline=GREEN, width=2)
+        logo.create_rectangle(16, 4, 28, 18, outline=GREEN, width=2, fill=DIM)
+        logo.pack(side="left", padx=(14, 6), pady=8)
+        tk.Label(self.bar, text="TWINPORT", bg=BG, fg=GREEN, font=(family, 14, "bold")).pack(side="left")
+        self.b_full = Button(self.bar, "", "", self.toggle_fullscreen)
+        self.b_settings = Button(self.bar, "", "", lambda: self.show("settings"))
+        self.b_leave = Button(self.bar, "", "Déconnexion", self.stop)
+        self.b_join = Button(self.bar, "", "Rejoindre", lambda: self.show("join"))
+        self.b_play = Button(self.bar, "", "Jouer", self.go)
+        for b in (self.b_full, self.b_settings, self.b_leave, self.b_join, self.b_play):
+            b.pack(side="right", padx=3, pady=6)
+
+        # the stream fills the window; the pages sit on top of it until the video starts
+        self.picture = tk.Label(root, bg="#000000")
         self.picture.pack(expand=True, fill="both")
         self.hwnd = self.picture.winfo_id()
         self.shown, self.shown_at = 0, time.monotonic()
-        self.status = tk.Label(root, bg="#142022", fg="#7affc9", padx=8, anchor="w", text="Manette XInput en attente")
-        self.status.pack(fill="x")
+        self.pages = {}
+
+        home = self.pages["home"] = tk.Frame(root, bg=BG)
+        tk.Label(home, text="TWINPORT", bg=BG, fg=GREEN, font=(family, 46, "bold")).pack(pady=(0, 2))
+        tk.Label(home, text="Ton ami lance la partie. Tu la rejoins, manette en main.", bg=BG, fg=MUTED,
+                 font=("Segoe UI", 12)).pack()
+        self.host_line = tk.Label(home, text="", bg=BG, fg=TEXT, font=("Segoe UI Semibold", 13))
+        self.host_line.pack(pady=(26, 10))
+        self.big_play = Button(home, "", "JOUER", self.go, big=True)
+        self.big_play.pack()
+        self.hint = tk.Label(home, text="", bg=BG, fg=MUTED, font=("Segoe UI", 11), wraplength=560)
+        self.hint.pack(pady=(14, 0))
+        self.pad_line = tk.Label(home, text="", bg=BG, fg=MUTED, font=("Segoe UI", 11))
+        self.pad_line.pack(pady=(22, 0))
+
+        join = self.pages["join"] = tk.Frame(root, bg=BG)
+        tk.Label(join, text="Rejoindre une partie", bg=BG, fg=GREEN, font=(family, 22, "bold")).pack(pady=(0, 14))
+        tk.Label(join, text="Invitation reçue de l’hôte (une seule fois par PC)", bg=BG, fg=MUTED,
+                 font=("Segoe UI", 11)).pack(anchor="w")
+        entry = dict(bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat", font=("Segoe UI", 14), width=34,
+                     highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN)
+        self.code = tk.Entry(join, show="•", **entry)
+        self.code.pack(ipady=7, pady=(4, 12))
+        if options.invitation:
+            self.code.insert(0, options.invitation.read_text(encoding="ascii").strip())
+        # VPN (Tailscale, Hamachi, WireGuard): no LAN discovery there, so the host's address and an invitation.
+        tk.Label(join, text="Adresse de l’hôte · seulement à travers un VPN", bg=BG, fg=MUTED,
+                 font=("Segoe UI", 11)).pack(anchor="w")
+        self.address = tk.Entry(join, **entry)
+        self.address.pack(ipady=7, pady=(4, 18))
+        self.address.insert(0, options.address or "")
+        self.join_go = Button(join, "", "Rejoindre", self.go, big=True)
+        self.join_go.pack()
+
+        settings = self.pages["settings"] = tk.Frame(root, bg=BG)
+        tk.Label(settings, text="Paramètres avancés", bg=BG, fg=GREEN, font=(family, 22, "bold")).pack(pady=(0, 14))
+        tk.Label(settings, text="Hôte", bg=BG, fg=MUTED, font=("Segoe UI", 11)).pack(anchor="w")
+        theme = ttk.Style(root)
+        theme.theme_use("clam")
+        theme.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=TEXT, arrowcolor=GREEN,
+                        bordercolor=LINE, lightcolor=PANEL, darkcolor=PANEL)
+        theme.map("TCombobox", fieldbackground=[("readonly", PANEL)], foreground=[("readonly", TEXT)])
+        self.pick = ttk.Combobox(settings, state="readonly", width=46)
+        self.pick.pack(pady=(4, 14))
+        self.pick.bind("<<ComboboxSelected>>", self.show_pair)
+        self.tech = tk.Label(settings, text="", bg=PANEL, fg=TEXT, justify="left", anchor="w", font=(family, 10),
+                             padx=14, pady=10, width=56)
+        self.tech.pack(fill="x")
+        tk.Label(settings, text="Échap : retour · F11 : plein écran · la barre se cache pendant le jeu",
+                 bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack(pady=(14, 0))
+
+        self.status = tk.Label(root, bg=BG, fg=DIM, padx=10, anchor="w", font=("Segoe UI", 9), text="")
+        self.status.pack(fill="x", side="bottom", before=self.picture)
+        self.show("home")
         threading.Thread(target=self.discover, daemon=True).start()
         root.after(100, self.tick)
+
+    # ---- pages, focus ring (arrows, pad) and the bar that hides while playing
+
+    def show(self, name):
+        if self.page:
+            self.pages[self.page].place_forget()
+        self.page = name
+        if name:
+            self.pages[name].place(in_=self.picture, relx=.5, rely=.46, anchor="center")
+            self.pages[name].lift()
+        self.ring = {"home": [self.big_play], "join": [self.join_go], "settings": []}.get(name, []) + [
+            self.b_play, self.b_join, self.b_leave, self.b_settings, self.b_full]
+        self.ring_at = 0
+        self.move(0)
+        if name == "join":
+            self.code.focus_set()
+
+    def back(self):
+        if self.fullscreen:
+            self.exit_fullscreen()
+        elif self.page in ("join", "settings"):
+            self.show("home")
+
+    def move(self, step):
+        live = [b for b in self.ring if b.enabled and b.winfo_ismapped()] or self.ring
+        if not live:
+            return
+        current = next((i for i, b in enumerate(live) if b.focused), 0)
+        for b in self.ring:
+            b.focused = False
+            b.paint()
+        live[(current + step) % len(live)].focused = True
+        live[(current + step) % len(live)].paint()
+
+    def press(self):
+        b = next((b for b in self.ring if b.focused and b.enabled), None)
+        if b:
+            b.command()
+
+    def wake(self):
+        self.idle_at = time.monotonic()
+        if self.playing and not self.bar.winfo_ismapped():
+            self.bar.pack(fill="x", before=self.picture)
+            self.status.pack(fill="x", side="bottom", before=self.picture)
+
+    def poll_pad(self):
+        """Pad state for the home line, and menu navigation with the pad while no video plays."""
+        state = self.pad.read()
+        seen = state is not None
+        if seen != self.pad_seen:
+            self.pad_seen = seen
+            self.pad_line.configure(text="Manette prête · A pour jouer" if seen else "Branchez une manette Xbox (XInput)",
+                                    fg=GREEN if seen else MUTED)
+        if not seen or self.playing:
+            self.pad_prev = {}
+            return
+        b = state["buttons"]
+        now = {"a": b[0], "b": b[1], "start": b[9], "prev": b[14] or b[12] or state["axes"][0] < -.6 or state["axes"][1] > .6,
+               "next": b[15] or b[13] or state["axes"][0] > .6 or state["axes"][1] < -.6}
+        fresh = {k for k, v in now.items() if v and not self.pad_prev.get(k)}
+        self.pad_prev = now
+        if "prev" in fresh:
+            self.move(-1)
+        if "next" in fresh:
+            self.move(1)
+        if "a" in fresh or "start" in fresh:
+            self.press()
+        if "b" in fresh:
+            self.back()
 
     def discover(self):
         try:
@@ -137,11 +298,17 @@ class Window:
             paired = Credentials(self.profile).get(self.hosts[idx].id) is not None
         except (ValueError, OSError):
             self.hint.configure(text="Stockage local illisible. Consultez le mode d’emploi pour réappairer.")
-            self.join.configure(state="disabled")
+            self.set_play(False)
             return
+        self.paired = paired
         self.code.configure(state="disabled" if paired else "normal")
-        self.hint.configure(text="Hôte appairé. Cliquez sur Jouer." if paired else "Premier appairage · collez l’invitation copiée sur l’hôte.")
-        self.join.configure(state="normal")
+        self.hint.configure(text="Prêt. Appuyez sur Jouer ou sur A." if paired else
+                            "Premier essai avec cet hôte : Rejoindre, puis collez l’invitation.")
+        self.set_play(True)
+
+    def set_play(self, enabled):
+        for b in (self.b_play, self.big_play):
+            b.set(enabled)
 
     def load_remembered(self):
         try:
@@ -166,6 +333,7 @@ class Window:
             except ValueError:
                 known = next((e for e in self.remembered if e.address == ip), None)
                 if not known:
+                    self.show("join")
                     self.hint.configure(text="Adresse : collez aussi l’invitation copiée sur l’hôte.")
                     return
                 endpoint = known
@@ -174,10 +342,16 @@ class Window:
             if idx < 0:
                 return
             endpoint = self.hosts[idx]
+            if not getattr(self, "paired", True) and not self.code.get().strip():
+                self.show("join")
+                return
         self.stopped.clear()
         self.pick.configure(state="disabled")
-        self.join.configure(state="disabled")
-        self.disconnect.configure(state="normal")
+        self.set_play(False)
+        self.join_go.set(False)
+        self.b_leave.set(True)
+        self.show("home")
+        self.hint.configure(text="Connexion…")
         self.worker = threading.Thread(target=self.run, args=(endpoint, self.code.get()), daemon=True)
         if str(self.code.cget("state")) != "disabled":
             self.code.delete(0, "end")
@@ -218,6 +392,11 @@ class Window:
                         self.events.put(("hint", f"P{joined['seat']} · connecté"))
                         consumer = None
                         got_video = False
+                        hud, painter = [], Painter()
+
+                        def hud_received(text):
+                            nonlocal hud
+                            hud = parse_hud(text)
 
                         async def frames(track):
                             nonlocal got_video
@@ -225,7 +404,7 @@ class Window:
                             try:
                                 while not self.stopped.is_set():
                                     frame = await track.recv()
-                                    draw(self.hwnd, frame)
+                                    draw(self.hwnd, frame, hud, painter)
                                     self.shown += 1
                                     if self.shown % 150 == 0:  # received video rate, for the measures
                                         now = time.perf_counter()
@@ -258,7 +437,7 @@ class Window:
                             background = self.options.background_input
                             await play_session(ws, joined,
                                                lambda: xinput.read() if background or self.focused.is_set() else None,
-                                               echoed, track_started, lambda: not self.stopped.is_set())
+                                               echoed, track_started, lambda: not self.stopped.is_set(), hud_received)
                         finally:
                             if consumer:
                                 consumer.cancel()
@@ -291,25 +470,33 @@ class Window:
             self.pick["values"] = [f"{h.label} · {h.id[:6]}" for h in current]
             if current:
                 self.pick.current(next((i for i, h in enumerate(current) if h.id == previous), 0))
+                self.host_line.configure(text=f"\u25CF  Partie trouvée : {self.hosts[self.pick.current()].label}", fg=GREEN)
                 self.show_pair()
             else:
                 self.pick.set("")
-                self.join.configure(state="disabled")
-                self.hint.configure(text="Recherche des hôtes TwinPort sur le LAN…")
+                self.set_play(False)
+                self.host_line.configure(text="\u25CB  Recherche d’une partie sur le réseau…", fg=MUTED)
+                self.hint.configure(text="Sur le même réseau, la partie apparaît seule. Sinon : Rejoindre.")
         while not self.events.empty():
             kind, text = self.events.get()
             if kind == "hint":
                 self.hint.configure(text=text)
+                self.stats["état"] = text
             elif kind == "status":
                 self.status.configure(text=text)
             elif kind == "ready":
-                self.disconnect.configure(state="disabled")
+                self.b_leave.set(False)
+                self.join_go.set(True)
                 self.pick.configure(state="readonly")
-                if self.pick.current() >= 0:
-                    self.join.configure(state="normal")
+                self.set_play(self.pick.current() >= 0)
+                self.wake()  # while still playing: brings the bar and the status line back
+                self.playing = False
                 self.exit_fullscreen()
+                self.show("home")
             elif kind == "video":
-                self.picture.configure(text="")
+                self.playing = True
+                self.show(None)
+                self.idle_at = time.monotonic()
                 if not self.options.windowed:
                     self.enter_fullscreen()
         if self.options.join and (current or self.address.get().strip()) and not self.worker:
@@ -317,21 +504,34 @@ class Window:
         now = time.monotonic()
         if now - self.shown_at >= 1:
             if self.shown:
-                self.root.title(f"TwinPort Client · {self.shown / (now - self.shown_at):.0f} im/s")
+                rate = f"{self.shown / (now - self.shown_at):.0f} im/s"
+                self.root.title(f"TwinPort Client · {rate}")
+                self.stats["vidéo"] = rate
             self.shown, self.shown_at = 0, now
+            idx = self.pick.current()
+            host = self.hosts[idx] if 0 <= idx < len(self.hosts) else None
+            self.tech.configure(text="\n".join([
+                f"hôte      {host.label if host else '—'}",
+                f"adresse   {host.address + ':' + str(host.port) if host else '—'}",
+                f"identité  {host.id[:16] + '…' if host else '—'}",
+                f"vidéo     {self.stats['vidéo']}",
+                f"manette   {'XInput ' + str(self.pad.selected + 1) if self.pad_seen and self.pad.selected is not None else 'aucune'}",
+                f"état      {self.stats['état']}"]))
+        self.poll_pad()
+        if self.playing and now - self.idle_at > 2.5 and self.bar.winfo_ismapped():
+            self.bar.pack_forget()
+            self.status.pack_forget()  # the whole picture is the game's
         self.root.after(70, self.tick)
 
     def enter_fullscreen(self):
         if not self.fullscreen:
             self.fullscreen = True
-            self.top.pack_forget()
             self.root.attributes("-fullscreen", True)
 
     def exit_fullscreen(self):
         if self.fullscreen:
             self.fullscreen = False
             self.root.attributes("-fullscreen", False)
-            self.top.pack(fill="x", before=self.picture)
 
     def toggle_fullscreen(self):
         self.exit_fullscreen() if self.fullscreen else self.enter_fullscreen()
@@ -339,6 +539,7 @@ class Window:
     def stop(self):
         self.stopped.set()
         self.exit_fullscreen()
+        self.hint.configure(text="Déconnexion…")
 
     def exit(self):
         self.stop()

@@ -88,6 +88,7 @@ class Host:
     # TwinPort Labs Remote: seat 2 gets the second player's real view and drives the plugin's remote pad.
     game_video = None
     remote_pad = None
+    remote_hud = None
 
     def __init__(self, code, name, port, network):
         self.code = code
@@ -192,6 +193,7 @@ class Host:
         ws = web.WebSocketResponse(max_msg_size=16_384, heartbeat=5)
         self.connections.add(ws)
         seat = None
+        hud = None
         try:
             await ws.prepare(request)
             msg = await ws.receive(timeout=5)
@@ -220,10 +222,15 @@ class Host:
             await ws.send_json({"type": "joined", "seat": seat.number, "generation": g, "lease": seat.lease,
                                 "resume": seat.token})
             LOG.info("P%s appairé, génération %s", seat.number, g)
+            if self.remote_hud and seat.number == 2:
+                hud = asyncio.create_task(self.push_hud(ws, g))
             await self.read_commands(ws, seat, g)
         except (asyncio.TimeoutError, ConnectionError):
             pass
         finally:
+            if hud:
+                hud.cancel()
+                await asyncio.gather(hud, return_exceptions=True)
             self.connections.discard(ws)
             if seat and seat.ws is ws:
                 seat.neutral("connexion terminée")
@@ -235,6 +242,16 @@ class Host:
                 LOG.info("P%s déconnecté, réservation %s s", seat.number, RESERVE_SECONDS)
             await ws.close()
         return ws
+
+    async def push_hud(self, ws, generation):
+        """P2's HUD from the plugin to its client, when it changes (its frames leave before the overlay)."""
+        last = ""
+        while not ws.closed:
+            text = self.remote_hud.read()
+            if text is not None and text != last:
+                await ws.send_json({"type": "hud", "generation": generation, "text": text})
+                last = text
+            await asyncio.sleep(1 / 30)
 
     @staticmethod
     def parse(msg):

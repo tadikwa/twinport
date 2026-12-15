@@ -31,6 +31,12 @@ __declspec(dllimport) void* __stdcall GetModuleHandleA(const char* name);
 __declspec(dllimport) void* __stdcall GetProcAddress(void* hModule, const char* lpProcName);
 __declspec(dllimport) int __stdcall SetEnvironmentVariableA(const char* name, const char* value);
 __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char* name, char* value, unsigned long size);
+__declspec(dllimport) void* __stdcall CreateFileMappingW(void* file, void* attributes, unsigned long protect,
+                                                    unsigned long sizeHigh, unsigned long sizeLow, const wchar_t* name);
+__declspec(dllimport) void* __stdcall MapViewOfFile(void* mapping, unsigned long access, unsigned long offsetHigh,
+                                               unsigned long offsetLow, std::size_t bytes);
+__declspec(dllimport) int __stdcall CloseHandle(void* handle);
+__declspec(dllimport) unsigned long long __stdcall GetTickCount64();
 }
 
 struct XInputGamepad {
@@ -908,6 +914,158 @@ struct CoopCamera {
     }
 };
 
+// TwinPort independent views: each player's HUD made from that player's own camera and drawn in
+// that player's own picture. The title's GET_SCREEN_COORD_FROM_WORLD_COORD follows the camera of
+// the tick being built, which alternates between the views, so the views project here instead.
+namespace view_hud {
+struct Camera {
+    Vec3 pos{}, fwd{}, right{}, up{};
+    float fovDeg = 0.0f;  // vertical, as the title's cameras and the second view's
+    bool ok = false;
+};
+// shortcut: the frames are taken as 16:9 (VODKA's output); another aspect needs the runner's frame size.
+constexpr float kFrameAspect = 16.0f / 9.0f;
+
+inline float dot3(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+// A world point in the view's whole frame (0..1, top left). False behind the camera.
+inline bool project(const Camera& c, Vec3 p, float& sx, float& sy) {
+    if (!c.ok || !finite(p)) return false;
+    const Vec3 d{p.x - c.pos.x, p.y - c.pos.y, p.z - c.pos.z};
+    const float z = dot3(d, c.fwd);
+    const float t = std::tan(c.fovDeg * 0.5f * 0.0174532925f);
+    if (!(z > 0.05f) || !(t > 0.0f)) return false;
+    sx = 0.5f + 0.5f * dot3(d, c.right) / (z * t * kFrameAspect);
+    sy = 0.5f - 0.5f * dot3(d, c.up) / (z * t);
+    return std::isfinite(sx) && std::isfinite(sy);
+}
+
+// rotRad: GET_GAMEPLAY_CAM_ROT(2), in radians in this title (x pitch, z heading).
+inline Camera from_rotation(Vec3 pos, Vec3 rotRad, float fovDeg) {
+    Camera c;
+    const float yaw = rotRad.z, pitch = rotRad.x;
+    const Vec3 look{pos.x - std::sin(yaw) * std::cos(pitch), pos.y + std::cos(yaw) * std::cos(pitch),
+                    pos.z + std::sin(pitch)};
+    c.pos = pos;
+    c.fovDeg = fovDeg;
+    c.ok = finite(pos) && finite(rotRad) && fovDeg > 1.0f && fovDeg < 170.0f &&
+           build_cam_basis_3d(pos, look, c.fwd, c.right, c.up);
+    return c;
+}
+
+// Where one view's picture sits in the window the overlay draws on. The HUD of a view is laid out
+// in design units (a 16:9 screen is 1 x 1, as the classic HUD), its picture spanning w x h of them;
+// `place` takes it to the window. layout: 0 one view per output, 1 top and bottom, 2 side by side
+// (the runner's split: the first player on top or on the left, each half the centre band of its
+// frame unless `whole`).
+struct Region {
+    float cropX = 0, cropY = 0, cropW = 1, cropH = 1;  // the part of the frame shown, 0..1
+    float x = 0, y = 0;                                 // the picture's corner in the window, 0..1
+    float sx = 1, sy = 1;                               // window units per design unit
+    float w = 1, h = 1;                                 // the picture in design units
+
+    // A point of the frame (0..1) to the picture (0..1); false outside the part shown.
+    bool shown(float fx, float fy, float& px, float& py) const {
+        px = (fx - cropX) / cropW;
+        py = (fy - cropY) / cropH;
+        return px >= 0.0f && px <= 1.0f && py >= 0.0f && py <= 1.0f;
+    }
+};
+
+inline Region region(unsigned layout, bool whole, int view) {
+    Region r;
+    float pw = 1, ph = 1, aspect = kFrameAspect;  // the picture's share of the window, the window's aspect
+    if (layout == 2) {
+        pw = 0.5f;
+        r.x = view ? 0.5f : 0.0f;
+        if (whole) aspect *= 2.0f;
+        else r.cropX = 0.25f, r.cropW = 0.5f;
+    } else if (layout == 1) {
+        ph = 0.5f;
+        r.y = view ? 0.5f : 0.0f;
+        if (whole) aspect *= 0.5f;
+        else r.cropY = 0.25f, r.cropH = 0.5f;
+    }
+    // Sizes as on a 16:9 screen fitted in the picture's pixels: text and boxes keep their shape.
+    const float s = std::min(ph, pw * aspect / kFrameAspect);
+    r.sy = s;
+    r.sx = s * kFrameAspect / aspect;
+    r.w = pw / r.sx;
+    r.h = ph / r.sy;
+    return r;
+}
+
+// A view's HUD, in design units, into the window.
+inline void place(shvi::ui::DrawList& out, const shvi::ui::DrawList& in, const Region& r) {
+    for (auto c : in) {
+        c.x = r.x + c.x * r.sx;
+        c.y = r.y + c.y * r.sy;
+        c.w *= r.sx;
+        c.h *= r.sy;
+        c.scale *= r.sy;
+        out.push_back(std::move(c));
+    }
+}
+
+// TwinPort Labs Remote: the runner sends the second player's frames before the overlay draws, so
+// that player's HUD goes to the remote client, which draws it over its picture. One line per item,
+// in the frame's 0..1: "R x y w h rrggbbaa" or "T x y scale font align rrggbbaa text".
+inline std::string serialize(const shvi::ui::DrawList& list) {
+    std::string out;
+    char line[96];
+    for (const auto& c : list) {
+        const unsigned rgba = (unsigned(c.color.r) << 24) | (unsigned(c.color.g) << 16) | (unsigned(c.color.b) << 8) | c.color.a;
+        if (c.kind == shvi::ui::DrawCmd::Rect) {
+            std::snprintf(line, sizeof(line), "R %.4f %.4f %.4f %.4f %08x\n", c.x, c.y, c.w, c.h, rgba);
+            out += line;
+        } else if (!c.text.empty()) {
+            std::snprintf(line, sizeof(line), "T %.4f %.4f %.4f %d %d %08x ", c.x, c.y, c.scale, c.font,
+                          static_cast<int>(c.align), rgba);
+            out += line;
+            for (char ch : c.text) out += ch == '\n' || ch == '\r' ? ' ' : ch;
+            out += '\n';
+        }
+    }
+    return out;
+}
+
+// Local\TwinPortSecondViewHud: magic "TPHD", sequence (odd while writing), GetTickCount64, length,
+// then the text. The host (labs/remote/remote_hud.py) forwards it while it is younger than 250 ms.
+inline void publish_remote(const shvi::ui::DrawList& list) {
+    struct Page {
+        std::atomic<std::uint32_t> magic, sequence;
+        std::atomic<std::uint64_t> tick;
+        std::uint32_t length, reserved;
+        char text[65536 - 24];
+    };
+    static Page* page = nullptr;
+    static std::uint64_t nextOpen = 0;
+    if (!page) {
+        const auto now = GetTickCount64();
+        if (now < nextOpen) return;
+        nextOpen = now + 2000;
+        void* mapping = CreateFileMappingW(reinterpret_cast<void*>(-1) /* page file */, nullptr, 0x04 /* PAGE_READWRITE */,
+                                           0, sizeof(Page), L"Local\\TwinPortSecondViewHud");
+        if (!mapping) return;
+        page = static_cast<Page*>(MapViewOfFile(mapping, 0x0002 /* FILE_MAP_WRITE */, 0, 0, sizeof(Page)));
+        CloseHandle(mapping);  // the view keeps the mapping alive
+        if (!page) return;
+    }
+    std::string body = serialize(list);
+    if (body.size() > sizeof(page->text)) {
+        const auto cut = body.rfind('\n', sizeof(page->text) - 1);
+        body.resize(cut == std::string::npos ? 0 : cut + 1);
+    }
+    const std::uint32_t seq = (page->sequence.load(std::memory_order_relaxed) | 1u) + 2u;  // odd: writing
+    page->sequence.store(seq, std::memory_order_release);
+    std::memcpy(page->text, body.data(), body.size());
+    page->length = static_cast<std::uint32_t>(body.size());
+    page->tick.store(GetTickCount64(), std::memory_order_release);
+    page->magic.store(0x44485054u, std::memory_order_release);  // "TPHD"
+    page->sequence.store(seq + 1u, std::memory_order_release);
+}
+}  // namespace view_hud
+
 constexpr auto kPublishSecondView = shvi::sdk::EngineHash("VI_COOP_SECOND_VIEW");
 constexpr auto kViewHistory = shvi::sdk::EngineHash("VI_COOP_VIEW_HISTORY");
 
@@ -945,6 +1103,11 @@ struct SecondView {
     int hidePad = 0;
     // TwinPort Labs (R1): the runner keeps each view's state on the card apart.
     bool swapState = false;
+    // TwinPort Labs, image tests ("test-camera N"): the second view made from the first player's
+    // camera, as the bench's views: 1 the same camera, 2 1.5 m aside and 15 degrees, 3 turned round.
+    int testCamera = 0;
+    // The camera last given to the runner: the second player's HUD is projected with it.
+    view_hud::Camera shown;
     unsigned runner_flags(bool keep) const { return (keep ? 1u : 0u) | (swapState ? 2u : 0u); }
 
     // The runner's layout: 3 and 4 are side by side and top and bottom with whole views.
@@ -969,6 +1132,7 @@ struct SecondView {
                 else if (word == "whole") wholeViews = true;
                 else if (word == "remote-hide-pad") file >> hidePad;
                 else if (word == "bench") bench.asked = true;
+                else if (word == "test-camera") file >> testCamera;
             }
         }
         period = asked >= 2 && asked <= 8 ? asked : 0;
@@ -985,6 +1149,10 @@ struct SecondView {
                           supported ? "engine function present" : "engine function missing",
                           setLayout ? "takes the layout" : "without layout");
             shvi::api()->log(line);
+            if (testCamera) {
+                std::snprintf(line, sizeof(line), "story_probe: TwinPort test camera %d (second view from the first player's camera)", testCamera);
+                shvi::api()->log(line);
+            }
         }
     }
 
@@ -1040,6 +1208,10 @@ struct SecondView {
 
     void update(Vec3 target, float headingDeg, bool hasHeading, float dt) {
         if (!on() || !finite(target)) return;
+        if (testCamera >= 1 && testCamera <= 3) {
+            publish_from_main(testCamera, A::GET_GAMEPLAY_CAM_COORD(), A::GET_GAMEPLAY_CAM_ROT(2));
+            return;
+        }
         if (!hasPose) {
             yawRad = hasHeading && std::isfinite(headingDeg) ? wrap_rad(headingDeg * 0.0174532925f) : 0.0f;
             lookAt = Vec3{target.x, target.y, target.z + 0.65f};
@@ -1066,6 +1238,7 @@ struct SecondView {
                                    {up.x, up.y, up.z, 0.0f},
                                    {pos.x, pos.y, pos.z, 1.0f}}, fov};
         const auto result = shvi::invoke<std::int32_t>(kPublishSecondView, &view, static_cast<std::int32_t>(period));
+        shown = {pos, forward, right, up, fov, result == SHVI_OK};
         if (result != lastResult) {
             char line[96];
             std::snprintf(line, sizeof(line), "story_probe: TwinPort second view publish result %d", static_cast<int>(result));
@@ -1080,6 +1253,7 @@ struct SecondView {
         shvi::invoke<std::int32_t>(kPublishSecondView, static_cast<const CoopCameraView*>(nullptr), std::int32_t{0});
         running = false;
         hasPose = false;
+        shown = {};
         lastResult = 0;
         shvi::api()->log("story_probe: TwinPort second view stopped");
     }
@@ -1406,19 +1580,25 @@ struct SecondView {
             stop();
             return true;
         }
-        if (!finite(cam) || !finite(rot)) return true;
-        const float yaw = (rot.z + (now.view == 2 ? 15.0f : now.view == 3 ? 180.0f : 0.0f)) * 0.0174532925f;
-        const float pitch = rot.x * 0.0174532925f;
+        publish_from_main(now.view, cam, rot);
+        return true;
+    }
+
+    // The second view made from the first player's camera (bench and "test-camera").
+    void publish_from_main(int view, Vec3 cam, Vec3 rot) {
+        if (!finite(cam) || !finite(rot)) return;
+        // The title returns camera rotations in radians.
+        const float yaw = rot.z + (view == 2 ? 15.0f : view == 3 ? 180.0f : 0.0f) * 0.0174532925f;
+        const float pitch = rot.x;
         const Vec3 look{-std::sin(yaw) * std::cos(pitch), std::cos(yaw) * std::cos(pitch), std::sin(pitch)};
         Vec3 pos = cam;
-        if (now.view == 2) {
-            pos.x += std::cos(rot.z * 0.0174532925f) * 1.5f;
-            pos.y += std::sin(rot.z * 0.0174532925f) * 1.5f;
+        if (view == 2) {
+            pos.x += std::cos(rot.z) * 1.5f;
+            pos.y += std::sin(rot.z) * 1.5f;
         }
         Vec3 forward, right, up;
-        if (!build_cam_basis_3d(pos, Vec3{pos.x + look.x, pos.y + look.y, pos.z + look.z}, forward, right, up)) return true;
+        if (!build_cam_basis_3d(pos, Vec3{pos.x + look.x, pos.y + look.y, pos.z + look.z}, forward, right, up)) return;
         publish(pos, forward, right, up, A::GET_GAMEPLAY_CAM_FOV());
-        return true;
     }
 };
 
@@ -3699,6 +3879,7 @@ void run(void*) {
     std::array<coop_health::Gauge, 4> gauges{};  // P1..P4
     std::array<Ref, 4> gaugeActors{};
     std::uint64_t lastGaugeMs = 0;
+    std::uint64_t lastHudCalibMs = 0;
     TeamBlip teamBlips[3];
     std::uint64_t nextBlipUpdateMs = 0;
     bool dropInCamera = false;              // turn the dynamic camera on once a dropped-in clone exists
@@ -6228,9 +6409,11 @@ void run(void*) {
             }
         }
 
-        // Draw overhead player badges (anchored to exact skel_head bone), lock-on reticles, and break-free prompts
+        // Draw overhead player badges (anchored to exact skel_head bone), lock-on reticles, and break-free prompts.
+        // With TwinPort's independent views each view gets its own HUD, projected with its own camera and
+        // drawn in its own picture; the classic coop keeps one view and the title's own projection.
         if (menuAvailable && !menu.IsOpen() && hasScreenCoord) {
-            shvi::ui::DrawList reticles;
+            shvi::ui::DrawList window;
             constexpr std::int32_t kSkelHeadHash = static_cast<std::int32_t>(0x34C53E77u); // skel_head in build 1794606036
             // Health of each player, read once per frame for the badges and the corner panel.
             const float gaugeDt = lastGaugeMs ? std::min(0.25f, (tNow - lastGaugeMs) / 1000.0f) : 0.0f;
@@ -6250,52 +6433,7 @@ void run(void*) {
             gaugeActors = gaugeNow;
             const bool overheadBars = coop_health::overhead(rules.healthBars);
 
-            const auto append_head_badge = [&](Ref ped, bool inVehNow, shvi::ui::Color accent, const char* label,
-                                               const coop_health::Gauge& gauge) {
-                if (!valid(ped) || !A::DOES_ENTITY_EXIST(ped)) return;
-                const Vec3 basePos = A::GET_ENTITY_COORDS(ped, true);
-                if (!finite(basePos)) return;
-                Vec3 anchor{basePos.x, basePos.y, basePos.z + (inVehNow ? 0.95f : 1.05f)};
-                if (hasBoneIndex && hasBonePos) {
-                    const std::int32_t headIdx = A::GET_ENTITY_BONE_INDEX_BY_NAME(ped, kSkelHeadHash);
-                    if (headIdx >= 0) {
-                        const Vec3 headPos = A::GET_WORLD_POSITION_OF_ENTITY_BONE(ped, headIdx);
-                        if (finite(headPos) && dist_sq(headPos, basePos) < 4.0f) {
-                            anchor = Vec3{headPos.x, headPos.y, headPos.z + (inVehNow ? 0.40f : 0.32f)};
-                        }
-                    }
-                }
-                float sx = 0.0f, sy = 0.0f;
-                if (!A::GET_SCREEN_COORD_FROM_WORLD_COORD(anchor, shvi_p2u(&sx), shvi_p2u(&sy))) return;
-                if (sx < 0.02f || sx > 0.98f || sy < 0.03f || sy > 0.96f) return;
-
-                using Cmd = shvi::ui::DrawCmd;
-                const std::size_t len = std::strlen(label);
-                const float badgeW = std::max(0.024f, 0.012f + static_cast<float>(len) * 0.0056f);
-                constexpr float badgeH = 0.022f;
-                const float bx = sx - badgeW * 0.5f;
-                const bool bar = overheadBars && gauge.maximum;
-                const float by = std::max(0.f, sy - badgeH - (bar ? 0.012f : 0.004f));
-                // Translucent dark pill + colored top accent + centered label + downward head pointer
-                reticles.push_back({Cmd::Rect, bx, by, badgeW, badgeH, {12, 14, 18, 195}, {}});
-                reticles.push_back({Cmd::Rect, bx, by, badgeW, 0.0024f, accent, {}});
-                if (bar) {
-                    reticles.push_back({Cmd::Rect, bx, by + badgeH, badgeW, 0.008f, {12, 14, 18, 215}, {}});
-                    append_health_bar(reticles, gauge, bx + 0.001f, by + badgeH + 0.0015f, badgeW - 0.002f, 0.005f);
-                }
-                reticles.push_back({Cmd::Rect, sx - 0.0012f, by + badgeH + (bar ? 0.008f : 0.f), 0.0024f, 0.0045f, accent, {}});
-                Cmd txt{};
-                txt.kind = Cmd::Text;
-                txt.x = sx;
-                txt.y = by + 0.0040f;
-                txt.scale = 0.24f;
-                txt.font = shvi::ui::font::Bold;
-                txt.color = accent;
-                txt.align = shvi::ui::Align::Center;
-                txt.text = label;
-                reticles.push_back(std::move(txt));
-            };
-
+            constexpr shvi::ui::Color kP1Color{90, 235, 255, 245};
             constexpr shvi::ui::Color kCloneColors[3] = {
                 {95, 245, 130, 245},
                 {190, 160, 255, 245},  // lavender, as the P3 blip
@@ -6303,150 +6441,307 @@ void run(void*) {
             };
             constexpr const char* kCloneTags[3] = {"P2", "P3", "P4"};
 
-            if (!clones.empty() || coopCam.active) {
-                append_head_badge(player, playerInVeh, {90, 235, 255, 245}, "P1", gauges[0]);
-                for (std::size_t idx = 0; idx < clones.size(); ++idx) {
-                    const auto& c = clones[idx];
-                    if (c.slotId >= 3) continue;
-                    const bool cInVeh = idx < cloneInVehList.size() && cloneInVehList[idx];
-                    if (c.isDowned) {
-                        const std::string who = std::to_string(c.slotId + 2);
-                        const std::string downLbl = c.revivePercent > 0
-                            ? trf("hud.reviving", "REVIVING P{0} {1}%", {who, std::to_string(c.revivePercent)})
-                            : trf("hud.down", "P{0} DOWN", {who});
-                        append_head_badge(c.actor, cInVeh, {245, 95, 95, 245}, downLbl.c_str(), gauges[c.slotId + 1]);
-                    } else {
-                        append_head_badge(c.actor, cInVeh, kCloneColors[c.slotId], kCloneTags[c.slotId], gauges[c.slotId + 1]);
-                    }
+            // The views. The title's GET_SCREEN_COORD_FROM_WORLD_COORD follows the camera of the tick being
+            // built, which alternates between the two views, so independent views project themselves.
+            struct HudView {
+                view_hud::Camera cam;
+                view_hud::Region region;
+                int self = -1;       // the player looking through it (0 P1, n clone slot n - 1), -1 nobody
+                Ref selfPed{};
+                Vec3 camPos{};
+                float fx = 0.0f, fy = 1.0f, rx = 1.0f, ry = 0.0f;  // the camera's ground basis, for the edge arrows
+            };
+            const bool multiView = secondView.on() && !clones.empty();
+            std::array<HudView, 2> views{};
+            views[0].selfPed = player;
+            views[0].camPos = activeCamPos;
+            views[0].fx = camFx, views[0].fy = camFy, views[0].rx = camRx, views[0].ry = camRy;
+            const view_hud::Camera gameplayCam = hasCamCoord && hasCamRot && hasCamFov
+                ? view_hud::from_rotation(A::GET_GAMEPLAY_CAM_COORD(), A::GET_GAMEPLAY_CAM_ROT(2), A::GET_GAMEPLAY_CAM_FOV())
+                : view_hud::Camera{};
+            int viewCount = 1;
+            if (multiView) {
+                views[0].cam = gameplayCam;  // the first player's view is the title's gameplay camera
+                views[0].self = 0;
+                views[1].cam = secondView.shown;
+                views[1].self = clones[0].slotId + 1;
+                views[1].selfPed = clones[0].actor;
+                for (int i = 0; i < 2; ++i) {
+                    auto& v = views[i];
+                    v.region = view_hud::region(secondView.layout, secondView.wholeViews, i);
+                    v.camPos = v.cam.pos;
+                    // Looking straight down, the screen's up is the ground's ahead.
+                    Vec3 ahead = std::hypot(v.cam.fwd.x, v.cam.fwd.y) > 0.05f ? v.cam.fwd : v.cam.up;
+                    const float len = std::hypot(ahead.x, ahead.y);
+                    if (len > 1e-4f) v.fx = ahead.x / len, v.fy = ahead.y / len, v.rx = v.fy, v.ry = -v.fx;
                 }
+                viewCount = 2;
             }
 
-            // Corner panel: one compact row per player, below the game's upper-right counters.
-            if (coop_health::hud(rules.healthBars) && !clones.empty()) {
-                using namespace shvi::ui;
-                constexpr float width = 0.120f, rowH = 0.024f;
-                constexpr float left = 1.f - 0.030f - width;
-                constexpr Color kTags[4] = {{90, 235, 255, 245}, {95, 245, 130, 245}, {190, 160, 255, 245}, {245, 110, 235, 245}};
-                float y = 0.275f;
-                for (std::size_t i = 0; i < gauges.size(); ++i) {
-                    if (!gauges[i].maximum) continue;
-                    reticles.push_back({DrawCmd::Rect, left, y, width, rowH, {4, 7, 5, 205}, {}});
-                    reticles.push_back({DrawCmd::Rect, left, y, 0.0018f, rowH, kTags[i], {}});
-                    reticles.push_back({DrawCmd::Text, left + 0.006f, y + 0.003f, 0, 0, kTags[i],
-                                        "P" + std::to_string(i + 1), 0.25f, font::Bold, Align::Left});
-                    append_health_bar(reticles, gauges[i], left + 0.027f, y + 0.009f, 0.060f, 0.006f);
-                    char percent[8];
-                    std::snprintf(percent, sizeof(percent), "%d%%", static_cast<int>(std::round(gauges[i].fraction * 100)));
-                    reticles.push_back({DrawCmd::Text, left + width - 0.006f, y + 0.003f, 0, 0, {226, 248, 230, 255},
-                                        percent, 0.24f, font::Bold, Align::Right});
-                    y += rowH + 0.003f;
-                }
+            // Calibration, every 5 s: the title's projection of P1's chest against the two cameras.
+            if (tNow - lastHudCalibMs >= 5000 && finite(ppos)) {
+                lastHudCalibMs = tNow;
+                const Vec3 at{ppos.x, ppos.y, ppos.z + 0.8f};
+                float nx = -1, ny = -1, ax = -1, ay = -1, bx = -1, by = -1;
+                const bool native = A::GET_SCREEN_COORD_FROM_WORLD_COORD(at, shvi_p2u(&nx), shvi_p2u(&ny));
+                view_hud::project(gameplayCam, at, ax, ay);
+                view_hud::project(secondView.shown, at, bx, by);
+                char line[200];
+                std::snprintf(line, sizeof(line),
+                              "story_probe: hud calib native %d %.3f %.3f, P1 camera %.3f %.3f (fov %.1f), P2 camera %.3f %.3f%s",
+                              native ? 1 : 0, nx, ny, ax, ay, gameplayCam.fovDeg, bx, by,
+                              coopCam.active ? " (coop camera)" : "");
+                api->log(line);
             }
 
-            // Arrows on the screen edge for players out of view, and a warning past 80 m from P1
-            if (rules.markers && (!clones.empty() || coopCam.active)) {
-                const auto append_offscreen = [&](Ref ped, shvi::ui::Color color, const char* tag, bool withDistance) {
-                    if (!valid(ped) || !A::DOES_ENTITY_EXIST(ped)) return;
-                    const Vec3 pos = A::GET_ENTITY_COORDS(ped, true);
-                    if (!finite(pos)) return;
-                    float sx = 0.0f, sy = 0.0f;
-                    if (A::GET_SCREEN_COORD_FROM_WORLD_COORD(Vec3{pos.x, pos.y, pos.z + 0.3f}, shvi_p2u(&sx), shvi_p2u(&sy)) &&
-                        sx >= 0.03f && sx <= 0.97f && sy >= 0.04f && sy <= 0.96f) return;
-                    const float dx = pos.x - activeCamPos.x, dy = pos.y - activeCamPos.y;
-                    const auto marker = coop_tracking::edge_marker(dx * camRx + dy * camRy, dx * camFx + dy * camFy);
-                    std::string label = tag;
-                    if (withDistance && finite(ppos)) label += " " + coop_tracking::distance_text(std::sqrt(dist_sq(ppos, pos)));
-                    coop_tracking::append_edge_arrow(reticles, marker, color, label);
+            // One view per output (Remote): the second view's HUD goes to the remote client.
+            const bool remoteOut = multiView && secondView.layout == 0;
+            shvi::ui::DrawList remoteHud;
+            for (int vi = 0; vi < viewCount; ++vi) {
+                const HudView& v = views[vi];
+                if (multiView && !v.cam.ok) continue;  // no camera: no HUD rather than one in the wrong place
+                const float W = v.region.w, H = v.region.h;  // the view's picture, in HUD units
+                shvi::ui::DrawList reticles;
+
+                // A world point in this view's picture (0..1); the bounds are checked by each caller.
+                const auto project = [&](Vec3 p, float& sx, float& sy) -> bool {
+                    if (!multiView) return A::GET_SCREEN_COORD_FROM_WORLD_COORD(p, shvi_p2u(&sx), shvi_p2u(&sy));
+                    float fx = 0.0f, fy = 0.0f;
+                    return view_hud::project(v.cam, p, fx, fy) && v.region.shown(fx, fy, sx, sy);
                 };
-                append_offscreen(player, {90, 235, 255, 245}, "P1", false);
-                float warnY = 0.085f;
-                for (const auto& c : clones) {
-                    if (c.slotId >= 3) continue;
-                    append_offscreen(c.actor, kCloneColors[c.slotId], kCloneTags[c.slotId], true);
-                    if (!valid(c.actor) || !finite(ppos)) continue;
-                    const Vec3 cp = A::GET_ENTITY_COORDS(c.actor, true);
-                    const float meters = finite(cp) ? std::sqrt(dist_sq(ppos, cp)) : 0.0f;
-                    if (meters <= 80.0f) continue;
-                    std::string warn = trf("hud.far_away", "{0} is far away: {1}", {kCloneTags[c.slotId], coop_tracking::distance_text(meters)});
-                    shvi::ui::DrawCmd text{};
-                    text.kind = shvi::ui::DrawCmd::Text;
-                    text.x = 0.5f;
-                    text.y = warnY;
-                    text.scale = 0.28f;
-                    text.font = shvi::ui::font::Bold;
-                    text.color = kCloneColors[c.slotId];
-                    text.align = shvi::ui::Align::Center;
-                    text.text = std::move(warn);
-                    reticles.push_back(std::move(text));
-                    warnY += 0.03f;
-                }
-            }
+                // The clone's marks go to the view it plays in: the second player's to the second view.
+                const auto ownedHere = [&](std::size_t ci) { return !multiView || (ci == 0) == (vi == 1); };
+                const Vec3 selfPos = valid(v.selfPed) && A::DOES_ENTITY_EXIST(v.selfPed)
+                    ? A::GET_ENTITY_COORDS(v.selfPed, true) : Vec3{};
+                const int originWho = multiView ? v.self : 0;  // the distances are counted from this player
 
-            const auto append_lock_reticle = [&](Ref target, shvi::ui::Color color, const char* tag) {
-                if (!valid(target) || !A::DOES_ENTITY_EXIST(target)) return;
-                const Vec3 tp = target_aim_point(target, hasHumanPed);
-                if (!finite(tp)) return;
-                float sx = 0.0f, sy = 0.0f;
-                if (A::GET_SCREEN_COORD_FROM_WORLD_COORD(tp, shvi_p2u(&sx), shvi_p2u(&sy)) &&
-                    sx >= 0.02f && sx <= 0.98f && sy >= 0.02f && sy <= 0.98f) {
-                    coop_menu::Menu::AppendReticle(reticles, sx, sy, color, tag);
-                }
-            };
-            // With nothing locked, the mark sits where the shot goes, so every player sees their aim.
-            const auto append_aim_reticle = [&](Vec3 at, shvi::ui::Color color, const char* tag, bool onTarget = false) {
-                float sx = 0.0f, sy = 0.0f;
-                if (finite(at) && (at.x != 0.0f || at.y != 0.0f) &&
-                    A::GET_SCREEN_COORD_FROM_WORLD_COORD(at, shvi_p2u(&sx), shvi_p2u(&sy)) &&
-                    sx >= 0.02f && sx <= 0.98f && sy >= 0.02f && sy <= 0.98f) {
-                    if (!onTarget) color.a = 150;
-                    coop_menu::Menu::AppendReticle(reticles, sx, sy, color, tag);
-                }
-            };
-            if (coopCam.active && valid(protCombat.aimLock)) {
-                append_lock_reticle(protCombat.aimLock, {80, 235, 255, 235},
-                                    protCombat.usingKeyboard ? "P1 [Q/E]" : "P1 [LB/RB]");
-            } else if (coopCam.active && protCombat.wasAiming) {
-                append_aim_reticle(protCombat.lastAimTarget, {80, 235, 255, 235}, "P1");
-            }
-            std::vector<std::pair<float, float>> placedLabels;
-            for (std::size_t ci = 0; ci < clones.size(); ++ci) {
-                const auto& c = clones[ci];
-                // The cross sits where the player aims; their target, if any, wears their colour.
-                if (c.wasAiming && c.slotId < 3) {
-                    const bool held = valid(c.shotTarget) && A::DOES_ENTITY_EXIST(c.shotTarget);
-                    if (!held) append_aim_reticle(c.aimLine, kCloneColors[c.slotId], kCloneTags[c.slotId], false);
-                    const Vec3 tp = held ? target_aim_point(c.shotTarget, hasHumanPed) : Vec3{};
-                    float sx = 0.0f, sy = 0.0f;
-                    if (held && finite(tp) && A::GET_SCREEN_COORD_FROM_WORLD_COORD(tp, shvi_p2u(&sx), shvi_p2u(&sy)) &&
-                        sx >= 0.02f && sx <= 0.98f && sy >= 0.02f && sy <= 0.98f) {
-                        // Labels of nearby targets (same enemy or two side by side) stack instead of overlapping.
-                        int row = 0;
-                        for (const auto& [px, py] : placedLabels)
-                            if (std::fabs(px - sx) < 0.11f && std::fabs(py - sy) < 0.06f) ++row;
-                        placedLabels.push_back({sx, sy});
-                        shvi::ui::Color color = kCloneColors[c.slotId];
-                        std::string label = kCloneTags[c.slotId];
-                        if (c.shotBlocked) {
-                            color.a = 130;
-                            label = trf("hud.aim_blocked", "{0}: teammate in the way", {label});
+                const auto append_head_badge = [&](Ref ped, bool inVehNow, shvi::ui::Color accent, const char* label,
+                                                   const coop_health::Gauge& gauge) {
+                    if (!valid(ped) || !A::DOES_ENTITY_EXIST(ped)) return;
+                    const Vec3 basePos = A::GET_ENTITY_COORDS(ped, true);
+                    if (!finite(basePos)) return;
+                    Vec3 anchor{basePos.x, basePos.y, basePos.z + (inVehNow ? 0.95f : 1.05f)};
+                    if (hasBoneIndex && hasBonePos) {
+                        const std::int32_t headIdx = A::GET_ENTITY_BONE_INDEX_BY_NAME(ped, kSkelHeadHash);
+                        if (headIdx >= 0) {
+                            const Vec3 headPos = A::GET_WORLD_POSITION_OF_ENTITY_BONE(ped, headIdx);
+                            if (finite(headPos) && dist_sq(headPos, basePos) < 4.0f) {
+                                anchor = Vec3{headPos.x, headPos.y, headPos.z + (inVehNow ? 0.40f : 0.32f)};
+                            }
                         }
-                        coop_menu::Menu::AppendTargetMark(reticles, sx, sy, std::sqrt(dist_sq(activeCamPos, tp)), row, color,
-                                                          label);
                     }
-                }
-                if (c.underCloseAttack && valid(c.actor) && A::DOES_ENTITY_EXIST(c.actor) && c.slotId < 3) {
-                    const Vec3 cp = A::GET_ENTITY_COORDS(c.actor, true);
                     float sx = 0.0f, sy = 0.0f;
-                    if (finite(cp) &&
-                        A::GET_SCREEN_COORD_FROM_WORLD_COORD(Vec3{cp.x, cp.y, cp.z + 1.05f},
-                                                             shvi_p2u(&sx), shvi_p2u(&sy)) &&
-                        sx >= 0.02f && sx <= 0.90f && sy >= 0.05f && sy <= 0.95f) {
-                        reticles.push_back({shvi::ui::DrawCmd::Text, sx, sy, 0, 0, {255, 230, 80, 255},
-                                            trf("hud.break_free", "C{0}: Square/X/Space break free!", {std::to_string(c.slotId + 1)})});
+                    if (!project(anchor, sx, sy)) return;
+                    if (sx < 0.02f || sx > 0.98f || sy < 0.03f || sy > 0.96f) return;
+                    sx *= W, sy *= H;
+
+                    using Cmd = shvi::ui::DrawCmd;
+                    const std::size_t len = std::strlen(label);
+                    const float badgeW = std::max(0.024f, 0.012f + static_cast<float>(len) * 0.0056f);
+                    constexpr float badgeH = 0.022f;
+                    const float bx = sx - badgeW * 0.5f;
+                    const bool bar = overheadBars && gauge.maximum;
+                    const float by = std::max(0.f, sy - badgeH - (bar ? 0.012f : 0.004f));
+                    // Translucent dark pill + colored top accent + centered label + downward head pointer
+                    reticles.push_back({Cmd::Rect, bx, by, badgeW, badgeH, {12, 14, 18, 195}, {}});
+                    reticles.push_back({Cmd::Rect, bx, by, badgeW, 0.0024f, accent, {}});
+                    if (bar) {
+                        reticles.push_back({Cmd::Rect, bx, by + badgeH, badgeW, 0.008f, {12, 14, 18, 215}, {}});
+                        append_health_bar(reticles, gauge, bx + 0.001f, by + badgeH + 0.0015f, badgeW - 0.002f, 0.005f);
+                    }
+                    reticles.push_back({Cmd::Rect, sx - 0.0012f, by + badgeH + (bar ? 0.008f : 0.f), 0.0024f, 0.0045f, accent, {}});
+                    Cmd txt{};
+                    txt.kind = Cmd::Text;
+                    txt.x = sx;
+                    txt.y = by + 0.0040f;
+                    txt.scale = 0.24f;
+                    txt.font = shvi::ui::font::Bold;
+                    txt.color = accent;
+                    txt.align = shvi::ui::Align::Center;
+                    txt.text = label;
+                    reticles.push_back(std::move(txt));
+                };
+
+                // The player's own marker is hidden in their own view, unless they are down.
+                if (!clones.empty() || coopCam.active) {
+                    if (v.self != 0) append_head_badge(player, playerInVeh, kP1Color, "P1", gauges[0]);
+                    for (std::size_t idx = 0; idx < clones.size(); ++idx) {
+                        const auto& c = clones[idx];
+                        if (c.slotId >= 3) continue;
+                        const bool cInVeh = idx < cloneInVehList.size() && cloneInVehList[idx];
+                        if (c.isDowned) {
+                            const std::string who = std::to_string(c.slotId + 2);
+                            const std::string downLbl = c.revivePercent > 0
+                                ? trf("hud.reviving", "REVIVING P{0} {1}%", {who, std::to_string(c.revivePercent)})
+                                : trf("hud.down", "P{0} DOWN", {who});
+                            append_head_badge(c.actor, cInVeh, {245, 95, 95, 245}, downLbl.c_str(), gauges[c.slotId + 1]);
+                        } else if (v.self != c.slotId + 1) {
+                            append_head_badge(c.actor, cInVeh, kCloneColors[c.slotId], kCloneTags[c.slotId], gauges[c.slotId + 1]);
+                        }
                     }
                 }
+
+                // Corner panel: one compact row per player, below the game's upper-right counters.
+                if (coop_health::hud(rules.healthBars) && !clones.empty()) {
+                    using namespace shvi::ui;
+                    constexpr float width = 0.120f, rowH = 0.024f;
+                    const float left = W - 0.030f - width;
+                    constexpr Color kTags[4] = {{90, 235, 255, 245}, {95, 245, 130, 245}, {190, 160, 255, 245}, {245, 110, 235, 245}};
+                    float y = 0.275f;
+                    for (std::size_t i = 0; i < gauges.size(); ++i) {
+                        if (!gauges[i].maximum) continue;
+                        reticles.push_back({DrawCmd::Rect, left, y, width, rowH, {4, 7, 5, 205}, {}});
+                        reticles.push_back({DrawCmd::Rect, left, y, 0.0018f, rowH, kTags[i], {}});
+                        reticles.push_back({DrawCmd::Text, left + 0.006f, y + 0.003f, 0, 0, kTags[i],
+                                            "P" + std::to_string(i + 1), 0.25f, font::Bold, Align::Left});
+                        append_health_bar(reticles, gauges[i], left + 0.027f, y + 0.009f, 0.060f, 0.006f);
+                        char percent[8];
+                        std::snprintf(percent, sizeof(percent), "%d%%", static_cast<int>(std::round(gauges[i].fraction * 100)));
+                        reticles.push_back({DrawCmd::Text, left + width - 0.006f, y + 0.003f, 0, 0, {226, 248, 230, 255},
+                                            percent, 0.24f, font::Bold, Align::Right});
+                        y += rowH + 0.003f;
+                    }
+                }
+
+                // Arrows on the picture's edge for players out of view, and a warning past 80 m from the
+                // view's own player (P1 in the classic coop)
+                if (rules.markers && (!clones.empty() || coopCam.active)) {
+                    const auto append_offscreen = [&](Ref ped, shvi::ui::Color color, const char* tag, bool withDistance) {
+                        if (!valid(ped) || !A::DOES_ENTITY_EXIST(ped)) return;
+                        const Vec3 pos = A::GET_ENTITY_COORDS(ped, true);
+                        if (!finite(pos)) return;
+                        float sx = 0.0f, sy = 0.0f;
+                        if (project(Vec3{pos.x, pos.y, pos.z + 0.3f}, sx, sy) &&
+                            sx >= 0.03f && sx <= 0.97f && sy >= 0.04f && sy <= 0.96f) return;
+                        const float dx = pos.x - v.camPos.x, dy = pos.y - v.camPos.y;
+                        const auto marker = coop_tracking::edge_marker(dx * v.rx + dy * v.ry, dx * v.fx + dy * v.fy, 0.07f, W, H);
+                        std::string label = tag;
+                        if (withDistance && finite(selfPos)) label += " " + coop_tracking::distance_text(std::sqrt(dist_sq(selfPos, pos)));
+                        coop_tracking::append_edge_arrow(reticles, marker, color, label, W, H);
+                    };
+                    float warnY = 0.085f;
+                    const auto warn_far = [&](Ref ped, shvi::ui::Color color, const char* tag) {
+                        if (!valid(ped) || !finite(selfPos)) return;
+                        const Vec3 cp = A::GET_ENTITY_COORDS(ped, true);
+                        const float meters = finite(cp) ? std::sqrt(dist_sq(selfPos, cp)) : 0.0f;
+                        if (meters <= 80.0f) return;
+                        std::string warn = trf("hud.far_away", "{0} is far away: {1}", {tag, coop_tracking::distance_text(meters)});
+                        shvi::ui::DrawCmd text{};
+                        text.kind = shvi::ui::DrawCmd::Text;
+                        text.x = 0.5f * W;
+                        text.y = warnY;
+                        text.scale = 0.28f;
+                        text.font = shvi::ui::font::Bold;
+                        text.color = color;
+                        text.align = shvi::ui::Align::Center;
+                        text.text = std::move(warn);
+                        reticles.push_back(std::move(text));
+                        warnY += 0.03f;
+                    };
+                    if (v.self != 0) append_offscreen(player, kP1Color, "P1", multiView);
+                    if (originWho != 0) warn_far(player, kP1Color, "P1");
+                    for (const auto& c : clones) {
+                        if (c.slotId >= 3 || v.self == c.slotId + 1) continue;
+                        append_offscreen(c.actor, kCloneColors[c.slotId], kCloneTags[c.slotId], true);
+                        warn_far(c.actor, kCloneColors[c.slotId], kCloneTags[c.slotId]);
+                    }
+                }
+
+                const auto in_picture = [&](Vec3 p, float& sx, float& sy) {
+                    if (!finite(p) || !project(p, sx, sy) || sx < 0.02f || sx > 0.98f || sy < 0.02f || sy > 0.98f) return false;
+                    sx *= W, sy *= H;
+                    return true;
+                };
+                const auto append_lock_reticle = [&](Ref target, shvi::ui::Color color, const char* tag) {
+                    if (!valid(target) || !A::DOES_ENTITY_EXIST(target)) return;
+                    float sx = 0.0f, sy = 0.0f;
+                    if (in_picture(target_aim_point(target, hasHumanPed), sx, sy))
+                        coop_menu::Menu::AppendReticle(reticles, sx, sy, color, tag);
+                };
+                // With nothing locked, the mark sits where the shot goes, so every player sees their aim.
+                const auto append_aim_reticle = [&](Vec3 at, shvi::ui::Color color, const char* tag, bool onTarget = false) {
+                    float sx = 0.0f, sy = 0.0f;
+                    if ((at.x != 0.0f || at.y != 0.0f) && in_picture(at, sx, sy)) {
+                        if (!onTarget) color.a = 150;
+                        coop_menu::Menu::AppendReticle(reticles, sx, sy, color, tag);
+                    }
+                };
+                if (vi == 0 && coopCam.active && valid(protCombat.aimLock)) {
+                    append_lock_reticle(protCombat.aimLock, {80, 235, 255, 235},
+                                        protCombat.usingKeyboard ? "P1 [Q/E]" : "P1 [LB/RB]");
+                } else if (vi == 0 && coopCam.active && protCombat.wasAiming) {
+                    append_aim_reticle(protCombat.lastAimTarget, {80, 235, 255, 235}, "P1");
+                }
+                std::vector<std::pair<float, float>> placedLabels;
+                for (std::size_t ci = 0; ci < clones.size(); ++ci) {
+                    const auto& c = clones[ci];
+                    if (!ownedHere(ci)) continue;
+                    // The cross sits where the player aims; their target, if any, wears their colour.
+                    if (c.wasAiming && c.slotId < 3) {
+                        const bool held = valid(c.shotTarget) && A::DOES_ENTITY_EXIST(c.shotTarget);
+                        if (!held) append_aim_reticle(c.aimLine, kCloneColors[c.slotId], kCloneTags[c.slotId], false);
+                        const Vec3 tp = held ? target_aim_point(c.shotTarget, hasHumanPed) : Vec3{};
+                        float sx = 0.0f, sy = 0.0f;
+                        if (held && in_picture(tp, sx, sy)) {
+                            // Labels of nearby targets (same enemy or two side by side) stack instead of overlapping.
+                            int row = 0;
+                            for (const auto& [px, py] : placedLabels)
+                                if (std::fabs(px - sx) < 0.11f && std::fabs(py - sy) < 0.06f) ++row;
+                            placedLabels.push_back({sx, sy});
+                            shvi::ui::Color color = kCloneColors[c.slotId];
+                            std::string label = kCloneTags[c.slotId];
+                            if (c.shotBlocked) {
+                                color.a = 130;
+                                label = trf("hud.aim_blocked", "{0}: teammate in the way", {label});
+                            }
+                            coop_menu::Menu::AppendTargetMark(reticles, sx, sy, std::sqrt(dist_sq(v.camPos, tp)), row, color,
+                                                              label);
+                        }
+                    }
+                    if (c.underCloseAttack && valid(c.actor) && A::DOES_ENTITY_EXIST(c.actor) && c.slotId < 3) {
+                        const Vec3 cp = A::GET_ENTITY_COORDS(c.actor, true);
+                        float sx = 0.0f, sy = 0.0f;
+                        if (finite(cp) && project(Vec3{cp.x, cp.y, cp.z + 1.05f}, sx, sy) &&
+                            sx >= 0.02f && sx <= 0.90f && sy >= 0.05f && sy <= 0.95f) {
+                            reticles.push_back({shvi::ui::DrawCmd::Text, sx * W, sy * H, 0, 0, {255, 230, 80, 255},
+                                                trf("hud.break_free", "C{0}: Square/X/Space break free!", {std::to_string(c.slotId + 1)})});
+                        }
+                    }
+                }
+
+                // The second player's weapon: the title draws only the first player's.
+                if (multiView && vi == 1 && clones[0].slotId < 3) {
+                    const auto& c = clones[0];
+                    std::uint32_t weapon = 0;
+                    if (hasGetCurWpn && A::GET_CURRENT_PED_WEAPON(c.actor, shvi_p2u(&weapon), 0, false) && is_firearm_weapon(weapon)) {
+                        const std::uint32_t ammoType = hasAmmoStock ? A::GET_PED_AMMO_TYPE_FROM_WEAPON(c.actor, weapon) : 0;
+                        const int stock = ammoType ? A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType) : -1;
+                        char ammo[32];
+                        if (c.clipWeapon == weapon && stock >= 0) std::snprintf(ammo, sizeof(ammo), "%d / %d", c.clipAmmoLeft, stock);
+                        else if (c.clipWeapon == weapon) std::snprintf(ammo, sizeof(ammo), "%d", c.clipAmmoLeft);
+                        else if (stock >= 0) std::snprintf(ammo, sizeof(ammo), "%d", stock);
+                        else ammo[0] = 0;
+                        if (ammo[0]) {
+                            using namespace shvi::ui;
+                            constexpr float width = 0.110f, rowH = 0.034f;
+                            const float left = W - 0.030f - width, top = H - 0.090f;
+                            reticles.push_back({DrawCmd::Rect, left, top, width, rowH, {4, 7, 5, 205}, {}});
+                            reticles.push_back({DrawCmd::Rect, left, top, 0.0018f, rowH, kCloneColors[c.slotId], {}});
+                            reticles.push_back({DrawCmd::Text, left + 0.006f, top + 0.006f, 0, 0, kCloneColors[c.slotId],
+                                                kCloneTags[c.slotId], 0.25f, font::Bold, Align::Left});
+                            reticles.push_back({DrawCmd::Text, left + width - 0.006f, top + 0.004f, 0, 0, {226, 248, 230, 255},
+                                                ammo, 0.32f, font::Bold, Align::Right});
+                        }
+                    }
+                }
+
+                // One output per view: the window shows both pictures when split; a separate viewer
+                // (Remote) gets only the frames, so the second view's HUD stays off this window.
+                if (vi == 0 || !remoteOut) view_hud::place(window, reticles, v.region);
+                else remoteHud = std::move(reticles);
             }
-            if (!reticles.empty()) shvi::ui::Submit(menuRenderer, reticles);
+            if (remoteOut) view_hud::publish_remote(remoteHud);
+            if (!window.empty()) shvi::ui::Submit(menuRenderer, window);
             log_missing_translations(api);
         }
     }

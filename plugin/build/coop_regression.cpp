@@ -157,6 +157,40 @@ int main() {
         // a point at the computed distance projects exactly on the margin
         const float tanH = std::tan(55.0f * 0.5f * 3.14159265f / 180.0f) * 0.8f * T::kAspect;
         expect(std::fabs(20.0f / farD - tanH) < 1e-3f, "framing puts the outermost player on the margin");
+        const auto tall = T::edge_marker(0.0f, -10.0f, 0.07f, 1.0f, 2.0f);
+        expect(std::fabs(tall.y - 1.93f) < 1e-3f && std::fabs(tall.x - 0.5f) < 1e-3f, "a split view's arrow on its own bottom edge");
+    }
+    {
+        namespace H = view_hud;
+        const auto cam = H::from_rotation({0, 0, 0, 0}, {0, 0, 0, 0}, 60.0f);  // looking north (+y)
+        float x = 0, y = 0;
+        const float t = std::tan(30.0f * 3.14159265f / 180.0f);
+        expect(cam.ok && H::project(cam, {0, 10, 0, 0}, x, y) && std::fabs(x - 0.5f) < 1e-4f && std::fabs(y - 0.5f) < 1e-4f,
+               "a point ahead projects at the centre");
+        expect(H::project(cam, {10 * t * H::kFrameAspect, 10, 10 * t, 0}, x, y) && std::fabs(x - 1) < 1e-3f && std::fabs(y) < 1e-3f,
+               "the vertical fov and the 16:9 frame reach the top right corner");
+        expect(!H::project(cam, {0, -10, 0, 0}, x, y), "a point behind the camera is not projected");
+        const auto west = H::from_rotation({0, 0, 0, 0}, {0, 0, 1.5707963f, 0}, 60.0f);  // radians, as the title
+        expect(H::project(west, {-10, 0, 0, 0}, x, y) && std::fabs(x - 0.5f) < 1e-4f, "heading 90 looks west, as the title");
+        // Side by side, centre band: the second player's picture is the right half, 1 x 2 HUD units.
+        const auto sbs = H::region(2, false, 1);
+        float px = 0, py = 0;
+        expect(sbs.shown(0.5f, 0.5f, px, py) && std::fabs(px - 0.5f) < 1e-4f, "the frame's centre is the picture's");
+        expect(!sbs.shown(0.2f, 0.5f, px, py), "the frame's left quarter is cut off");
+        shvi::ui::DrawList in, out;
+        in.push_back({shvi::ui::DrawCmd::Rect, sbs.w, sbs.h, 0, 0, {}, {}});
+        H::place(out, in, sbs);
+        expect(std::fabs(sbs.w - 1) < 1e-4f && std::fabs(sbs.h - 2) < 1e-4f && std::fabs(out[0].x - 1) < 1e-4f &&
+               std::fabs(out[0].y - 1) < 1e-4f, "the picture's far corner is the window's");
+        const auto tb = H::region(1, false, 0), whole = H::region(2, true, 1), viewer = H::region(0, false, 1);
+        expect(std::fabs(tb.w - 2) < 1e-4f && std::fabs(tb.h - 1) < 1e-4f && tb.y == 0, "top and bottom: P1 on top, 2 x 1");
+        expect(std::fabs(whole.w - 1) < 1e-4f && std::fabs(whole.h - 1) < 1e-4f && whole.x == 0.5f, "whole views keep 16:9");
+        expect(viewer.w == 1 && viewer.h == 1 && viewer.x == 0 && viewer.sx == 1, "one view per output: the frame itself");
+        shvi::ui::DrawList hud;
+        hud.push_back({shvi::ui::DrawCmd::Rect, 0.5f, 0.25f, 0.1f, 0.02f, {12, 14, 18, 195}, {}});
+        hud.push_back({shvi::ui::DrawCmd::Text, 0.5f, 0.3f, 0, 0, {95, 245, 130, 245}, "P2\nx", 0.24f, 1, shvi::ui::Align::Center});
+        expect(H::serialize(hud) == "R 0.5000 0.2500 0.1000 0.0200 0c0e12c3\nT 0.5000 0.3000 0.2400 1 1 5ff582f5 P2 x\n",
+               "the remote HUD's lines");
     }
     {
         namespace I = twinport_i18n;

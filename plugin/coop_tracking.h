@@ -22,17 +22,18 @@ struct EdgeMarker {
 
 // localRight / localAhead: the player's offset in the camera's horizontal frame. Ahead is up on screen,
 // so a player behind the camera gets an arrow on the bottom edge, never a mirrored one at the top.
-inline EdgeMarker edge_marker(float localRight, float localAhead, float inset = 0.07f) {
+// w, h: the picture in screen units (a split view's picture may be 1 x 2 of them).
+inline EdgeMarker edge_marker(float localRight, float localAhead, float inset = 0.07f, float w = 1.0f,
+                              float h = 1.0f) {
     float px = localRight, py = -localAhead;
     const float length = std::hypot(px, py);
     if (length < 1e-4f) { px = 0.0f; py = 1.0f; }
     else { px /= length; py /= length; }
     const float nx = px / kAspect;
-    const float half = 0.5f - inset;
     float t = 1e9f;
-    if (std::fabs(nx) > 1e-6f) t = std::min(t, half / std::fabs(nx));
-    if (std::fabs(py) > 1e-6f) t = std::min(t, half / std::fabs(py));
-    return {0.5f + nx * t, 0.5f + py * t, px, py};
+    if (std::fabs(nx) > 1e-6f) t = std::min(t, (w * 0.5f - inset) / std::fabs(nx));
+    if (std::fabs(py) > 1e-6f) t = std::min(t, (h * 0.5f - inset) / std::fabs(py));
+    return {w * 0.5f + nx * t, h * 0.5f + py * t, px, py};
 }
 
 inline std::string distance_text(float meters) {
@@ -46,7 +47,7 @@ inline std::string distance_text(float meters) {
 // A chevron of small squares (the overlay draws rectangles and text only), outlined in dark for
 // daylight, with "P2 42 m" just inside the screen.
 inline void append_edge_arrow(shvi::ui::DrawList& out, const EdgeMarker& m, shvi::ui::Color color,
-                              const std::string& label) {
+                              const std::string& label, float w = 1.0f, float h = 1.0f) {
     using Cmd = shvi::ui::DrawCmd;
     constexpr float kDot = 0.0046f, kStep = 0.0040f, kSpread = 0.72f;
     constexpr int kDots = 5;
@@ -66,8 +67,8 @@ inline void append_edge_arrow(shvi::ui::DrawList& out, const EdgeMarker& m, shvi
     }
     Cmd text{};
     text.kind = Cmd::Text;
-    text.x = std::clamp(m.x - m.dirX * 0.048f / kAspect, 0.05f, 0.95f);
-    text.y = std::clamp(m.y - m.dirY * 0.048f - 0.011f, 0.03f, 0.94f);
+    text.x = std::clamp(m.x - m.dirX * 0.048f / kAspect, 0.05f, w - 0.05f);
+    text.y = std::clamp(m.y - m.dirY * 0.048f - 0.011f, 0.03f, h - 0.06f);
     text.scale = 0.24f;
     text.font = shvi::ui::font::Bold;
     text.color = color;

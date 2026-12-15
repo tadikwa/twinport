@@ -17,6 +17,7 @@ from game_video import SecondViewEncoder
 from host import Host, server_tls, setup_ice
 from identity import issue, save
 from lan import Endpoint, advertisement, auto_bind, invite_text, private
+from remote_hud import RemoteHud
 from remote_pad import RemotePad
 
 ROOT = Path(__file__).resolve().parent
@@ -138,6 +139,7 @@ async def run(args):
         host.game_video = SecondViewEncoder(args.video_size, args.bitrate * 1_000_000)
         host.game_video.start()
         host.remote_pad = RemotePad()
+        host.remote_hud = RemoteHud()
     secure = web.AppRunner(host.secure_app(), access_log=None)
     pair = web.AppRunner(host.pair_app(), access_log=None)
     await secure.setup()
