@@ -6,6 +6,10 @@ odd while it writes, then the pixels. One thread copies each new frame,
 scales it on the CPU (swscale) and encodes it with h264_nvenc. The H.264
 packets go to aiortc as they are (RTCRtpSender packs av.Packet without
 encoding again).
+
+R5: where the runner encodes the view itself (NVENC on its D3D12 device), it
+writes H.264 access units to Local\\TwinPortSecondViewH264 ("TPH1", a ring
+of 8 units) and nothing to the shared frame; they are sent as they are.
 """
 import asyncio
 from fractions import Fraction
@@ -26,6 +30,47 @@ MAGIC = 0x31565054  # "TPV1"
 FORMATS = {24: "x2bgr10le", 28: "rgba", 29: "rgba", 87: "bgra", 91: "bgra", 103: "nv12"}
 CLOCK = 90_000
 LOG = logging.getLogger("twinport.video")
+
+RING_NAME = "Local\\TwinPortSecondViewH264"
+RING_MAGIC = 0x31485054  # "TPH1"
+RING_HEADER, RING_UNITS, UNIT_BYTES, UNIT_HEAD = 4096, 8, 1 << 20, 64
+
+
+class H264Ring:
+    """The runner's H.264 units, in order. next() gives (bytes, key, frame), None for nothing new, LOST for a gap."""
+    LOST = "lost"
+
+    def __init__(self, view):
+        self.view = view
+        self.expected = 0
+
+    def live(self):
+        magic, version, written = struct.unpack_from("<IIQ", self.view, 0)
+        return magic == RING_MAGIC and version == 1 and written > 0
+
+    def ask_key(self):
+        asked = struct.unpack_from("<I", self.view, 16)[0]
+        struct.pack_into("<I", self.view, 16, (asked + 1) & 0xFFFFFFFF)
+
+    def next(self):
+        written = struct.unpack_from("<Q", self.view, 8)[0]
+        n = self.expected
+        if not n or written - n >= RING_UNITS - 1:  # first read, or left behind: from the newest on
+            self.expected = written + 1
+            return self.LOST if n else None
+        if written < n:
+            return None
+        at = RING_HEADER + (n - 1) % RING_UNITS * UNIT_BYTES
+        number, length, key, frame, _written_us = struct.unpack_from("<QIIQQ", self.view, at)
+        if number != n or length > UNIT_BYTES - UNIT_HEAD:
+            self.expected = written + 1
+            return self.LOST
+        data = bytes(self.view[at + UNIT_HEAD:at + UNIT_HEAD + length])
+        if struct.unpack_from("<Q", self.view, at)[0] != n:  # written over while copied
+            self.expected = written + 1
+            return self.LOST
+        self.expected = n + 1
+        return data, bool(key), frame
 
 
 def read_header(view):
@@ -78,13 +123,15 @@ class SecondViewEncoder(threading.Thread):
         self.codec = None
         self.stats = {"frames": 0, "bytes": 0, "copy_ms": 0.0, "scale_ms": 0.0, "encode_ms": 0.0, "age_ms": 0.0}
         self.start_us = None
+        self.ring = None
+        self.need_key = True  # passthrough: drop units until a key frame
 
     def subscribe(self):
         queue = asyncio.Queue(maxsize=4)
         entry = (asyncio.get_running_loop(), queue)
         with self.lock:
             self.listeners.add(entry)
-            self.codec = None  # a new viewer needs a key frame: start the stream again
+            self.restart()  # a new viewer needs a key frame
         return entry
 
     def unsubscribe(self, entry):
@@ -102,13 +149,63 @@ class SecondViewEncoder(threading.Thread):
         codec.options = {"preset": "p1", "tune": "ull", "zerolatency": "1", "rc": "cbr", "profile": "baseline"}
         return codec
 
+    def restart(self):
+        """Start the stream again on a key frame (called with the lock held)."""
+        self.codec = None
+        self.need_key = True
+        if self.ring:
+            self.ring.ask_key()
+
+    def pass_unit(self, listeners):
+        """R5: one unit of the runner's H.264 to the viewers. False while none is new."""
+        t0 = time.perf_counter()
+        unit = self.ring.next()
+        if unit is None:
+            return False
+        if unit is H264Ring.LOST:
+            with self.lock:
+                self.restart()
+            self.stats["lost"] = self.stats.get("lost", 0) + 1
+            return True
+        data, key, _frame = unit
+        with self.lock:
+            if self.need_key and not key:
+                # an ask made before the runner opened its ring is never seen: ask again while waiting
+                now = time.monotonic()
+                if now - self.stats.get("asked_at", 0) > 0.5:
+                    self.stats["asked_at"] = now
+                    self.ring.ask_key()
+                return True
+            self.need_key = False
+        packet = av.Packet(data)
+        packet.pts = int(time.monotonic() * CLOCK)
+        packet.time_base = Fraction(1, CLOCK)
+        for loop, queue in listeners:
+            loop.call_soon_threadsafe(self.offer, queue, packet)
+        s = self.stats
+        s["frames"] += 1
+        s["bytes"] += len(data)
+        s["copy_ms"] += (time.perf_counter() - t0) * 1000
+        return True
+
     def run(self):
         view = mmap.mmap(-1, HEADER_BYTES + PIXEL_BYTES, tagname=NAME)
+        self.ring = H264Ring(mmap.mmap(-1, RING_HEADER + RING_UNITS * UNIT_BYTES, tagname=RING_NAME))
         last = 0
         report = time.monotonic() + 5
         while not self.stopped.is_set():
             with self.lock:
                 listeners = tuple(self.listeners)
+            if listeners and self.ring.live():
+                if not self.pass_unit(listeners):
+                    time.sleep(.001)
+                if time.monotonic() >= report:
+                    s, n = self.stats, max(1, self.stats["frames"])
+                    LOG.info("vue P2 H.264 du runner (R5), %.1f im/s, %.1f Mbit/s, lecture %.2f ms, pertes %d",
+                             s["frames"] / 5, s["bytes"] * 8 / 5e6, s["copy_ms"] / n, s.get("lost", 0))
+                    self.stats = {k: 0 for k in s}
+                    report = time.monotonic() + 5
+                continue
             t0 = time.perf_counter()
             got = copy_frame(view, last) if listeners else None
             if not got:
@@ -153,7 +250,7 @@ class SecondViewEncoder(threading.Thread):
             while not queue.empty():
                 queue.get_nowait()
             with self.lock:
-                self.codec = None
+                self.restart()
             return
         queue.put_nowait(packet)
 
