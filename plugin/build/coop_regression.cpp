@@ -65,8 +65,8 @@ int main() {
     }
     expect(jump_still_running(200, false) && jump_still_running(1200, true),
         "Movement must wait for the take-off and for as long as the clone is in the air or climbing.");
-    expect(!jump_still_running(400, false) && !jump_still_running(3000, true) && jump_still_running(2500, true),
-        "Movement must resume after landing, and after three seconds at most (a climb).");
+    expect(!jump_still_running(400, false) && !jump_still_running(2000, true),
+        "Movement must resume after landing, and after two seconds at most.");
     {
         namespace M = coop_aim;
         // camera looking +Y: forward (0, 1), right (1, 0)

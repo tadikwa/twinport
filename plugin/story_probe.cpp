@@ -354,10 +354,6 @@ struct CloneSlot {
     coop_aim::State assistAim{};  // toward the assisted hostile
     float aimBlend = 0.0f;        // 0 = the stick's aim, 1 = on the hostile
     Vec3 aimHit{};                // where the shot lands: the reticle sits there
-#ifdef TWINPORT_TEST_HOOKS
-    float testJumpZ = 0.0f, testJumpPeak = 0.0f;
-    bool testJumpClimb = false;
-#endif
     Ref targetVeh{};
     int targetSeat = -2;
     std::uint64_t targetVehUntilMs = 0;
@@ -1810,11 +1806,21 @@ bool is_valid_combat_target(Ref target, Ref self, Vec3 selfPos, float maxRange,
     return d >= 0.4f && d <= maxRange;
 }
 
+// Every ped in the world: a fixed buffer would drop the ones past its size, often the nearest.
+std::vector<Ref> world_peds() {
+    const int count = shvi::world_get_all(SHVI_ENTITY_PED, nullptr, 0);
+    if (count <= 0) return {};
+    std::vector<Ref> peds(static_cast<std::size_t>(count) + 16);
+    const int read = shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size()));
+    peds.resize(static_cast<std::size_t>(std::clamp(read, 0, static_cast<int>(peds.size()))));
+    return peds;
+}
+
 Ref find_combat_target(Ref self, Vec3 selfPos, float aimDx, float aimDy, float maxRange,
                        Ref player, const std::vector<CloneSlot>& clones, bool hasIsDead,
                        Ref excludeTarget = {}, bool anyDirectionUpClose = true) {
-    std::vector<Ref> peds(128);
-    int n = shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size()));
+    const std::vector<Ref> peds = world_peds();
+    const int n = static_cast<int>(peds.size());
     Ref best{};
     float bestScore = 1e9f;
     for (int i = 0; i < n && i < static_cast<int>(peds.size()); ++i) {
@@ -1845,8 +1851,8 @@ Ref find_combat_target(Ref self, Vec3 selfPos, float aimDx, float aimDy, float m
 Ref switch_aim_target_directional(Ref currentLock, int dir, Ref self, Vec3 selfPos,
                                   float camRx, float camRy, float maxRange,
                                   Ref player, const std::vector<CloneSlot>& clones, bool hasIsDead) {
-    std::vector<Ref> peds(128);
-    const int n = shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size()));
+    const std::vector<Ref> peds = world_peds();
+    const int n = static_cast<int>(peds.size());
     std::vector<std::pair<float, Ref>> candidates;
     for (int i = 0; i < n && i < static_cast<int>(peds.size()); ++i) {
         const Ref p = peds[i];
@@ -1915,7 +1921,18 @@ Vec3 target_aim_point(Ref target, bool hasHumanPed) {
 }
 
 // A ped that fights the team: in combat with player 1 or a teammate, or hostile to player 1.
-bool is_hostile_to_team(Ref p, Ref player, const std::vector<CloneSlot>& clones, bool hasInCombat, bool hasRelation) {
+struct NativeAimFlags {
+    bool forward, isDead, inCombat, relation, humanPed, shapeTest, damagedBy;
+};
+
+// Fights the team: in combat with a player, hates player 1, or has already hurt a player.
+bool is_hostile_to_team(Ref p, Ref player, const std::vector<CloneSlot>& clones, const NativeAimFlags& f) {
+    if (f.damagedBy) {
+        if (valid(player) && A::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(player, p, true, false)) return true;
+        for (const auto& c : clones)
+            if (valid(c.actor) && A::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(c.actor, p, true, false)) return true;
+    }
+    const bool hasInCombat = f.inCombat, hasRelation = f.relation;
     if (hasInCombat) {
         if (valid(player) && A::IS_PED_IN_COMBAT(p, player)) return true;
         for (const auto& c : clones)
@@ -1931,10 +1948,11 @@ bool is_hostile_to_team(Ref p, Ref player, const std::vector<CloneSlot>& clones,
 // The hostile closest to where the player points, within `cone`; `keep` (the current one) gets a wider cone
 // so the assist does not flicker between two enemies.
 Ref find_assist_target(Ref self, Vec3 eye, float yaw, float cone, float maxRange, Ref keep,
-                       Ref player, const std::vector<CloneSlot>& clones, bool hasIsDead, bool hasInCombat,
-                       bool hasRelation, bool hasHumanPed, coop_aim::State& outToward) {
-    std::vector<Ref> peds(128);
-    const int n = shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size()));
+                       Ref player, const std::vector<CloneSlot>& clones, const NativeAimFlags& f,
+                       coop_aim::State& outToward) {
+    const bool hasIsDead = f.isDead, hasHumanPed = f.humanPed;
+    const std::vector<Ref> peds = world_peds();
+    const int n = static_cast<int>(peds.size());
     Ref best{};
     float bestScore = 1e9f;
     for (int i = 0; i < n && i < static_cast<int>(peds.size()); ++i) {
@@ -1950,7 +1968,7 @@ Ref find_assist_target(Ref self, Vec3 eye, float yaw, float cone, float maxRange
         const float g = std::fabs(coop_aim::wrap(t.yaw - yaw));
         if (g > (kept ? cone * 1.4f : cone)) continue;
         const float score = g + d * 0.004f - (kept ? 0.05f : 0.0f);
-        if (score >= bestScore || !is_hostile_to_team(p, player, clones, hasInCombat, hasRelation)) continue;
+        if (score >= bestScore || !is_hostile_to_team(p, player, clones, f)) continue;
         bestScore = score;
         best = p;
         outToward = t;
@@ -1978,10 +1996,6 @@ Vec3 aim_line_point(Vec3 eye, const coop_aim::State& aim, float startOffset, Ref
     return finite(at) ? at : far;
 }
 
-struct NativeAimFlags {
-    bool forward, isDead, inCombat, relation, humanPed, shapeTest;
-};
-
 // Free aim of a clone for this frame: the stick turns it, the assist bends it toward a hostile,
 // then the aim line finds where the shot lands (c.aimHit). Returns a point along the aim for the aiming task.
 Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
@@ -2005,7 +2019,7 @@ Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
         c.lastAimSwitchMs = now;
         coop_aim::State toward{};
         const Ref target = find_assist_target(c.actor, eye, c.aim.yaw, tune.coneRad, 60.0f, c.lastAimLock, player,
-                                              clones, f.isDead, f.inCombat, f.relation, f.humanPed, toward);
+                                              clones, f, toward);
         if (valid(target)) {
             if (!valid(c.lastAimLock) || !same(target, c.lastAimLock)) c.aimBlend = std::min(c.aimBlend, 0.25f);
             c.assistAim = toward;
@@ -2352,22 +2366,7 @@ bool refresh_walk_task(const CloneSlot& clone, float heading, float pace, std::u
 
 // A walk task replaces TASK_JUMP, so movement waits until the jump, vault or climb has ended.
 bool jump_still_running(std::uint64_t sinceJump, bool airborne) {
-    return sinceJump < 350 || (airborne && sinceJump < 3000);  // a climb over a wall takes up to three seconds
-}
-
-// Something solid at waist height just ahead (wall, fence, car): X climbs or vaults it, as player 1's jump does.
-bool obstacle_ahead(Ref self, Vec3 pos, float dx, float dy) {
-    const Vec3 from{pos.x, pos.y, pos.z - 0.2f};
-    const Vec3 to{pos.x + dx * 1.3f, pos.y + dy * 1.3f, pos.z - 0.2f};
-    const std::int32_t handle = A::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, self, 7);
-    alignas(16) std::uint64_t hit[2] = {}, end[2] = {}, normal[2] = {}, entity[2] = {};
-    if (A::GET_SHAPE_TEST_RESULT(handle, shvi_p2u(hit), shvi_p2u(end), shvi_p2u(normal), shvi_p2u(entity), false) != 2 ||
-        !(hit[0] & 0xFF)) {
-        return false;
-    }
-    Ref hitRef{};
-    std::memcpy(&hitRef, entity, std::min(sizeof(hitRef), sizeof(entity)));
-    return !(valid(hitRef) && A::IS_ENTITY_A_PED(hitRef));  // a passer-by is not something to climb
+    return sinceJump < 350 || (airborne && sinceJump < 2000);
 }
 
 Vec3 spot_near_player(Ref player, bool hasForward, int cloneIdx) {
@@ -2475,7 +2474,6 @@ void run(void*) {
     const bool hasClearTaskImm  = has("CLEAR_PED_TASKS_IMMEDIATELY");
     const bool hasWalkTask      = has("TASK_GO_TO_COORD_ANY_MEANS");
     const bool hasJump          = has("TASK_JUMP");
-    const bool hasClimbTask     = has("TASK_CLIMB");
     const bool hasInAir         = has("IS_ENTITY_IN_AIR");
     const bool hasClimbing      = has("IS_PED_CLIMBING");
     const bool hasFalling       = has("IS_PED_FALLING");
@@ -2569,7 +2567,7 @@ void run(void*) {
     const bool hasInMelee       = has("IS_PED_IN_MELEE_COMBAT");
     const bool hasInCombat      = has("IS_PED_IN_COMBAT");
     const NativeAimFlags aimFlags{hasForward, hasIsDead, hasInCombat, static_cast<bool>(has("GET_RELATIONSHIP_BETWEEN_PEDS")),
-                                  hasHumanPed, hasShapeTest};
+                                  hasHumanPed, hasShapeTest, static_cast<bool>(has("HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY"))};
     const bool hasApplyForce    = has("APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS");
     const bool hasApplyDmg      = has("APPLY_DAMAGE_TO_PED");
     const bool hasSetCtrlVal    = has("SET_CONTROL_VALUE_NEXT_FRAME");
@@ -3663,8 +3661,8 @@ void run(void*) {
                     const Vec3 cposRef = A::GET_ENTITY_COORDS(target->actor, true);
                     std::vector<std::pair<float, Ref>> candidates;
                     if (!appearanceRequest->aimed && finite(cposRef)) {
-                        std::vector<Ref> peds(128);
-                        const int total = shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size()));
+                        const std::vector<Ref> peds = world_peds();
+                        const int total = static_cast<int>(peds.size());
                         for (int k = 0; k < total && k < static_cast<int>(peds.size()); ++k) {
                             const Ref p = peds[k];
                             if (!valid(p) || !can_use_skin(p)) continue;
@@ -4540,14 +4538,28 @@ void run(void*) {
         }
         // Test build only: BACK on controller 4 sends the nearest passer-by at player 1, to check the aim assist.
         static bool testBackWas = false;
+        static Ref testFoe{};
         const bool testBack = padConnected[3] && (padStates[3].Gamepad.wButtons & kXInputBack) != 0;
         if (testBack && !testBackWas && hasCombatPed && valid(player)) {
             const Vec3 pp = A::GET_ENTITY_COORDS(player, true);
-            const Ref foe = find_combat_target(player, pp, 0.0f, 1.0f, 40.0f, player, clones, hasIsDead, {}, true);
-            const Ref any = valid(foe) ? foe : find_combat_target(player, pp, 0.0f, 1.0f, 40.0f, player, clones, hasIsDead, {}, false);
+            Ref any{};
+            float bestD = 40.0f;
+            const std::vector<Ref> peds = world_peds();
+            const int n = static_cast<int>(peds.size());
+            for (int k = 0; k < n && k < static_cast<int>(peds.size()); ++k) {
+                const Ref q = peds[k];
+                if (!valid(q) || is_teammate(q, player, clones, {}) || A::IS_ENTITY_DEAD(q)) continue;
+                const Vec3 qp = A::GET_ENTITY_COORDS(q, true);
+                const float d = std::hypot(qp.x - pp.x, qp.y - pp.y);
+                if (d < bestD) { bestD = d; any = q; }
+            }
             if (valid(any)) {
+                if (hasGiveWpnCol) A::_GIVE_WEAPON_COLLECTION_TO_PED(any, 0x0541F4BDu, 0x066532DDu);
                 A::TASK_COMBAT_PED(any, player, 0, 0, 0, 0);
+                testFoe = any;
                 api->log("story_probe: test hook sent a passer-by at player 1");
+            } else {
+                api->log("story_probe: test hook found nobody to send");
             }
         }
         testBackWas = testBack;
@@ -5006,6 +5018,18 @@ void run(void*) {
                                   c.slotId + 2, c.aim.yaw, c.assistAim.pitch, c.aimBlend, valid(c.lastAimLock) ? 1 : 0,
                                   c.aimHit.x, c.aimHit.y, c.aimHit.z, cpos.x, cpos.y, cpos.z, camFx, camFy);
                     api->log(line);
+                    if (valid(testFoe) && A::DOES_ENTITY_EXIST(testFoe)) {
+                        const Vec3 fp = A::GET_ENTITY_COORDS(testFoe, true);
+                        const coop_aim::State t = coop_aim::toward(cpos.x, cpos.y, cpos.z + 0.6f, fp.x, fp.y, fp.z);
+                        std::snprintf(line, sizeof(line),
+                                      "story_probe: test foe gap=%.2f dist=%.1f hostile=%d combat=%d rel=%u dead=%d",
+                                      coop_aim::wrap(t.yaw - c.aim.yaw), std::hypot(fp.x - cpos.x, fp.y - cpos.y),
+                                      is_hostile_to_team(testFoe, player, clones, aimFlags) ? 1 : 0,
+                                      aimFlags.inCombat && A::IS_PED_IN_COMBAT(testFoe, player) ? 1 : 0,
+                                      aimFlags.relation ? static_cast<unsigned>(A::GET_RELATIONSHIP_BETWEEN_PEDS(testFoe, player)) : 99u,
+                                      A::IS_ENTITY_DEAD(testFoe) ? 1 : 0);
+                        api->log(line);
+                    }
                 }
 #endif
 
@@ -5074,44 +5098,19 @@ void run(void*) {
                 c.lastJumpMs = tNow;
                 if (hasMoveRate) A::SET_PED_MOVE_RATE_OVERRIDE(c.actor, 1.0f);
                 c.wasMoving = false;
-                float fdx = 0.0f, fdy = 1.0f;
-                if (std::hypot(in.moveFwd, in.moveRight) > 0.3f) {
-                    fdx = camFx * in.moveFwd + camRx * in.moveRight;
-                    fdy = camFy * in.moveFwd + camRy * in.moveRight;
-                } else {
-                    resolve_aim_direction(c.actor, 0.0f, 0.0f, camFx, camFy, camRx, camRy, hasForward, fdx, fdy);
-                }
-                const float flen = std::max(0.001f, std::hypot(fdx, fdy));
-                const bool climb = hasClimbTask && hasShapeTest && finite(cpos) &&
-                                   obstacle_ahead(c.actor, cpos, fdx / flen, fdy / flen);
-                if (climb) A::TASK_CLIMB(c.actor, false);
-                else A::TASK_JUMP(c.actor, false);
-#ifdef TWINPORT_TEST_HOOKS
-                c.testJumpZ = c.testJumpPeak = cpos.z;
-                c.testJumpClimb = climb;
-#endif
+                A::TASK_JUMP(c.actor, false);
                 continue;
             }
             if (c.lastJumpMs) {
                 const auto since = tNow - c.lastJumpMs;
-                const bool airborne = since < 3000 &&
+                const bool airborne = since < 2000 &&
                     ((hasInAir && A::IS_ENTITY_IN_AIR(c.actor)) ||
                      (hasClimbing && A::IS_PED_CLIMBING(c.actor)) ||
                      (hasFalling && A::IS_PED_FALLING(c.actor)) ||
                      (hasJumping && A::IS_PED_JUMPING(c.actor)) ||
                      (hasVaulting && A::IS_PED_VAULTING(c.actor)));
-#ifdef TWINPORT_TEST_HOOKS
-                if (finite(cpos)) c.testJumpPeak = std::max(c.testJumpPeak, cpos.z);
-                if (!jump_still_running(since, airborne) && since < 3100) {
-                    char line[160];
-                    std::snprintf(line, sizeof(line), "story_probe: test jump P%zu climb=%d rise=%.2f end=%.2f ms=%llu",
-                                  c.slotId + 2, c.testJumpClimb ? 1 : 0, c.testJumpPeak - c.testJumpZ,
-                                  cpos.z - c.testJumpZ, static_cast<unsigned long long>(since));
-                    api->log(line);
-                }
-#endif
                 if (jump_still_running(since, airborne)) continue;
-                if (since < 3100) c.lastJumpMs = tNow - 3100; // ended: query the natives only once
+                if (since < 2600) c.lastJumpMs = tNow - 2600; // ended: query the natives only once
             }
 
             const float inputMag = std::min(1.0f, std::hypot(in.moveFwd, in.moveRight));
