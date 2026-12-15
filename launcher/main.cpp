@@ -20,7 +20,7 @@
 #include "art.h"
 #include "../plugin/twinport_i18n.h"
 
-#define VERSION_TEXT L"0.6.0"
+#define VERSION_TEXT L"0.7.0"
 static const int W = 676, H = 470;
 
 // ---------------------------------------------------------------- colors and fonts

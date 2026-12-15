@@ -5,8 +5,8 @@
 <p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.5</b></p>
 
 <p align="center">
-  <a href="https://github.com/tadikwa/twinport/releases/download/v0.6.0/TwinPort-0.6.0-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.6.0 (Windows x64, 9.6 MB)" width="420"></a><br>
-  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.6.0">Release notes, sources and SHA-256</a></sub>
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.7.0/TwinPort-0.7.0-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.7.0 (Windows x64, 9.7 MB)" width="420"></a><br>
+  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.7.0">Release notes, sources and SHA-256</a></sub>
 </p>
 
 ## Install
@@ -15,11 +15,11 @@
 2. Open `TwinPort\TwinPort.exe`, click **Play**, then **Play** in VODKA.
 3. Players 2, 3 and 4 press **START** in game.
 
-New in 0.6.0: players 2 to 4 aim freely with the right stick, each with their own reticle; an aim assist (off, light, strong) that only pulls toward people fighting the team, never toward another player; and passengers walk to a free seat. Full list: [CHANGELOG.md](CHANGELOG.md).
+New in 0.7.0, Smart Combat: three aim modes for players 2 to 4. Automatic (default) locks the best enemy and a flick of the right stick switches target; Assisted pulls a free aim toward a nearby enemy; Free gives no help. Each target gets a frame of the player's colour, shots never go through a teammate, and player 1 aims as before. Full list: [CHANGELOG.md](CHANGELOG.md).
 
 You need VODKA 0.7.5 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
-**Updating from 0.4.x or 0.5.x:** update VODKA to 0.7.5 first (TwinPort 0.6.0 refuses 0.7.3), close TwinPort and VODKA, extract the new `TwinPort` folder over the old one and replace the files. Your saves, settings, caches and mods are not touched. Tick **Load external mods** again if you used it.
+**Updating from 0.4.x, 0.5.x or 0.6.0:** update VODKA to 0.7.5 first (TwinPort 0.7.0 refuses 0.7.3), close TwinPort and VODKA, extract the new `TwinPort` folder over the old one and replace the files. Your saves, settings, caches and mods are not touched. Tick **Load external mods** again if you used it.
 
 <p align="center"><img src="assets/screenshots/controllers.png" alt="TwinPort controller manager with four player slots" width="60%"></p>
 
@@ -30,7 +30,7 @@ You need VODKA 0.7.5 and one controller per player. TwinPort is not code-signed:
   - **Players**: one sheet per player with their controller, weapon and character; add, revive or remove them.
   - **Revive players** and **Regroup team**: one press each.
   - **Camera & display**: classic, Smart or Aerial camera, health bars, markers.
-  - **Co-op rules**: friendly fire (off by default), real or unlimited ammo for players 2 to 4, manual or automatic revive, aim assist for players 2 to 4 (off, light, strong).
+  - **Co-op rules**: friendly fire (off by default), real or unlimited ammo for players 2 to 4, manual or automatic revive, aim of players 2 to 4 (automatic, assisted, free).
   - **Options** (language, shortcuts, advanced) and **About & credits**.
 - **Test & Configure** in the launcher shows every controller live and assigns them to P1 to P4 with A.
 - English, French, Spanish, German, Italian, Brazilian Portuguese, Russian and Simplified Chinese.
@@ -44,10 +44,10 @@ You need VODKA 0.7.5 and one controller per player. TwinPort is not code-signed:
 | Four players | Tested with four virtual Xbox controllers (automated runs); not yet with four physical controllers |
 | Co-op rules and the new menu | Tested in game (automated runs) |
 | Friendly fire, down and teammate revive | Tested in game (automated runs) |
-| Player 1 aim | Tested in game at 3 m and 14 m (automated runs) |
+| Player 1 aim | Tested in game at 3 m and 14 m (automated runs), checked again with 0.7.0 |
 | Free aim and reticle of players 2 to 4, passenger seats | Tested in game (automated runs) |
-| Aim assist on a real enemy | Not yet seen in a gunfight |
-| A real install on VODKA 0.7.5 | Played and confirmed by the author before release |
+| Aim modes of players 2 to 4, target switch, colour frame | Tested in game against test enemies in a street (automated runs); not yet in a mission |
+| A real install on VODKA 0.7.5 | 0.6.0 played and confirmed by the author; 0.7.0 started from the release ZIP |
 | Other VODKA versions | Refused |
 | Kerosene (**Load external mods**) | Loads once the game is on screen when the box is ticked; not fully verified yet |
 | Parsec | Not tested yet |

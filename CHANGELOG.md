@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.0
+
+TwinPort 0.7.0 "Smart Combat" reworks the aim of players 2 to 4. It runs on VODKA 0.7.5 only; `vodka-coop.exe`, `shvi_core.dll` and the NativeDB table are the 0.6.0 files, only the plugin and TwinPort.exe change.
+
+- Three aim modes for players 2 to 4, in the Co-op rules (Aim, players 2-4):
+  - Automatic (default): hold LT and the aim locks the best enemy around the player, the one fighting them first, even behind the shared camera. Flick the right stick toward another enemy to switch to it. When the target dies, the aim moves on to the nearest enemy. A target that goes out of sight is let go instead of shooting walls.
+  - Assisted: the right stick aims as in 0.6.0; the aim is pulled toward an enemy close to it, and a shot that nearly touches one lands on it.
+  - Free: the right stick aims, with no help.
+- Each locked or corrected target gets a frame of the player's colour, so every player sees which enemy is theirs.
+- Shots on a held target go to the middle of the body, read from the enemy's head and hips: the chest of a standing enemy, the body of one on the ground.
+- Shots on a held target follow the real line from the gun: a teammate standing on it holds the shot (Teammate in the way is shown), whatever the friendly fire rule.
+- Only enemies of the team are ever targeted: a person who hurt a player, is in combat with one, or hates player 1. Passers-by and the other players never are.
+- The 0.6.0 Aim assist choice is kept: Off becomes Free, Light becomes Assisted, Strong becomes Automatic.
+- Player 1 aims exactly as in 0.6.0.
+
+Known limitations
+
+- The aim was checked with virtual controllers against test enemies in an ordinary street, not yet in a story mission.
+- The aim mode is one rule for players 2 to 4 together, not a choice per player.
+- No test run put a teammate on the gun line, so the teammate hold has not been seen in game yet.
+- The 0.6.0 limitations still apply, except the one about the aim assist never having been seen on a real enemy.
+
 ## 0.6.0
 
 TwinPort 0.6.0 runs on VODKA 0.7.5 only: update VODKA to 0.7.5 first, TwinPort refuses 0.7.3. `vodka-coop.exe` is rebuilt from VODKA 0.7.5 with the TwinPort patch (build ID `0.6.0-twinport+vodka.0.7.5`); `shvi_core.dll` is the 0.4.0 binary.

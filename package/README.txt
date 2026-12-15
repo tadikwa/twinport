@@ -1,4 +1,4 @@
-TwinPort 0.6.0 - local co-op for GTA VI on VODKA
+TwinPort 0.7.0 - local co-op for GTA VI on VODKA
 ================================================
 
 1. Unzip this TwinPort folder into your VODKA folder (the one with vodka.exe).
@@ -34,6 +34,10 @@ Controllers
 
 Co-op rules (in-game menu, saved for the next session)
 - Friendly fire between players: off by default.
+- Aim of players 2 to 4: Automatic (default: LT locks the best enemy, a
+  flick of the right stick switches target), Assisted (the right stick
+  aims, pulled toward a nearby enemy) or Free (no help). A frame of the
+  player's colour shows each target. Never a teammate.
 - Ammo for players 2 to 4: real (shots use their stock) or unlimited.
 - Revive: stand beside a downed teammate for 3 seconds to stand them up.
   The rule adds the menu (manual) or an automatic revive 5 seconds after going
@@ -59,7 +63,7 @@ Update from an earlier TwinPort
 
 Other mods
 - Tick "Load external mods" in TwinPort to load your VODKA mods folder in
-  co-op. Kerosene is not fully verified with TwinPort 0.6.0 yet.
+  co-op. Kerosene is not fully verified with TwinPort 0.7.0 yet.
 - Use one camera mod at a time.
 
 Language
