@@ -65,8 +65,37 @@ int main() {
     }
     expect(jump_still_running(200, false) && jump_still_running(1200, true),
         "Movement must wait for the take-off and for as long as the clone is in the air or climbing.");
-    expect(!jump_still_running(400, false) && !jump_still_running(2000, true),
-        "Movement must resume after landing, and after two seconds at most.");
+    expect(!jump_still_running(400, false) && !jump_still_running(3000, true) && jump_still_running(2500, true),
+        "Movement must resume after landing, and after three seconds at most (a climb).");
+    {
+        namespace M = coop_aim;
+        // camera looking +Y: forward (0, 1), right (1, 0)
+        float yaw = 0.0f;
+        expect(!M::steer(yaw, 0.2f, 0.1f, 0, 1, 1, 0, 0.016f) && yaw == 0.0f, "a resting stick keeps the aim");
+        for (int i = 0; i < 60; ++i) M::steer(yaw, 1.0f, 0.0f, 0, 1, 1, 0, 0.016f);
+        float dx = 0, dy = 0, dz = 0;
+        M::direction({yaw, 0.0f}, dx, dy, dz);
+        expect(dx > 0.99f && std::fabs(dy) < 0.05f, "stick right aims toward the right of the screen");
+        yaw = 0.0f;
+        M::steer(yaw, 1.0f, 0.0f, 0, -1, -1, 0, 0.016f);
+        expect(yaw > 0.0f && yaw < 0.25f, "camera facing the player: stick right still turns toward screen right, gradually");
+        const M::State up = M::toward(0, 0, 0, 0, 10, 10);
+        expect(std::fabs(up.yaw) < 1e-4f && std::fabs(up.pitch - M::kPi / 4) < 1e-4f, "toward a target up a roof");
+        const M::State half = M::blend({M::kPi - 0.1f, 0.0f}, {-M::kPi + 0.1f, 0.4f}, 0.5f);
+        expect(std::fabs(std::fabs(half.yaw) - M::kPi) < 1e-3f && std::fabs(half.pitch - 0.2f) < 1e-4f,
+               "the assist blend takes the short way round");
+        float k = 0.0f;
+        for (int i = 0; i < 10; ++i) k = M::settle(k, true, M::tuning(M::Assist::Light).rate, 0.016f);
+        expect(k > 0.9f && M::settle(k, false, 7.0f, 1.0f) == 0.0f, "the assist settles in a fraction of a second");
+        expect(M::tuning(M::Assist::Off).coneRad == 0.0f &&
+               M::tuning(M::Assist::Strong).coneRad > M::tuning(M::Assist::Light).coneRad, "assist levels");
+        expect(M::next(M::next(M::next(M::Assist::Light))) == M::Assist::Light, "the menu cycles the three levels");
+        coop_rules::Rules r;
+        expect(r.aimAssist == M::Assist::Light, "light assist by default");
+        r.aimAssist = M::Assist::Strong;
+        const auto back = coop_rules::parse(coop_rules::serialize(r));
+        expect(back.aimAssist == M::Assist::Strong && back == r, "the assist level is saved");
+    }
     {
         namespace T = coop_tracking;
         const auto ahead = T::edge_marker(0.0f, 10.0f), behind = T::edge_marker(0.0f, -10.0f);

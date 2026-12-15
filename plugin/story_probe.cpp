@@ -350,6 +350,14 @@ struct CloneSlot {
     Vec3 lastAimTarget{};
     bool lastAimWalking = false;
     Ref lastAimLock{};
+    coop_aim::State aim{};        // where the right stick points
+    coop_aim::State assistAim{};  // toward the assisted hostile
+    float aimBlend = 0.0f;        // 0 = the stick's aim, 1 = on the hostile
+    Vec3 aimHit{};                // where the shot lands: the reticle sits there
+#ifdef TWINPORT_TEST_HOOKS
+    float testJumpZ = 0.0f, testJumpPeak = 0.0f;
+    bool testJumpClimb = false;
+#endif
     Ref targetVeh{};
     int targetSeat = -2;
     std::uint64_t targetVehUntilMs = 0;
@@ -1906,6 +1914,112 @@ Vec3 target_aim_point(Ref target, bool hasHumanPed) {
     return Vec3{tp.x, tp.y, tp.z + zOffset};
 }
 
+// A ped that fights the team: in combat with player 1 or a teammate, or hostile to player 1.
+bool is_hostile_to_team(Ref p, Ref player, const std::vector<CloneSlot>& clones, bool hasInCombat, bool hasRelation) {
+    if (hasInCombat) {
+        if (valid(player) && A::IS_PED_IN_COMBAT(p, player)) return true;
+        for (const auto& c : clones)
+            if (valid(c.actor) && A::IS_PED_IN_COMBAT(p, c.actor)) return true;
+    }
+    if (hasRelation && valid(player)) {
+        const std::uint32_t rel = A::GET_RELATIONSHIP_BETWEEN_PEDS(p, player);
+        return rel == 4 || rel == 5;  // dislike, hate
+    }
+    return false;
+}
+
+// The hostile closest to where the player points, within `cone`; `keep` (the current one) gets a wider cone
+// so the assist does not flicker between two enemies.
+Ref find_assist_target(Ref self, Vec3 eye, float yaw, float cone, float maxRange, Ref keep,
+                       Ref player, const std::vector<CloneSlot>& clones, bool hasIsDead, bool hasInCombat,
+                       bool hasRelation, bool hasHumanPed, coop_aim::State& outToward) {
+    std::vector<Ref> peds(128);
+    const int n = shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size()));
+    Ref best{};
+    float bestScore = 1e9f;
+    for (int i = 0; i < n && i < static_cast<int>(peds.size()); ++i) {
+        const Ref p = peds[i];
+        if (!valid(p) || same(p, self) || is_teammate(p, player, clones, self) || !A::DOES_ENTITY_EXIST(p)) continue;
+        if (hasIsDead && A::IS_ENTITY_DEAD(p)) continue;
+        const Vec3 tp = target_aim_point(p, hasHumanPed);
+        if (!finite(tp)) continue;
+        const float d = std::hypot(tp.x - eye.x, tp.y - eye.y);
+        if (d < 0.6f || d > maxRange) continue;
+        const coop_aim::State t = coop_aim::toward(eye.x, eye.y, eye.z, tp.x, tp.y, tp.z);
+        const bool kept = valid(keep) && same(p, keep);
+        const float g = std::fabs(coop_aim::wrap(t.yaw - yaw));
+        if (g > (kept ? cone * 1.4f : cone)) continue;
+        const float score = g + d * 0.004f - (kept ? 0.05f : 0.0f);
+        if (score >= bestScore || !is_hostile_to_team(p, player, clones, hasInCombat, hasRelation)) continue;
+        bestScore = score;
+        best = p;
+        outToward = t;
+    }
+    return best;
+}
+
+// First solid thing on the aim line, so the reticle, the shot and the impact agree; far away when nothing is hit.
+Vec3 aim_line_point(Vec3 eye, const coop_aim::State& aim, float startOffset, Ref ignore, bool hasShapeTest) {
+    float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+    coop_aim::direction(aim, dx, dy, dz);
+    constexpr float kRange = 90.0f;
+    const Vec3 from{eye.x + dx * startOffset, eye.y + dy * startOffset, eye.z + dz * startOffset};
+    const Vec3 far{eye.x + dx * kRange, eye.y + dy * kRange, eye.z + dz * kRange};
+    if (!hasShapeTest) return far;
+    const std::int32_t handle = A::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, far, -1, ignore, 7);
+    // 16-byte cells as Kerosene reads them (status 2 = done; hit flag in the low byte), as for the camera
+    alignas(16) std::uint64_t hit[2] = {}, end[2] = {}, normal[2] = {}, entity[2] = {};
+    if (A::GET_SHAPE_TEST_RESULT(handle, shvi_p2u(hit), shvi_p2u(end), shvi_p2u(normal), shvi_p2u(entity), false) != 2 ||
+        !(hit[0] & 0xFF)) {
+        return far;
+    }
+    Vec3 at{};
+    std::memcpy(&at, end, 3 * sizeof(float));
+    return finite(at) ? at : far;
+}
+
+struct NativeAimFlags {
+    bool forward, isDead, inCombat, relation, humanPed, shapeTest;
+};
+
+// Free aim of a clone for this frame: the stick turns it, the assist bends it toward a hostile,
+// then the aim line finds where the shot lands (c.aimHit). Returns a point along the aim for the aiming task.
+Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
+                     float camFx, float camFy, float camRx, float camRy, float dt, std::uint64_t now,
+                     coop_aim::Assist assist, Ref player, const std::vector<CloneSlot>& clones,
+                     Ref rayIgnore, float rayStart, const NativeAimFlags& f) {
+    const Vec3 eye{cpos.x, cpos.y, cpos.z + 0.6f};
+    if (fresh) {
+        float fx = camFx, fy = camFy;
+        resolve_aim_direction(c.actor, 0.0f, 0.0f, camFx, camFy, camRx, camRy, f.forward, fx, fy);
+        c.aim = {coop_aim::heading_of(fx, fy), 0.0f};
+        c.aimBlend = 0.0f;
+        c.lastAimLock = {};
+        c.lastAimSwitchMs = 0;
+    }
+    coop_aim::steer(c.aim.yaw, in.aimRight, in.aimUp, camFx, camFy, camRx, camRy, fresh ? 1.0f : dt);
+    const coop_aim::Tuning tune = coop_aim::tuning(assist);
+    if (tune.coneRad <= 0.0f) {
+        c.lastAimLock = {};
+    } else if (fresh || now - c.lastAimSwitchMs >= 100) {
+        c.lastAimSwitchMs = now;
+        coop_aim::State toward{};
+        const Ref target = find_assist_target(c.actor, eye, c.aim.yaw, tune.coneRad, 60.0f, c.lastAimLock, player,
+                                              clones, f.isDead, f.inCombat, f.relation, f.humanPed, toward);
+        if (valid(target)) {
+            if (!valid(c.lastAimLock) || !same(target, c.lastAimLock)) c.aimBlend = std::min(c.aimBlend, 0.25f);
+            c.assistAim = toward;
+        }
+        c.lastAimLock = target;
+    }
+    c.aimBlend = fresh && valid(c.lastAimLock) ? 1.0f : coop_aim::settle(c.aimBlend, valid(c.lastAimLock), tune.rate, dt);
+    const coop_aim::State aim = coop_aim::blend(c.aim, c.assistAim, c.aimBlend);
+    c.aimHit = aim_line_point(eye, aim, rayStart, rayIgnore, f.shapeTest);
+    float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+    coop_aim::direction(aim, dx, dy, dz);
+    return Vec3{eye.x + dx * 20.0f, eye.y + dy * 20.0f, eye.z + dz * 20.0f};
+}
+
 void emit_bullet_ray(Ref shooter, std::uint32_t weaponHash, Vec3 from, Vec3 aimPos,
                      bool hasShootIgnore, bool hasShootBullet) {
     // Extend ray 1.5m through the target center so it reliably connects with small or moving peds
@@ -2238,7 +2352,22 @@ bool refresh_walk_task(const CloneSlot& clone, float heading, float pace, std::u
 
 // A walk task replaces TASK_JUMP, so movement waits until the jump, vault or climb has ended.
 bool jump_still_running(std::uint64_t sinceJump, bool airborne) {
-    return sinceJump < 350 || (airborne && sinceJump < 2000);
+    return sinceJump < 350 || (airborne && sinceJump < 3000);  // a climb over a wall takes up to three seconds
+}
+
+// Something solid at waist height just ahead (wall, fence, car): X climbs or vaults it, as player 1's jump does.
+bool obstacle_ahead(Ref self, Vec3 pos, float dx, float dy) {
+    const Vec3 from{pos.x, pos.y, pos.z - 0.2f};
+    const Vec3 to{pos.x + dx * 1.3f, pos.y + dy * 1.3f, pos.z - 0.2f};
+    const std::int32_t handle = A::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, self, 7);
+    alignas(16) std::uint64_t hit[2] = {}, end[2] = {}, normal[2] = {}, entity[2] = {};
+    if (A::GET_SHAPE_TEST_RESULT(handle, shvi_p2u(hit), shvi_p2u(end), shvi_p2u(normal), shvi_p2u(entity), false) != 2 ||
+        !(hit[0] & 0xFF)) {
+        return false;
+    }
+    Ref hitRef{};
+    std::memcpy(&hitRef, entity, std::min(sizeof(hitRef), sizeof(entity)));
+    return !(valid(hitRef) && A::IS_ENTITY_A_PED(hitRef));  // a passer-by is not something to climb
 }
 
 Vec3 spot_near_player(Ref player, bool hasForward, int cloneIdx) {
@@ -2346,6 +2475,7 @@ void run(void*) {
     const bool hasClearTaskImm  = has("CLEAR_PED_TASKS_IMMEDIATELY");
     const bool hasWalkTask      = has("TASK_GO_TO_COORD_ANY_MEANS");
     const bool hasJump          = has("TASK_JUMP");
+    const bool hasClimbTask     = has("TASK_CLIMB");
     const bool hasInAir         = has("IS_ENTITY_IN_AIR");
     const bool hasClimbing      = has("IS_PED_CLIMBING");
     const bool hasFalling       = has("IS_PED_FALLING");
@@ -2438,6 +2568,8 @@ void run(void*) {
     const bool hasIsRagdoll     = has("IS_PED_RAGDOLL");
     const bool hasInMelee       = has("IS_PED_IN_MELEE_COMBAT");
     const bool hasInCombat      = has("IS_PED_IN_COMBAT");
+    const NativeAimFlags aimFlags{hasForward, hasIsDead, hasInCombat, static_cast<bool>(has("GET_RELATIONSHIP_BETWEEN_PEDS")),
+                                  hasHumanPed, hasShapeTest};
     const bool hasApplyForce    = has("APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS");
     const bool hasApplyDmg      = has("APPLY_DAMAGE_TO_PED");
     const bool hasSetCtrlVal    = has("SET_CONTROL_VALUE_NEXT_FRAME");
@@ -3023,6 +3155,7 @@ void run(void*) {
                 view.unlimitedAmmo = rules.unlimitedAmmo;
                 view.autoRevive = rules.autoRevive;
                 view.healthBars = static_cast<int>(rules.healthBars);
+                view.aimAssist = static_cast<int>(rules.aimAssist);
                 for (const auto& language : twinport_i18n::kLanguages)
                     if (twinport_i18n::catalog().code() == language.code) view.language = language.name;
                 view.borrowingEnabled = borrowingEnabled;
@@ -3140,6 +3273,10 @@ void run(void*) {
                         break;
                     case coop_menu::Operation::CycleHealthBars:
                         rules.healthBars = coop_health::next(rules.healthBars);
+                        save_rules();
+                        break;
+                    case coop_menu::Operation::CycleAimAssist:
+                        rules.aimAssist = coop_aim::next(rules.aimAssist);
                         save_rules();
                         break;
                     case coop_menu::Operation::Assign: {
@@ -4401,6 +4538,19 @@ void run(void*) {
                 api->log("story_probe: test hook armed player 1");
             }
         }
+        // Test build only: BACK on controller 4 sends the nearest passer-by at player 1, to check the aim assist.
+        static bool testBackWas = false;
+        const bool testBack = padConnected[3] && (padStates[3].Gamepad.wButtons & kXInputBack) != 0;
+        if (testBack && !testBackWas && hasCombatPed && valid(player)) {
+            const Vec3 pp = A::GET_ENTITY_COORDS(player, true);
+            const Ref foe = find_combat_target(player, pp, 0.0f, 1.0f, 40.0f, player, clones, hasIsDead, {}, true);
+            const Ref any = valid(foe) ? foe : find_combat_target(player, pp, 0.0f, 1.0f, 40.0f, player, clones, hasIsDead, {}, false);
+            if (valid(any)) {
+                A::TASK_COMBAT_PED(any, player, 0, 0, 0, 0);
+                api->log("story_probe: test hook sent a passer-by at player 1");
+            }
+        }
+        testBackWas = testBack;
 #endif
         const bool realAmmo = hasAmmoStock && !rules.unlimitedAmmo;
         for (std::size_t i = 0; i < clones.size(); ++i) {
@@ -4498,6 +4648,14 @@ void run(void*) {
                 c.lastDriveAction = -1;
                 c.lastVehPosMs = 0;
                 if (inVeh) {
+#ifdef TWINPORT_TEST_HOOKS
+                    {
+                        char vb[160];
+                        std::snprintf(vb, sizeof(vb), "story_probe: test veh P%zu inside target_seat=%d walk=%d",
+                                      i + 2, c.targetSeat, valid(c.targetVeh) ? 1 : 0);
+                        api->log(vb);
+                    }
+#endif
                     c.enteredVehAtMs = tNow;
                     c.wasMoving = false;
                     if (hasMoveRate) A::SET_PED_MOVE_RATE_OVERRIDE(c.actor, 1.0f);
@@ -4588,8 +4746,17 @@ void run(void*) {
                 const bool cancel = in.vehTogglePressed || in.jumpPressed || in.aim;
                 if (exists && !conflict && !cancel && tNow < c.targetVehUntilMs) continue;
 
+                const bool stuckAsPassenger = exists && !conflict && !cancel && c.targetSeat != kDriverSeat;
                 cancel_vehicle_entry(c.actor);
                 clear_clone_veh_target(c);
+                if (stuckAsPassenger && finite(cpos) &&
+                    dist_sq(cpos, A::GET_ENTITY_COORDS(vehicle, true)) <= kPassengerEntryRadius * kPassengerEntryRadius) {
+                    A::SET_PED_INTO_VEHICLE(c.actor, vehicle, c.targetSeat);  // the walk-in did not make it in time
+#ifdef TWINPORT_TEST_HOOKS
+                    api->log("story_probe: test veh walk-in timed out, seated directly");
+#endif
+                    continue;
+                }
                 if (conflict && !cancel) {
                     const auto seat = free_passenger_seat(vehicle, hasSeatFree, playerApproach, clones, c.actor, tNow);
                     if (seat && finite(cpos) &&
@@ -4657,6 +4824,9 @@ void run(void*) {
                     }
                 } else if (!inVeh && canBoardAsPassenger && finite(cpos)) {
                     const Ref vehicle = find_nearest_vehicle(cpos, kPassengerEntryRadius);
+#ifdef TWINPORT_TEST_HOOKS
+                    if (!valid(vehicle)) api->log("story_probe: test veh no vehicle within reach");
+#endif
                     if (valid(vehicle)) {
                         // Never allow a clone to claim the driver seat if the protagonist or another clone is already
                         // driving or boarding this vehicle.
@@ -4684,9 +4854,9 @@ void run(void*) {
                         c.wasMoving = false;
                         c.wasAiming = false;
                         c.lastTaskHdgRad = -10.0f;
-                        // For passengers or disguised NPC clones, seat directly so ambient/jacking AI can never
-                        // yank an ally out of the car or loop entering/exiting.
-                        if (*seat != kDriverSeat || c.usesNpcAppearance || !hasEnterVeh) {
+                        // Players walk to their door and get in like player 1, driver or passenger. Disguised NPC
+                        // clones are seated directly, so ambient AI never yanks them out or loops the entry.
+                        if (c.usesNpcAppearance || !hasEnterVeh) {
                             A::SET_PED_INTO_VEHICLE(c.actor, vehicle, *seat);
                             c.assignedVeh = vehicle;
                             c.assignedSeat = *seat;
@@ -4694,9 +4864,17 @@ void run(void*) {
                             lock_clone_ai(c.actor, player, c.usesNpcAppearance);
                         } else {
                             c.targetVeh = vehicle;
-                            c.targetSeat = kDriverSeat;
-                            c.targetVehUntilMs = tNow + kVehicleEntryTimeoutMs;
-                            A::TASK_ENTER_VEHICLE(c.actor, vehicle, kVehicleEntryTimeoutMs, kDriverSeat, 2.0f, 1);
+                            c.targetSeat = *seat;
+                            const int entryMs = *seat == kDriverSeat ? kVehicleEntryTimeoutMs : 5000;
+                            c.targetVehUntilMs = tNow + entryMs;
+                            A::TASK_ENTER_VEHICLE(c.actor, vehicle, entryMs, *seat, 2.0f, 1);
+#ifdef TWINPORT_TEST_HOOKS
+                            {
+                                char vb[160];
+                                std::snprintf(vb, sizeof(vb), "story_probe: test veh P%zu walks to seat %d", i + 2, *seat);
+                                api->log(vb);
+                            }
+#endif
                         }
                         continue;
                     }
@@ -4777,25 +4955,18 @@ void run(void*) {
                                 w = clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn);
                             }
                             if (is_firearm_weapon(w)) {
-                                float aimDx = camFx, aimDy = camFy;
-                                const Ref prevLock = c.lastAimLock;
-                                const Ref target = update_aim_lock(
-                                    c.lastAimLock, c.lastAimSwitchMs, c.actor, cpos,
-                                    in.aimRight, in.aimUp, camFx, camFy, camRx, camRy,
-                                    45.0f, player, clones, hasForward, hasIsDead, tNow, aimDx, aimDy);
-                                Vec3 aimPos{cpos.x + aimDx * 25.0f, cpos.y + aimDy * 25.0f, cpos.z + 0.4f};
-                                if (valid(target)) {
-                                    Vec3 tp = target_aim_point(target, hasHumanPed);
-                                    if (finite(tp)) aimPos = tp;
-                                }
-                                const bool lockChanged = valid(target) && !same(target, prevLock);
-                                if (freshAim || lockChanged || (tNow - c.lastAimTaskMs >= 1200)) {
-                                    if (valid(target) && hasVehAimPed) A::TASK_VEHICLE_AIM_AT_PED(c.actor, target);
-                                    else if (hasVehAimCoord) A::TASK_VEHICLE_AIM_AT_COORD(c.actor, aimPos);
+                                const Ref veh = hasGetVehUsing ? A::GET_VEHICLE_PED_IS_USING(c.actor, false) : Ref{};
+                                const Vec3 aimPos = update_free_aim(c, freshAim, in, cpos, camFx, camFy, camRx, camRy, dt,
+                                                                    tNow, rules.aimAssist, player, clones,
+                                                                    valid(veh) ? veh : c.actor, 1.2f, aimFlags);
+                                const bool aimMoved = (std::fabs(aimPos.x - c.lastAimTarget.x) + std::fabs(aimPos.y - c.lastAimTarget.y) + std::fabs(aimPos.z - c.lastAimTarget.z)) > 1.0f;
+                                if (hasVehAimCoord && (freshAim || aimMoved || (tNow - c.lastAimTaskMs >= 1200))) {
+                                    A::TASK_VEHICLE_AIM_AT_COORD(c.actor, aimPos);
                                     c.lastAimTaskMs = tNow;
+                                    c.lastAimTarget = aimPos;
                                 }
                                 if (in.fire) {
-                                    fire_clone_weapon(c, w, aimPos, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt, hasShootIgnore, hasShootBullet, realAmmo);
+                                    fire_clone_weapon(c, w, c.aimHit, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt, hasShootIgnore, hasShootBullet, realAmmo);
                                 }
                             }
                         } else if (c.wasAiming) {
@@ -4825,25 +4996,32 @@ void run(void*) {
                 c.wasMoving = false;
                 if (hasMoveRate) A::SET_PED_MOVE_RATE_OVERRIDE(c.actor, 1.0f);
 
-                float aimDx = camFx, aimDy = camFy;
-                const Ref target = update_aim_lock(
-                    c.lastAimLock, c.lastAimSwitchMs, c.actor, cpos,
-                    in.aimRight, in.aimUp, camFx, camFy, camRx, camRy,
-                    42.0f, player, clones, hasForward, hasIsDead, tNow, aimDx, aimDy);
-                Vec3 aimPos{cpos.x + aimDx * 25.0f, cpos.y + aimDy * 25.0f, cpos.z + 0.45f};
-                if (valid(target)) {
-                    Vec3 tp = target_aim_point(target, hasHumanPed);
-                    if (finite(tp)) aimPos = tp;
+                const Vec3 aimPos = update_free_aim(c, freshAim, in, cpos, camFx, camFy, camRx, camRy, dt, tNow,
+                                                    rules.aimAssist, player, clones, c.actor, 0.5f, aimFlags);
+#ifdef TWINPORT_TEST_HOOKS
+                if (freshAim || tNow - c.lastShotMs < 20 || tNow % 1000 < 20) {
+                    char line[256];
+                    std::snprintf(line, sizeof(line),
+                                  "story_probe: test aim P%zu yaw=%.2f pitch=%.2f blend=%.2f lock=%d hit=(%.1f %.1f %.1f) from=(%.1f %.1f %.1f) cam=(%.2f %.2f)",
+                                  c.slotId + 2, c.aim.yaw, c.assistAim.pitch, c.aimBlend, valid(c.lastAimLock) ? 1 : 0,
+                                  c.aimHit.x, c.aimHit.y, c.aimHit.z, cpos.x, cpos.y, cpos.z, camFx, camFy);
+                    api->log(line);
                 }
+#endif
 
                 std::uint32_t w = clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn);
                 const bool armedNow = is_firearm_weapon(w);
 
                 if (!armedNow) {
-                    // Unarmed melee attack against closest foe in front
-                    if (in.fire && valid(target) && hasCombatPed && (freshAim || (tNow - c.lastAimTaskMs >= 2000))) {
-                        A::TASK_COMBAT_PED(c.actor, target, 0, 0, 0, 0);
-                        c.lastAimTaskMs = tNow;
+                    // Unarmed: hit whoever stands closest, like player 1's melee
+                    if (in.fire && hasCombatPed && (freshAim || (tNow - c.lastAimTaskMs >= 2000))) {
+                        float adx = 0.0f, ady = 0.0f, adz = 0.0f;
+                        coop_aim::direction(c.aim, adx, ady, adz);
+                        const Ref foe = find_combat_target(c.actor, cpos, adx, ady, 3.0f, player, clones, hasIsDead);
+                        if (valid(foe)) {
+                            A::TASK_COMBAT_PED(c.actor, foe, 0, 0, 0, 0);
+                            c.lastAimTaskMs = tNow;
+                        }
                     }
                     continue;
                 }
@@ -4883,7 +5061,7 @@ void run(void*) {
                 }
 
                 if (in.fire) {
-                    fire_clone_weapon(c, w, aimPos, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt, hasShootIgnore, hasShootBullet, realAmmo);
+                    fire_clone_weapon(c, w, c.aimHit, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt, hasShootIgnore, hasShootBullet, realAmmo);
                 }
                 continue;
             } else if (c.wasAiming) {
@@ -4896,19 +5074,44 @@ void run(void*) {
                 c.lastJumpMs = tNow;
                 if (hasMoveRate) A::SET_PED_MOVE_RATE_OVERRIDE(c.actor, 1.0f);
                 c.wasMoving = false;
-                A::TASK_JUMP(c.actor, false);
+                float fdx = 0.0f, fdy = 1.0f;
+                if (std::hypot(in.moveFwd, in.moveRight) > 0.3f) {
+                    fdx = camFx * in.moveFwd + camRx * in.moveRight;
+                    fdy = camFy * in.moveFwd + camRy * in.moveRight;
+                } else {
+                    resolve_aim_direction(c.actor, 0.0f, 0.0f, camFx, camFy, camRx, camRy, hasForward, fdx, fdy);
+                }
+                const float flen = std::max(0.001f, std::hypot(fdx, fdy));
+                const bool climb = hasClimbTask && hasShapeTest && finite(cpos) &&
+                                   obstacle_ahead(c.actor, cpos, fdx / flen, fdy / flen);
+                if (climb) A::TASK_CLIMB(c.actor, false);
+                else A::TASK_JUMP(c.actor, false);
+#ifdef TWINPORT_TEST_HOOKS
+                c.testJumpZ = c.testJumpPeak = cpos.z;
+                c.testJumpClimb = climb;
+#endif
                 continue;
             }
             if (c.lastJumpMs) {
                 const auto since = tNow - c.lastJumpMs;
-                const bool airborne = since < 2000 &&
+                const bool airborne = since < 3000 &&
                     ((hasInAir && A::IS_ENTITY_IN_AIR(c.actor)) ||
                      (hasClimbing && A::IS_PED_CLIMBING(c.actor)) ||
                      (hasFalling && A::IS_PED_FALLING(c.actor)) ||
                      (hasJumping && A::IS_PED_JUMPING(c.actor)) ||
                      (hasVaulting && A::IS_PED_VAULTING(c.actor)));
+#ifdef TWINPORT_TEST_HOOKS
+                if (finite(cpos)) c.testJumpPeak = std::max(c.testJumpPeak, cpos.z);
+                if (!jump_still_running(since, airborne) && since < 3100) {
+                    char line[160];
+                    std::snprintf(line, sizeof(line), "story_probe: test jump P%zu climb=%d rise=%.2f end=%.2f ms=%llu",
+                                  c.slotId + 2, c.testJumpClimb ? 1 : 0, c.testJumpPeak - c.testJumpZ,
+                                  cpos.z - c.testJumpZ, static_cast<unsigned long long>(since));
+                    api->log(line);
+                }
+#endif
                 if (jump_still_running(since, airborne)) continue;
-                if (since < 2600) c.lastJumpMs = tNow - 2600; // ended: query the natives only once
+                if (since < 3100) c.lastJumpMs = tNow - 3100; // ended: query the natives only once
             }
 
             const float inputMag = std::min(1.0f, std::hypot(in.moveFwd, in.moveRight));
@@ -5126,12 +5329,12 @@ void run(void*) {
                 }
             };
             // With nothing locked, the mark sits where the shot goes, so every player sees their aim.
-            const auto append_aim_reticle = [&](Vec3 at, shvi::ui::Color color, const char* tag) {
+            const auto append_aim_reticle = [&](Vec3 at, shvi::ui::Color color, const char* tag, bool onTarget = false) {
                 float sx = 0.0f, sy = 0.0f;
                 if (finite(at) && (at.x != 0.0f || at.y != 0.0f) &&
                     A::GET_SCREEN_COORD_FROM_WORLD_COORD(at, shvi_p2u(&sx), shvi_p2u(&sy)) &&
                     sx >= 0.02f && sx <= 0.98f && sy >= 0.02f && sy <= 0.98f) {
-                    color.a = 150;
+                    if (!onTarget) color.a = 150;
                     coop_menu::Menu::AppendReticle(reticles, sx, sy, color, tag);
                 }
             };
@@ -5142,10 +5345,10 @@ void run(void*) {
                 append_aim_reticle(protCombat.lastAimTarget, {80, 235, 255, 235}, "P1");
             }
             for (const auto& c : clones) {
-                if (c.wasAiming && valid(c.lastAimLock) && c.slotId < 3) {
-                    append_lock_reticle(c.lastAimLock, kCloneColors[c.slotId], kCloneTags[c.slotId]);
-                } else if (c.wasAiming && c.slotId < 3 && !(hasInVeh && A::IS_PED_IN_ANY_VEHICLE(c.actor, false, false, true))) {
-                    append_aim_reticle(c.lastAimTarget, kCloneColors[c.slotId], kCloneTags[c.slotId]);
+                // The mark sits where the shot lands; full colour once the assist holds a hostile.
+                if (c.wasAiming && c.slotId < 3) {
+                    append_aim_reticle(c.aimHit, kCloneColors[c.slotId], kCloneTags[c.slotId],
+                                       valid(c.lastAimLock) && c.aimBlend > 0.6f);
                 }
                 if (c.underCloseAttack && valid(c.actor) && A::DOES_ENTITY_EXIST(c.actor) && c.slotId < 3) {
                     const Vec3 cp = A::GET_ENTITY_COORDS(c.actor, true);

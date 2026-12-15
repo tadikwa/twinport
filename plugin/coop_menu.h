@@ -20,7 +20,7 @@ enum class Operation {
     ToggleAppearance, BorrowNearby, BorrowAimed, BorrowQuickNearest, SetCloneCharacter,
     CopyWeaponsToClone, CopyWeaponsToAll, CycleCloneWeapon, SetCloneWeapon,
     ToggleClonePickups, ToggleSharePickups, CameraStyle, ToggleMarkers,
-    ToggleFriendlyFire, ToggleAmmo, ToggleRevive, CycleHealthBars
+    ToggleFriendlyFire, ToggleAmmo, ToggleRevive, CycleHealthBars, CycleAimAssist
 };
 enum class SlotState { Empty, Creating, Active, Failed };
 
@@ -94,12 +94,13 @@ struct View {
     bool unlimitedAmmo = false;
     bool autoRevive = false;
     int healthBars = 3;  // coop_health::Mode: off, HUD, above heads, both
+    int aimAssist = 1;   // coop_aim::Assist: off, light, strong
     std::string language;
     int languageGeneration = 0;
     bool operator==(const View& other) const {
         return languageGeneration == other.languageGeneration && language == other.language &&
             friendlyFire == other.friendlyFire && unlimitedAmmo == other.unlimitedAmmo &&
-            autoRevive == other.autoRevive && healthBars == other.healthBars &&
+            autoRevive == other.autoRevive && healthBars == other.healthBars && aimAssist == other.aimAssist &&
             protagonist == other.protagonist && protagonistDevices == other.protagonistDevices &&
             clones == other.clones && hasClones == other.hasClones &&
             cameraAvailable == other.cameraAvailable && cameraSelected == other.cameraSelected &&
@@ -196,6 +197,11 @@ public:
         Button(rules, tr("menu.rules.friendly_fire", "Friendly fire"), {Operation::ToggleFriendlyFire})
             .Tag(onOff(view.friendlyFire), view.friendlyFire ? kTagDowned : kTagMuted)
             .Hint(tr("menu.rules.friendly_fire_hint", "On: players can hurt each other"));
+        Button(rules, tr("menu.rules.aim_assist", "Aim assist (players 2-4)"), {Operation::CycleAimAssist})
+            .Tag(view.aimAssist == 0 ? tr("common.off", "Off")
+                 : view.aimAssist == 2 ? tr("menu.rules.aim_strong", "Strong") : tr("menu.rules.aim_light", "Light"),
+                 view.aimAssist == 0 ? kTagMuted : kTagOn)
+            .Hint(tr("menu.rules.aim_assist_hint", "The right stick aims freely; the assist pulls the aim toward enemies, never toward a teammate"));
         Button(rules, tr("menu.rules.ammo", "Ammo"), {Operation::ToggleAmmo})
             .Tag(view.unlimitedAmmo ? tr("menu.rules.ammo_unlimited", "Unlimited") : tr("menu.rules.ammo_real", "Real"), kTagOn)
             .Hint(tr("menu.rules.ammo_hint", "Real: players 2 to 4 use up their ammo like Player 1"));

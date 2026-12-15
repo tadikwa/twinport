@@ -3,6 +3,7 @@
 // Same keys and values as 4PlayersCoop's coop.ini, so a copied file keeps its meaning.
 #pragma once
 
+#include "coop_aim.h"
 #include "coop_health.h"
 #include "twinport_i18n.h"
 
@@ -19,10 +20,11 @@ struct Rules {
     // Shared camera: on when a second player joins, Smart style unless the player chose otherwise.
     bool dynamicCamera = true;
     int cameraStyle = 1;  // index in kCameraStyles, same order as CoopCamera::Style
+    coop_aim::Assist aimAssist = coop_aim::Assist::Light;  // players 2 to 4
     bool operator==(const Rules& o) const {
         return friendlyFire == o.friendlyFire && unlimitedAmmo == o.unlimitedAmmo && autoRevive == o.autoRevive &&
                markers == o.markers && healthBars == o.healthBars && dynamicCamera == o.dynamicCamera &&
-               cameraStyle == o.cameraStyle;
+               cameraStyle == o.cameraStyle && aimAssist == o.aimAssist;
     }
 };
 
@@ -50,6 +52,8 @@ inline Rules parse(const std::string& text) {
     rules.dynamicCamera = parse_switch(get("dynamic_camera"), rules.dynamicCamera);
     for (int i = 0; i < 3; ++i)
         if (get("camera_style") == kCameraStyles[i]) rules.cameraStyle = i;
+    for (int i = 0; i < 3; ++i)
+        if (get("aim_assist") == coop_aim::kAssistKeys[i]) rules.aimAssist = static_cast<coop_aim::Assist>(i);
     return rules;
 }
 
@@ -62,7 +66,8 @@ inline std::string serialize(const Rules& rules) {
            "health_bars = " + coop_health::keys[static_cast<std::size_t>(rules.healthBars)] + "\n" +
            "markers = " + on(rules.markers) + "\n" +
            "dynamic_camera = " + on(rules.dynamicCamera) + "\n" +
-           "camera_style = " + kCameraStyles[rules.cameraStyle] + "\n";
+           "camera_style = " + kCameraStyles[rules.cameraStyle] + "\n" +
+           "aim_assist = " + coop_aim::kAssistKeys[static_cast<int>(rules.aimAssist)] + "\n";
 }
 
 }  // namespace coop_rules
