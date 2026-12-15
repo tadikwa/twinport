@@ -361,6 +361,8 @@ struct CloneSlot {
     Vec3 lockPos{};               // Auto: last place of the locked target, to chain to the next one
     std::uint64_t lockCheckMs = 0;
     std::uint64_t lockSeenMs = 0; // Auto: last time the locked target was in sight
+    Ref droppedLock{};            // Auto: the target let go because it was out of sight, and when
+    std::uint64_t droppedMs = 0;
     const char* lockEvent = nullptr;  // why the lock changed this frame (acquire, flick, chain, hidden), for the log
     Ref targetVeh{};
     int targetSeat = -2;
@@ -1919,13 +1921,24 @@ Ref update_aim_lock(Ref& currentLock, std::uint64_t& lastSwitchMs, Ref self, Vec
     return currentLock;
 }
 
+bool g_aimBones = false;  // GET_ENTITY_BONE_INDEX_BY_NAME and GET_WORLD_POSITION_OF_ENTITY_BONE are bound
+
 Vec3 target_aim_point(Ref target, bool hasHumanPed) {
     const Vec3 tp = A::GET_ENTITY_COORDS(target, true);
     if (!finite(tp)) return tp;
     // Animals (dogs, etc.) are low to the ground: GET_ENTITY_COORDS is already their torso center.
     // Adding +0.35m aimed right over a dog's back! Use +0.0m for non-humans and +0.25m for humans.
-    const float zOffset = (hasHumanPed && !A::IS_PED_HUMAN(target)) ? 0.0f : 0.25f;
-    return Vec3{tp.x, tp.y, tp.z + zOffset};
+    const bool human = !(hasHumanPed && !A::IS_PED_HUMAN(target));
+    if (human && g_aimBones) {
+        // Halfway between the hips and the head: the chest when standing, the body when down on the ground
+        // (the fixed +0.25 m went over a downed enemy).
+        const std::int32_t hi = A::GET_ENTITY_BONE_INDEX_BY_NAME(target, static_cast<std::int32_t>(0x34C53E77u));  // skel_head
+        if (hi >= 0) {
+            const Vec3 h = A::GET_WORLD_POSITION_OF_ENTITY_BONE(target, hi);
+            if (finite(h) && dist_sq(h, tp) < 1.5f * 1.5f) return Vec3{(tp.x + h.x) * 0.5f, (tp.y + h.y) * 0.5f, (tp.z + h.z) * 0.5f};
+        }
+    }
+    return Vec3{tp.x, tp.y, tp.z + (human ? 0.25f : 0.0f)};
 }
 
 // A ped that fights the team: in combat with player 1 or a teammate, or hostile to player 1.
@@ -1985,7 +1998,7 @@ Ref find_assist_target(Ref self, Vec3 eye, float yaw, float cone, float maxRange
 }
 
 // First solid thing between two points, or nothing (false).
-bool probe_line(Vec3 from, Vec3 to, Ref ignore, Vec3& at) {
+bool probe_line(Vec3 from, Vec3 to, Ref ignore, Vec3& at, Ref* what = nullptr) {
     const std::int32_t handle = A::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, ignore, 7);
     // 16-byte cells as Kerosene reads them (status 2 = done; hit flag in the low byte), as for the camera
     alignas(16) std::uint64_t hit[2] = {}, end[2] = {}, normal[2] = {}, entity[2] = {};
@@ -1994,6 +2007,7 @@ bool probe_line(Vec3 from, Vec3 to, Ref ignore, Vec3& at) {
         return false;
     }
     std::memcpy(&at, end, 3 * sizeof(float));
+    if (what) std::memcpy(what, entity, sizeof(Ref));
     return finite(at);
 }
 
@@ -2126,9 +2140,15 @@ Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
                     lock = cands[static_cast<std::size_t>(pick)].ped;
                     lockPoint = cands[static_cast<std::size_t>(pick)].point;
                     c.lockSeenMs = now;
+                } else if (flick) {
+                    why = "flick-none";
                 } else {
-                    why = nullptr;
-                    if (hidden) c.lockSeenMs = now;  // nobody better in sight: keep it, look again later
+                    // Out of sight and nobody else in sight: let it go rather than shoot walls, and do not take it
+                    // back for a moment.
+                    c.droppedLock = lock;
+                    c.droppedMs = now;
+                    lockOk = false;
+                    why = "lost";
                 }
             }
         } else if (fresh || valid(c.lastAimLock) || now - c.lastAimSwitchMs >= 150) {
@@ -2139,7 +2159,9 @@ Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
             if (pointing && !fresh) coop_aim::steer(c.aim.yaw, in.aimRight, in.aimUp, camFx, camFy, camRx, camRy, dt);
             const auto cands = hostile_candidates(c.actor, eye, 60.0f, player, clones, f);
             const float gap = fresh || chain ? coop_aim::kPi : pointing ? tune.coneRad : 1.05f;
-            const int pick = pick_auto_target(cands, eye, chain ? c.lockPos : eye, c.aim.yaw, gap, c.actor, {}, f.shapeTest);
+            const Ref dropped = now - c.droppedMs < 1500 ? c.droppedLock : Ref{};
+            int pick = pick_auto_target(cands, eye, chain ? c.lockPos : eye, c.aim.yaw, gap, c.actor, dropped, f.shapeTest);
+            if (pick >= 0 && !in_sight(eye, cands[static_cast<std::size_t>(pick)].point, c.actor, f.shapeTest)) pick = -1;
             lock = {};
             if (pick >= 0) {
                 lock = cands[static_cast<std::size_t>(pick)].ped;
@@ -2215,12 +2237,12 @@ Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
     return Vec3{eye.x + dx * 20.0f, eye.y + dy * 20.0f, eye.z + dz * 20.0f};
 }
 
-void emit_bullet_ray(Ref shooter, std::uint32_t weaponHash, Vec3 from, Vec3 aimPos,
-                     bool hasShootIgnore, bool hasShootBullet) {
+// The line a bullet travels: from a little ahead of the muzzle to 1.5 m past the aim point.
+void bullet_segment(Vec3& from, Vec3& to) {
+    const Vec3 aimPos = to;
     // Extend ray 1.5m through the target center so it reliably connects with small or moving peds
     float dx = aimPos.x - from.x, dy = aimPos.y - from.y, dz = aimPos.z - from.z;
     float len = std::sqrt(dx * dx + dy * dy + dz * dz);
-    Vec3 to = aimPos;
     if (len > 0.05f) {
         const float ux = dx / len, uy = dy / len, uz = dz / len;
         // Clamp start offset proportionally to distance so close-range animals (e.g. dogs <1m) are never skipped
@@ -2228,6 +2250,11 @@ void emit_bullet_ray(Ref shooter, std::uint32_t weaponHash, Vec3 from, Vec3 aimP
         from = Vec3{from.x + ux * startOff, from.y + uy * startOff, from.z + uz * startOff};
         to = Vec3{aimPos.x + ux * 1.5f, aimPos.y + uy * 1.5f, aimPos.z + uz * 1.5f};
     }
+}
+
+void emit_bullet_ray(Ref shooter, std::uint32_t weaponHash, Vec3 from, Vec3 to,
+                     bool hasShootIgnore, bool hasShootBullet) {
+    bullet_segment(from, to);
     if (hasShootIgnore) {
         A::SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY(
             from, to, 35, true, weaponHash, shooter, true, 250.0f, false, shooter, Ref{});
@@ -2342,9 +2369,24 @@ bool try_clone_ground_pickup(CloneSlot& c, std::size_t cloneNumber, Vec3 cpos, R
     return true;
 }
 
+// Where a clone's shot starts: its gun, else its chest.
+Vec3 clone_muzzle(Ref actor, bool hasWpnEnt) {
+    Vec3 from = A::GET_ENTITY_COORDS(actor, true);
+    from.z += 0.45f;
+    if (hasWpnEnt) {
+        Ref gun = A::GET_CURRENT_PED_WEAPON_ENTITY_INDEX(actor, 0);
+        if (valid(gun) && A::DOES_ENTITY_EXIST(gun)) {
+            Vec3 gp = A::GET_ENTITY_COORDS(gun, true);
+            if (finite(gp)) from = gp;
+        }
+    }
+    return from;
+}
+
 void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std::uint64_t now,
                        bool hasWpnGroup, bool hasMaxClip, bool hasReload, bool hasWpnEnt,
-                       bool hasShootIgnore, bool hasShootBullet, bool realAmmo) {
+                       bool hasShootIgnore, bool hasShootBullet, bool realAmmo,
+                       Ref player, const std::vector<CloneSlot>& clones, bool hasShapeTest) {
     if ((!hasShootIgnore && !hasShootBullet) || weaponHash == 0 || now < c.reloadUntilMs) return;
 
     std::uint64_t intervalMs = 250;
@@ -2381,18 +2423,24 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
         c.clipAmmoLeft = cap;
         return;
     }
-    --c.clipAmmoLeft;
-    c.lastShotMs = now;
-
-    Vec3 from = A::GET_ENTITY_COORDS(c.actor, true);
-    from.z += 0.45f;
-    if (hasWpnEnt) {
-        Ref gun = A::GET_CURRENT_PED_WEAPON_ENTITY_INDEX(c.actor, 0);
-        if (valid(gun) && A::DOES_ENTITY_EXIST(gun)) {
-            Vec3 gp = A::GET_ENTITY_COORDS(gun, true);
-            if (finite(gp)) from = gp;
+    const Vec3 from = clone_muzzle(c.actor, hasWpnEnt);
+    // A held target: the real line from the gun decides. A teammate on it holds the shot; a wall makes Auto look
+    // for another target (the eye saw the target, the gun does not).
+    if (valid(c.shotTarget) && hasShapeTest) {
+        Vec3 a = from, b = aimPos, at{};
+        bullet_segment(a, b);
+        Ref what{};
+        if (probe_line(a, b, c.actor, at, &what) && !same(what, c.shotTarget)) {
+            if (valid(what) && is_teammate(what, player, clones, c.actor)) {
+                c.shotBlocked = true;
+                c.lastShotMs = now;  // look again at the next shot
+                return;
+            }
+            if (!valid(what) && dist_sq(a, at) < dist_sq(a, aimPos) * 0.8f) c.lockSeenMs = 0;
         }
     }
+    --c.clipAmmoLeft;
+    c.lastShotMs = now;
 
     for (int i = 0; i < pellets; ++i) {
         Vec3 to = aimPos;
@@ -2695,6 +2743,7 @@ void run(void*) {
     const bool hasGetJacker     = has("GET_PEDS_JACKER");
     const bool hasBoneIndex     = has("GET_ENTITY_BONE_INDEX_BY_NAME");
     const bool hasBonePos       = has("GET_WORLD_POSITION_OF_ENTITY_BONE");
+    g_aimBones = hasBoneIndex && hasBonePos;
     const bool canLockDoors     = has("GET_VEHICLE_DOOR_LOCK_STATUS") && has("SET_VEHICLE_DOORS_LOCKED");
     const bool canLockForPlayer = has("GET_VEHICLE_DOORS_LOCKED_FOR_PLAYER") &&
         has("SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS");
@@ -5238,7 +5287,8 @@ void run(void*) {
                                     c.lastAimTarget = aimPos;
                                 }
                                 if (in.fire && !c.shotBlocked) {
-                                    fire_clone_weapon(c, w, c.aimHit, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt, hasShootIgnore, hasShootBullet, realAmmo);
+                                    fire_clone_weapon(c, w, c.aimHit, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt, hasShootIgnore, hasShootBullet, realAmmo,
+                                      player, clones, aimFlags.shapeTest);
                                 }
                             }
                         } else if (c.wasAiming) {
@@ -5355,17 +5405,31 @@ void run(void*) {
                 }
 
                 if (in.fire && !c.shotBlocked) {
+                    fire_clone_weapon(c, w, c.aimHit, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt, hasShootIgnore, hasShootBullet, realAmmo,
+                                      player, clones, aimFlags.shapeTest);
 #ifdef TWINPORT_TEST_HOOKS
-                    if (tNow - c.lastShotMs >= 90 && valid(c.shotTarget)) {
-                        char shot[200];
-                        std::snprintf(shot, sizeof(shot), "story_probe: test shot P%zu mode=%s target_health=%d dist=%.1f",
+                    if (c.lastShotMs == tNow && valid(c.shotTarget) && !c.shotBlocked) {
+                        // What the bullet line meets first, and the target's head height against the aim point.
+                        Vec3 from = clone_muzzle(c.actor, hasWpnEnt), to = c.aimHit, at{};
+                        bullet_segment(from, to);
+                        Ref what{};
+                        const bool hit = hasShapeTest && probe_line(from, to, c.actor, at, &what);
+                        const char* met = !hit ? "none" : same(what, c.shotTarget) ? "target"
+                                        : same(what, player) ? "P1" : valid(what) ? "other" : "world";
+                        float headDz = 99.0f;
+                        if (hasBoneIndex && hasBonePos) {
+                            const std::int32_t hi = A::GET_ENTITY_BONE_INDEX_BY_NAME(c.shotTarget, static_cast<std::int32_t>(0x34C53E77u));
+                            if (hi >= 0) headDz = A::GET_WORLD_POSITION_OF_ENTITY_BONE(c.shotTarget, hi).z - c.aimHit.z;
+                        }
+                        char shot[240];
+                        std::snprintf(shot, sizeof(shot), "story_probe: test shot P%zu mode=%s target_health=%d dist=%.1f met=%s at=%.1f head_dz=%.2f muzzle_dz=%.2f",
                                       c.slotId + 2, coop_aim::kModeKeys[static_cast<int>(rules.aimMode)],
                                       A::GET_ENTITY_HEALTH(c.shotTarget),
-                                      std::sqrt(dist_sq(cpos, A::GET_ENTITY_COORDS(c.shotTarget, true))));
+                                      std::sqrt(dist_sq(cpos, A::GET_ENTITY_COORDS(c.shotTarget, true))), met,
+                                      hit ? std::sqrt(dist_sq(from, at)) : -1.0f, headDz, from.z - cpos.z);
                         api->log(shot);
                     }
 #endif
-                    fire_clone_weapon(c, w, c.aimHit, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt, hasShootIgnore, hasShootBullet, realAmmo);
                 }
                 continue;
             } else if (c.wasAiming) {
