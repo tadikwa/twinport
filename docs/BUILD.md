@@ -75,7 +75,7 @@ Checked for 0.6.0 by rebuilding everything from `TwinPort-0.6.0-source.zip` with
 
 ## Assembling the download
 
-`package/stage.ps1` builds the `TwinPort` folder for VODKA 0.7.5. It takes the binaries above and the official VODKA 0.7.5 release (zip or extracted folder), whose fingerprints it checks. It records the SHA-256 of the native table and of VODKA's shader replacements without copying them: TwinPort takes them on the player's machine at first launch (the table from an earlier TwinPort payload or from `TwinPort\natives`).
+`package/stage.ps1` builds the `TwinPort` folder for VODKA 0.7.5. It takes the binaries above and the official VODKA 0.7.5 release (zip or extracted folder), whose fingerprints it checks. It copies the native table (`-NativeTable`, checked against its SHA-256) into the payload, and records the SHA-256 of VODKA's shader replacements without copying them: TwinPort copies those from the player's VODKA folder at first launch.
 
 ```powershell
 package\stage.ps1 -Destination dist\stage\TwinPort -UpstreamZip <official VODKA 0.7.5 vodka-win64.zip> `

@@ -8,8 +8,8 @@ import json
 import sys
 import zipfile
 
-# Listed in hashes.json but fetched on first Play by app\common.ps1, never shipped.
-FETCHED = ("shvi/natives/", "shader-replace/")
+# Listed in hashes.json but copied from the user's VODKA on first Play by app\common.ps1, never shipped.
+FETCHED = ("shader-replace/",)
 NOT_HASHED = {"hashes.json", "game-build.json"}
 
 

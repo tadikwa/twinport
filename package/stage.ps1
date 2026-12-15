@@ -43,9 +43,10 @@ $files = [ordered]@{
     'shvi/shvi_core.dll' = $CoreDll
     'shvi/plugins/story_probe.asi' = $PluginAsi
 }
+# The unmodified NativeDB table of ScriptHook VI (CC BY 4.0, see THIRD_PARTY_NOTICES.md).
+Assert-Digest $NativeTable '4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7'
+$files['shvi/natives/1794606036.json'] = $NativeTable
 $hashes = [ordered]@{}
-# Listed in hashes.json but not shipped: app\common.ps1 fetches it from its pinned upstream.
-$hashes['shvi/natives/1794606036.json'] = (Get-FileHash -LiteralPath $NativeTable -Algorithm SHA256).Hash
 foreach ($file in $files.GetEnumerator()) {
     $target = Join-Path $payload $file.Key
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
