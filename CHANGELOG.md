@@ -5,11 +5,13 @@
 TwinPort 0.7.0 "Smart Combat" reworks the aim of players 2 to 4. It runs on VODKA 0.7.5 only; `vodka-coop.exe`, `shvi_core.dll` and the NativeDB table are the 0.6.0 files, only the plugin and TwinPort.exe change.
 
 - Three aim modes for players 2 to 4, in the Co-op rules (Aim, players 2-4):
-  - Automatic (default): hold LT and the aim locks the best enemy around the player, the one fighting them first, even behind the shared camera. Flick the right stick toward another enemy to switch to it. When the target dies, the aim moves on to the nearest enemy. A target that goes out of sight is let go instead of shooting walls.
+  - Automatic (default): hold LT and the aim takes the most relevant enemy around the player: one fighting them, close and in sight, standing rather than on the ground, even behind the shared camera. RT fires at it. The right stick is only needed to switch on purpose: flick it toward another enemy. When the target goes down, the aim moves on by itself to another enemy in sight.
+  - The lock holds: it does not hop to another enemy while its target stands in sight. It changes only when the target goes down, stays hidden for 1.5 s, or when a teammate stays in the line of fire for 0.7 s (then an enemy with a clear line is taken, if there is one). Let go of LT and press it again within 2 s: the same target.
+  - Each of players 2 to 4 picks their own target, and several can fire at the same enemy. With two equally good enemies, the group spreads over them.
   - Assisted: the right stick aims as in 0.6.0; the aim is pulled toward an enemy close to it, and a shot that nearly touches one lands on it.
   - Free: the right stick aims, with no help.
-- Each locked or corrected target gets a frame of the player's colour, so every player sees which enemy is theirs.
-- Shots on a held target go to the middle of the body, read from the enemy's head and hips: the chest of a standing enemy, the body of one on the ground.
+- Each locked or corrected target gets a frame and a label of the player's colour, so every player sees who aims at whom. Labels of players on the same enemy, or on two enemies side by side, stack instead of overlapping.
+- Shots on a held target go to the chest of a standing enemy and to the head of one lying on the ground, read from the enemy's skeleton. When a low wall or a car covers the chest, the shot goes to the head if it is clear; otherwise the aim looks for an enemy in the open.
 - Shots on a held target follow the real line from the gun: a teammate standing on it holds the shot (Teammate in the way is shown), whatever the friendly fire rule.
 - Only enemies of the team are ever targeted: a person who hurt a player, is in combat with one, or hates player 1. Passers-by and the other players never are.
 - The 0.6.0 Aim assist choice is kept: Off becomes Free, Light becomes Assisted, Strong becomes Automatic.
@@ -17,9 +19,9 @@ TwinPort 0.7.0 "Smart Combat" reworks the aim of players 2 to 4. It runs on VODK
 
 Known limitations
 
-- The aim was checked with virtual controllers against test enemies in an ordinary street, not yet in a story mission.
+- The aim was checked with virtual controllers, four players against waves of six armed enemies (passers-by made hostile by a test build) in an ordinary street, not yet in a story mission.
 - The aim mode is one rule for players 2 to 4 together, not a choice per player.
-- The teammate hold was seen in game on the aim line; the new check from the gun itself has not been met in a test run yet.
+- The shot to the head over a low wall or a car was not singled out in a test run.
 - The 0.6.0 limitations still apply, except the one about the aim assist never having been seen on a real enemy.
 
 ## 0.6.0

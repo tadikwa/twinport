@@ -15,7 +15,7 @@
 2. Open `TwinPort\TwinPort.exe`, click **Play**, then **Play** in VODKA.
 3. Players 2, 3 and 4 press **START** in game.
 
-New in 0.7.0, Smart Combat: three aim modes for players 2 to 4. Automatic (default) locks the best enemy and a flick of the right stick switches target; Assisted pulls a free aim toward a nearby enemy; Free gives no help. Each target gets a frame of the player's colour, shots never go through a teammate, and player 1 aims as before. Full list: [CHANGELOG.md](CHANGELOG.md).
+New in 0.7.0, Smart Combat: three aim modes for players 2 to 4. Automatic (default): hold LT to lock the most threatening enemy (fighting you, close, in sight), RT to fire; the lock holds, moves on by itself after each kill, and a flick of the right stick switches target; Assisted pulls a free aim toward a nearby enemy; Free gives no help. Each target gets a frame of the player's colour, shots never go through a teammate, and player 1 aims as before. Full list: [CHANGELOG.md](CHANGELOG.md).
 
 You need VODKA 0.7.5 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 

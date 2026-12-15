@@ -540,7 +540,9 @@ public:
         out.push_back({Cmd::Rect, r - kThickX, b - armY, kThickX, armY, color, {}});
         out.push_back({Cmd::Rect, sx - 0.0015f, sy - 0.0027f, 0.003f, 0.0054f, color, {}});
         if (!label.empty()) {
-            Cmd text{Cmd::Text, sx, t - 0.026f, 0, 0, color, label, 0.27f, shvi::ui::font::Bold, shvi::ui::Align::Center};
+            // Several players on one target: their labels stack above the frames instead of overlapping.
+            Cmd text{Cmd::Text, sx, t - 0.026f - 0.028f * static_cast<float>(row), 0, 0, color, label, 0.27f,
+                     shvi::ui::font::Bold, shvi::ui::Align::Center};
             out.push_back(std::move(text));
         }
     }

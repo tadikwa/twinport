@@ -131,10 +131,13 @@ inline int pick_switch(const float* offX, const float* offY, std::size_t count, 
     return best;
 }
 
-// Auto: which hostile to lock. Lower is better: close to where the player points, near, fighting this
-// player, and in sight; a hidden one only when nobody else is there.
-inline float acquire_score(float gapRad, float dist, bool threatensMe, bool visible) {
-    return gapRad + dist * 0.025f - (threatensMe ? 0.35f : 0.0f) + (visible ? 0.0f : 1.5f);
+// Auto: which hostile to lock. Lower is better: near, fighting this player, in sight, standing, then close to
+// where the player points; a hidden or downed one only when nobody else is there. One already locked by a
+// teammate costs a little, so a group spreads over the enemies but can still all take the same one.
+inline float acquire_score(float gapRad, float dist, bool threatensMe, bool visible, bool down = false,
+                           int takenByMates = 0) {
+    return gapRad * 0.6f + dist * 0.045f - (threatensMe ? 0.6f : 0.0f) + (visible ? 0.0f : 1.5f) +
+           (down ? 1.2f : 0.0f) + 0.25f * static_cast<float>(takenByMates);
 }
 
 // Assisted: does a shot along `aim` land on a hostile at `to` (dist metres away)?

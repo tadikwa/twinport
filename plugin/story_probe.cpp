@@ -357,12 +357,15 @@ struct CloneSlot {
     Vec3 aimLine{};               // where the aim line meets the world: the reticle sits there
     Ref shotTarget{};             // the hostile the shot goes to (Auto lock or Assisted correction)
     bool shotBlocked = false;     // a teammate stands in that line of fire: the assist holds the shot
+    std::uint64_t blockedSinceMs = 0;  // since when; Auto then looks for a target with a clear line
+    Vec3 shotAt{};                 // where the last shot went (the head, over cover)
     bool flickArmed = true;       // Auto: the right stick is back near the centre, a flick may switch
-    Vec3 lockPos{};               // Auto: last place of the locked target, to chain to the next one
     std::uint64_t lockCheckMs = 0;
     std::uint64_t lockSeenMs = 0; // Auto: last time the locked target was in sight
     Ref droppedLock{};            // Auto: the target let go because it was out of sight, and when
     std::uint64_t droppedMs = 0;
+    Ref keptLock{};               // Auto: the target held when LT was let go, taken back on a quick new LT
+    std::uint64_t keptMs = 0;
     const char* lockEvent = nullptr;  // why the lock changed this frame (acquire, flick, chain, hidden), for the log
     Ref targetVeh{};
     int targetSeat = -2;
@@ -1922,6 +1925,7 @@ Ref update_aim_lock(Ref& currentLock, std::uint64_t& lastSwitchMs, Ref self, Vec
 }
 
 bool g_aimBones = false;  // GET_ENTITY_BONE_INDEX_BY_NAME and GET_WORLD_POSITION_OF_ENTITY_BONE are bound
+bool g_writhe = false;    // IS_PED_IN_WRITHE is bound
 
 Vec3 target_aim_point(Ref target, bool hasHumanPed) {
     const Vec3 tp = A::GET_ENTITY_COORDS(target, true);
@@ -1935,6 +1939,8 @@ Vec3 target_aim_point(Ref target, bool hasHumanPed) {
         const std::int32_t hi = A::GET_ENTITY_BONE_INDEX_BY_NAME(target, static_cast<std::int32_t>(0x34C53E77u));  // skel_head
         if (hi >= 0) {
             const Vec3 h = A::GET_WORLD_POSITION_OF_ENTITY_BONE(target, hi);
+            // Lying down, the head is under the ped's position, and halfway passed over the body: the head itself.
+            if (finite(h) && dist_sq(h, tp) < 1.5f * 1.5f && h.z < tp.z) return Vec3{h.x, h.y, h.z + 0.05f};
             if (finite(h) && dist_sq(h, tp) < 1.5f * 1.5f) return Vec3{(tp.x + h.x) * 0.5f, (tp.y + h.y) * 0.5f, (tp.z + h.z) * 0.5f};
         }
     }
@@ -1943,8 +1949,24 @@ Vec3 target_aim_point(Ref target, bool hasHumanPed) {
 
 // A ped that fights the team: in combat with player 1 or a teammate, or hostile to player 1.
 struct NativeAimFlags {
-    bool forward, isDead, inCombat, relation, humanPed, shapeTest, damagedBy;
+    bool forward, isDead, inCombat, relation, humanPed, shapeTest, damagedBy, dying;
 };
+
+// Dead, or dying: out of the fight, the lock moves on.
+bool out_of_fight(Ref p, const NativeAimFlags& f) {
+    return (f.isDead && A::IS_ENTITY_DEAD(p)) || (f.dying && A::IS_PED_DEAD_OR_DYING(p, true));
+}
+
+// On the ground: writhing (the game's own flag), or knocked flat (the head at the height of the hips). Head
+// height alone flickered on a wounded ped crawling, and the lock bounced between them.
+bool is_down(Ref p) {
+    if (g_writhe && A::IS_PED_IN_WRITHE(p)) return true;
+    if (!g_aimBones) return false;
+    const std::int32_t hi = A::GET_ENTITY_BONE_INDEX_BY_NAME(p, static_cast<std::int32_t>(0x34C53E77u));  // skel_head
+    if (hi < 0) return false;
+    const Vec3 h = A::GET_WORLD_POSITION_OF_ENTITY_BONE(p, hi), tp = A::GET_ENTITY_COORDS(p, true);
+    return finite(h) && finite(tp) && h.z - tp.z < 0.2f;
+}
 
 // Fights the team: in combat with a player, hates player 1, or has already hurt a player.
 bool is_hostile_to_team(Ref p, Ref player, const std::vector<CloneSlot>& clones, const NativeAimFlags& f) {
@@ -2011,6 +2033,21 @@ bool probe_line(Vec3 from, Vec3 to, Ref ignore, Vec3& at, Ref* what = nullptr) {
     return finite(at);
 }
 
+// First thing on a shot line that is not part of the target (its gun, its bag): looks past those, twice at most.
+bool probe_shot(Vec3 from, Vec3 to, Ref self, Ref target, Vec3& at, Ref& what) {
+    Ref ignore = self;
+    for (int hop = 0; hop < 3; ++hop) {
+        what = {};
+        if (!probe_line(from, to, ignore, at, &what)) return false;
+        if (!valid(what) || same(what, target) || !A::IS_ENTITY_ATTACHED_TO_ENTITY(what, target)) return true;
+        const float d = std::sqrt(dist_sq(from, to));
+        if (d < 0.01f) return true;
+        from = {at.x + (to.x - from.x) / d * 0.3f, at.y + (to.y - from.y) / d * 0.3f, at.z + (to.z - from.z) / d * 0.3f};
+        ignore = what;
+    }
+    return true;
+}
+
 // First solid thing on the aim line, so the reticle, the shot and the impact agree; far away when nothing is hit.
 Vec3 aim_line_point(Vec3 eye, const coop_aim::State& aim, float startOffset, Ref ignore, bool hasShapeTest) {
     float dx = 0.0f, dy = 0.0f, dz = 0.0f;
@@ -2022,12 +2059,39 @@ Vec3 aim_line_point(Vec3 eye, const coop_aim::State& aim, float startOffset, Ref
     return hasShapeTest && probe_line(from, far, ignore, at) ? at : far;
 }
 
-// Nothing solid between the eye and the target, but the target itself (or a hand's width short of it).
+// Nothing solid between the eye and the target, but the target itself (or a hand's width short of it). A person
+// in the way (a teammate in the group, another hostile) does not hide it: look past them, twice at most.
 bool in_sight(Vec3 eye, Vec3 tp, Ref self, bool hasShapeTest) {
     if (!hasShapeTest) return true;
-    Vec3 at{};
-    if (!probe_line(eye, tp, self, at)) return true;
-    return std::sqrt(dist_sq(eye, at)) >= std::sqrt(dist_sq(eye, tp)) - 1.0f;
+    const float full = std::sqrt(dist_sq(eye, tp));
+    if (full < 0.01f) return true;
+    const Vec3 dir{(tp.x - eye.x) / full, (tp.y - eye.y) / full, (tp.z - eye.z) / full};
+    Vec3 from = eye;
+    Ref ignore = self;
+    for (int hop = 0; hop < 3; ++hop) {
+        Vec3 at{};
+        Ref what{};
+        if (!probe_line(from, tp, ignore, at, &what)) return true;
+        const float d = std::sqrt(dist_sq(eye, at));
+        if (d >= full - 1.0f) return true;
+        if (!valid(what) || !A::IS_ENTITY_A_PED(what)) return false;
+        from = {at.x + dir.x * 0.4f, at.y + dir.y * 0.4f, at.z + dir.z * 0.4f};
+        ignore = what;
+    }
+    return false;
+}
+
+// A teammate (or player 1) stands on the line from the eye to the target point.
+bool mate_on_line(Ref self, Vec3 eye, Vec3 tp, Ref player, const std::vector<CloneSlot>& clones) {
+    const auto blocks = [&](Ref mate) {
+        if (!valid(mate) || same(mate, self) || !A::DOES_ENTITY_EXIST(mate)) return false;
+        const Vec3 m = A::GET_ENTITY_COORDS(mate, true);
+        return finite(m) && coop_aim::near_segment(eye.x, eye.y, eye.z, tp.x, tp.y, tp.z, m.x, m.y, m.z + 0.2f, 0.65f);
+    };
+    if (blocks(player)) return true;
+    for (const auto& o : clones)
+        if (blocks(o.actor)) return true;
+    return false;
 }
 
 struct AimCandidate {
@@ -2036,6 +2100,8 @@ struct AimCandidate {
     coop_aim::State toward{};
     float dist = 0.0f;
     bool threatensMe = false;
+    bool down = false;  // on the ground
+    int taken = 0;      // teammates (players 2-4) holding it
 };
 
 // Hostiles to the team within range, alive, never a teammate.
@@ -2044,7 +2110,7 @@ std::vector<AimCandidate> hostile_candidates(Ref self, Vec3 eye, float maxRange,
     std::vector<AimCandidate> out;
     for (const Ref p : world_peds()) {
         if (!valid(p) || same(p, self) || is_teammate(p, player, clones, self) || !A::DOES_ENTITY_EXIST(p)) continue;
-        if (f.isDead && A::IS_ENTITY_DEAD(p)) continue;
+        if (out_of_fight(p, f)) continue;
         const Vec3 tp = target_aim_point(p, f.humanPed);
         if (!finite(tp)) continue;
         const float d = std::hypot(tp.x - eye.x, tp.y - eye.y);
@@ -2052,14 +2118,17 @@ std::vector<AimCandidate> hostile_candidates(Ref self, Vec3 eye, float maxRange,
         AimCandidate a{p, tp, coop_aim::toward(eye.x, eye.y, eye.z, tp.x, tp.y, tp.z), d, false};
         a.threatensMe = (f.inCombat && A::IS_PED_IN_COMBAT(p, self)) ||
                         (f.damagedBy && A::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(self, p, true, false));
+        a.down = is_down(p);
+        for (const auto& o : clones)
+            if (!same(o.actor, self) && o.wasAiming && valid(o.lastAimLock) && same(o.lastAimLock, p)) ++a.taken;
         out.push_back(a);
     }
     return out;
 }
 
-// Auto: the hostile to lock. Within `maxGap` of `yaw` (or threatening this player up close); distance counts
-// from `from` (the eye, or the last target when chaining after a kill). Only the three best are probed for sight.
-int pick_auto_target(const std::vector<AimCandidate>& cands, Vec3 eye, Vec3 from, float yaw, float maxGap,
+// Auto: the hostile to lock. Within `maxGap` of `yaw` (or threatening this player up close). Only the three best
+// are probed for sight.
+int pick_auto_target(const std::vector<AimCandidate>& cands, Vec3 eye, float yaw, float maxGap,
                      Ref self, Ref exclude, bool hasShapeTest) {
     std::vector<std::pair<float, int>> order;
     for (std::size_t i = 0; i < cands.size(); ++i) {
@@ -2067,8 +2136,7 @@ int pick_auto_target(const std::vector<AimCandidate>& cands, Vec3 eye, Vec3 from
         if (valid(exclude) && same(a.ped, exclude)) continue;
         const float gap = std::fabs(coop_aim::wrap(a.toward.yaw - yaw));
         if (gap > maxGap && !(a.threatensMe && a.dist < 15.0f)) continue;
-        const float d = std::sqrt(dist_sq(from, a.point));
-        order.push_back({coop_aim::acquire_score(gap, d, a.threatensMe, true), static_cast<int>(i)});
+        order.push_back({coop_aim::acquire_score(gap, a.dist, a.threatensMe, true, a.down, a.taken), static_cast<int>(i)});
     }
     std::sort(order.begin(), order.end());
     int best = -1;
@@ -2109,17 +2177,32 @@ Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
     if (mode == coop_aim::Mode::Auto) {
         const bool flick = coop_aim::flicked(c.flickArmed, in.aimRight, in.aimUp);
         Ref lock = c.lastAimLock;
-        bool lockOk = valid(lock) && A::DOES_ENTITY_EXIST(lock) && !(f.isDead && A::IS_ENTITY_DEAD(lock));
+        const char* why = nullptr;
+        if (fresh) {
+            // LT let go and pressed again within 2 s: the same target, while it still stands in sight.
+            if (valid(c.keptLock) && now - c.keptMs < 2000) {
+                lock = c.keptLock;
+                why = "keep";
+            }
+            c.keptLock = {};
+        }
+        bool lockOk = valid(lock) && A::DOES_ENTITY_EXIST(lock) && !out_of_fight(lock, f);
         Vec3 lockPoint = lockOk ? target_aim_point(lock, f.humanPed) : Vec3{};
         if (lockOk && (!finite(lockPoint) || std::hypot(lockPoint.x - eye.x, lockPoint.y - eye.y) > 75.0f)) lockOk = false;
-        const char* why = nullptr;
+        if (fresh && lockOk && (is_down(lock) || !in_sight(eye, lockPoint, c.actor, f.shapeTest))) lockOk = false;
+        if (!lockOk) why = nullptr;
         if (lockOk) {
+            bool downNow = false;
             if (fresh || now - c.lockCheckMs >= 250) {
                 c.lockCheckMs = now;
                 if (in_sight(eye, lockPoint, c.actor, f.shapeTest)) c.lockSeenMs = now;
+                downNow = is_down(lock);
             }
             const bool hidden = now - c.lockSeenMs > 1500;
-            if (flick || hidden) {
+            // A teammate kept in the line of fire for a moment: another target with a clear line, if there is one.
+            const bool walled = c.blockedSinceMs && now - c.blockedSinceMs > 700;
+            // A target on the ground is finished only when no standing hostile is in sight.
+            if (flick || hidden || downNow || walled) {
                 const auto cands = hostile_candidates(c.actor, eye, 70.0f, player, clones, f);
                 int pick = -1;
                 if (flick) {
@@ -2132,16 +2215,37 @@ Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
                     pick = coop_aim::pick_switch(ox.data(), oy.data(), cands.size(), in.aimRight, in.aimUp);
                     why = "flick";
                 } else {
-                    pick = pick_auto_target(cands, eye, eye, c.aim.yaw, coop_aim::kPi, c.actor, lock, f.shapeTest);
-                    if (pick >= 0 && !in_sight(eye, cands[static_cast<std::size_t>(pick)].point, c.actor, f.shapeTest)) pick = -1;
-                    why = "hidden";
+                    // Not straight back to the target just left (they bounced between two wounded ones).
+                    auto open = cands;
+                    if (now - c.droppedMs < 2000)
+                        open.erase(std::remove_if(open.begin(), open.end(), [&](const AimCandidate& a) { return same(a.ped, c.droppedLock); }),
+                                   open.end());
+                    pick = pick_auto_target(open, eye, c.aim.yaw, coop_aim::kPi, c.actor, lock, f.shapeTest);
+                    if (pick >= 0) {
+                        const Ref chosen = open[static_cast<std::size_t>(pick)].ped;
+                        pick = -1;
+                        for (std::size_t k = 0; k < cands.size(); ++k)
+                            if (same(cands[k].ped, chosen)) pick = static_cast<int>(k);
+                    }
+                    if (pick >= 0 && (!in_sight(eye, cands[static_cast<std::size_t>(pick)].point, c.actor, f.shapeTest) ||
+                                      (!hidden && cands[static_cast<std::size_t>(pick)].down) ||
+                                      (walled && mate_on_line(c.actor, eye, cands[static_cast<std::size_t>(pick)].point, player, clones))))
+                        pick = -1;
+                    why = hidden ? "hidden" : downNow ? "down" : "clear-line";
+                    if (walled) c.blockedSinceMs = now;  // look again in a moment, not every frame
                 }
                 if (pick >= 0) {
+                    if (!flick) {
+                        c.droppedLock = lock;
+                        c.droppedMs = now;
+                    }
                     lock = cands[static_cast<std::size_t>(pick)].ped;
                     lockPoint = cands[static_cast<std::size_t>(pick)].point;
                     c.lockSeenMs = now;
                 } else if (flick) {
                     why = "flick-none";
+                } else if (!hidden) {
+                    why = nullptr;  // down, and nobody standing in sight: finish it
                 } else {
                     // Out of sight and nobody else in sight: let it go rather than shoot walls, and do not take it
                     // back for a moment.
@@ -2158,9 +2262,10 @@ Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
             const bool pointing = std::hypot(in.aimRight, in.aimUp) >= coop_aim::kStickDeadzone;
             if (pointing && !fresh) coop_aim::steer(c.aim.yaw, in.aimRight, in.aimUp, camFx, camFy, camRx, camRy, dt);
             const auto cands = hostile_candidates(c.actor, eye, 60.0f, player, clones, f);
-            const float gap = fresh || chain ? coop_aim::kPi : pointing ? tune.coneRad : 1.05f;
+            // Holding LT is enough: all around, unless the stick points somewhere.
+            const float gap = pointing && !fresh && !chain ? tune.coneRad : coop_aim::kPi;
             const Ref dropped = now - c.droppedMs < 1500 ? c.droppedLock : Ref{};
-            int pick = pick_auto_target(cands, eye, chain ? c.lockPos : eye, c.aim.yaw, gap, c.actor, dropped, f.shapeTest);
+            int pick = pick_auto_target(cands, eye, c.aim.yaw, gap, c.actor, dropped, f.shapeTest);
             if (pick >= 0 && !in_sight(eye, cands[static_cast<std::size_t>(pick)].point, c.actor, f.shapeTest)) pick = -1;
             lock = {};
             if (pick >= 0) {
@@ -2179,7 +2284,6 @@ Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
             // Slides to the target in a tenth of a second, then follows it.
             c.aim = fresh ? to : coop_aim::blend(c.aim, to, 1.0f - std::exp(-tune.rate * dt));
             c.assistAim = to;
-            c.lockPos = lockPoint;
             c.shotTarget = lock;
             c.aimBlend = 1.0f;
         } else {
@@ -2223,15 +2327,11 @@ Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
         if (finite(tp)) {
             c.aimHit = tp;
             // The assist never shoots through a teammate.
-            const auto blocks = [&](Ref mate) {
-                if (!valid(mate) || same(mate, c.actor) || !A::DOES_ENTITY_EXIST(mate)) return false;
-                const Vec3 m = A::GET_ENTITY_COORDS(mate, true);
-                return finite(m) && coop_aim::near_segment(eye.x, eye.y, eye.z, tp.x, tp.y, tp.z, m.x, m.y, m.z + 0.2f, 0.65f);
-            };
-            c.shotBlocked = blocks(player);
-            for (const auto& o : clones) c.shotBlocked = c.shotBlocked || blocks(o.actor);
+            c.shotBlocked = mate_on_line(c.actor, eye, tp, player, clones);
         }
     }
+    if (!c.shotBlocked) c.blockedSinceMs = 0;
+    else if (!c.blockedSinceMs) c.blockedSinceMs = now;
     float dx = 0.0f, dy = 0.0f, dz = 0.0f;
     coop_aim::direction(aim, dx, dy, dz);
     return Vec3{eye.x + dx * 20.0f, eye.y + dy * 20.0f, eye.z + dz * 20.0f};
@@ -2430,17 +2530,33 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
         Vec3 a = from, b = aimPos, at{};
         bullet_segment(a, b);
         Ref what{};
-        if (probe_line(a, b, c.actor, at, &what) && !same(what, c.shotTarget)) {
+        if (probe_shot(a, b, c.actor, c.shotTarget, at, what) && !same(what, c.shotTarget)) {
             if (valid(what) && is_teammate(what, player, clones, c.actor)) {
                 c.shotBlocked = true;
                 c.lastShotMs = now;  // look again at the next shot
                 return;
             }
-            if (!valid(what) && dist_sq(a, at) < dist_sq(a, aimPos) * 0.8f) c.lockSeenMs = 0;
+            // Cover (a car, a wall) between the gun and the chest: the head, if it shows above it.
+            if ((!valid(what) || !A::IS_ENTITY_A_PED(what)) && std::sqrt(dist_sq(a, at)) < std::sqrt(dist_sq(a, aimPos)) - 0.6f) {
+                bool headClear = false;
+                if (g_aimBones) {
+                    const std::int32_t hi = A::GET_ENTITY_BONE_INDEX_BY_NAME(c.shotTarget, static_cast<std::int32_t>(0x34C53E77u));
+                    const Vec3 head = hi >= 0 ? A::GET_WORLD_POSITION_OF_ENTITY_BONE(c.shotTarget, hi) : Vec3{};
+                    Vec3 ha = from, hb = head, hat{};
+                    Ref hwhat{};
+                    if (hi >= 0 && finite(head)) {
+                        bullet_segment(ha, hb);
+                        headClear = !probe_shot(ha, hb, c.actor, c.shotTarget, hat, hwhat) || same(hwhat, c.shotTarget);
+                        if (headClear) aimPos = head;
+                    }
+                }
+                if (!headClear) c.lockSeenMs = 0;  // Auto looks for a target in the open
+            }
         }
     }
     --c.clipAmmoLeft;
     c.lastShotMs = now;
+    c.shotAt = aimPos;
 
     for (int i = 0; i < pellets; ++i) {
         Vec3 to = aimPos;
@@ -2744,6 +2860,7 @@ void run(void*) {
     const bool hasBoneIndex     = has("GET_ENTITY_BONE_INDEX_BY_NAME");
     const bool hasBonePos       = has("GET_WORLD_POSITION_OF_ENTITY_BONE");
     g_aimBones = hasBoneIndex && hasBonePos;
+    g_writhe = has("IS_PED_IN_WRITHE");
     const bool canLockDoors     = has("GET_VEHICLE_DOOR_LOCK_STATUS") && has("SET_VEHICLE_DOORS_LOCKED");
     const bool canLockForPlayer = has("GET_VEHICLE_DOORS_LOCKED_FOR_PLAYER") &&
         has("SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS");
@@ -2804,7 +2921,8 @@ void run(void*) {
     const bool hasInMelee       = has("IS_PED_IN_MELEE_COMBAT");
     const bool hasInCombat      = has("IS_PED_IN_COMBAT");
     const NativeAimFlags aimFlags{hasForward, hasIsDead, hasInCombat, static_cast<bool>(has("GET_RELATIONSHIP_BETWEEN_PEDS")),
-                                  hasHumanPed, hasShapeTest, static_cast<bool>(has("HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY"))};
+                                  hasHumanPed, hasShapeTest, static_cast<bool>(has("HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY")),
+                                  hasPedDead};
     const bool hasApplyForce    = has("APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS");
     const bool hasApplyDmg      = has("APPLY_DAMAGE_TO_PED");
     const bool hasSetCtrlVal    = has("SET_CONTROL_VALUE_NEXT_FRAME");
@@ -4784,7 +4902,15 @@ void run(void*) {
                 ctlPad = k;
         const auto ctlHeld = [&](std::uint16_t b) { return ctlPad >= 0 && (padStates[ctlPad].Gamepad.wButtons & b) != 0; };
         const bool testBack = ctlHeld(kXInputBack);
-        if (testBack && !testBackWas && hasCombatPed && valid(player)) {
+        // F11 (keyboard, for four players with no pad left over; F9 is VODKA's performance overlay): a wave of six, each sent at players 2-4 in turn.
+        static KeyEdge testF11{0x7A};
+        const bool testWave = testF11.pressed();
+        if (((testBack && !testBackWas) || testWave) && hasCombatPed && valid(player)) {
+            std::vector<Ref> waveTargets;  // players 2-4 (player 1 may be an idle pad in the test)
+            for (const auto& o : clones)
+                if (valid(o.actor) && A::DOES_ENTITY_EXIST(o.actor)) waveTargets.push_back(o.actor);
+            if (waveTargets.empty()) waveTargets.push_back(player);
+            int sentCount = 0;
             const Vec3 pp = A::GET_ENTITY_COORDS(player, true);
             Ref any{};
             float bestD = 40.0f;
@@ -4829,7 +4955,9 @@ void run(void*) {
                 // The group change alone leaves them fleeing; having hurt P1 (1 point) is what the team's hostility check reads.
                 if (hasApplyDmg) A::APPLY_DAMAGE_TO_PED(player, 1, 0, q, false, joaat("WEAPON_UNARMED"));
                 if (hasBlockAI) A::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(q, true);
-                A::TASK_COMBAT_PED(q, player, 0, 0, 0, 0);
+                const Ref at = testWave ? waveTargets[static_cast<std::size_t>(sentCount) % waveTargets.size()] : player;
+                ++sentCount;
+                A::TASK_COMBAT_PED(q, at, 0, 0, 0, 0);
             };
             if (valid(any)) {
                 if (hasGiveWpnCol) A::_GIVE_WEAPON_COLLECTION_TO_PED(any, 0x0541F4BDu, 0x066532DDu);
@@ -4839,7 +4967,7 @@ void run(void*) {
                 // Two more, so target selection and switching can be checked.
                 int extra = 0;
                 std::vector<Ref> sentFoes{any};
-                for (int round = 0; round < 2; ++round) {
+                for (int round = 0; round < (testWave ? 5 : 2); ++round) {
                     Ref next{};
                     float nd = 45.0f;
                     for (const Ref q : peds) {
@@ -5293,6 +5421,8 @@ void run(void*) {
                             }
                         } else if (c.wasAiming) {
                             c.wasAiming = false;
+                            c.keptLock = c.lastAimLock;
+                            c.keptMs = tNow;
                             c.lastAimLock = {};
                             c.shotTarget = {};
                             if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, false, false);
@@ -5410,16 +5540,20 @@ void run(void*) {
 #ifdef TWINPORT_TEST_HOOKS
                     if (c.lastShotMs == tNow && valid(c.shotTarget) && !c.shotBlocked) {
                         // What the bullet line meets first, and the target's head height against the aim point.
-                        Vec3 from = clone_muzzle(c.actor, hasWpnEnt), to = c.aimHit, at{};
+                        Vec3 from = clone_muzzle(c.actor, hasWpnEnt), to = c.shotAt, at{};
                         bullet_segment(from, to);
                         Ref what{};
-                        const bool hit = hasShapeTest && probe_line(from, to, c.actor, at, &what);
+                        const bool hit = hasShapeTest && probe_shot(from, to, c.actor, c.shotTarget, at, what);
                         const char* met = !hit ? "none" : same(what, c.shotTarget) ? "target"
-                                        : same(what, player) ? "P1" : valid(what) ? "other" : "world";
+                                        : same(what, player) ? "P1" : !valid(what) ? "world"
+                                        : is_teammate(what, player, clones, {}) ? "mate"
+                                        : A::IS_ENTITY_A_VEHICLE(what) ? "vehicle"
+                                        : !A::IS_ENTITY_A_PED(what) ? "object"
+                                        : A::IS_ENTITY_DEAD(what) ? "body" : "ped";
                         float headDz = 99.0f;
                         if (hasBoneIndex && hasBonePos) {
                             const std::int32_t hi = A::GET_ENTITY_BONE_INDEX_BY_NAME(c.shotTarget, static_cast<std::int32_t>(0x34C53E77u));
-                            if (hi >= 0) headDz = A::GET_WORLD_POSITION_OF_ENTITY_BONE(c.shotTarget, hi).z - c.aimHit.z;
+                            if (hi >= 0) headDz = A::GET_WORLD_POSITION_OF_ENTITY_BONE(c.shotTarget, hi).z - c.shotAt.z;
                         }
                         char shot[240];
                         std::snprintf(shot, sizeof(shot), "story_probe: test shot P%zu mode=%s target_health=%d dist=%.1f met=%s at=%.1f head_dz=%.2f muzzle_dz=%.2f",
@@ -5434,6 +5568,8 @@ void run(void*) {
                 continue;
             } else if (c.wasAiming) {
                 c.wasAiming = false;
+                c.keptLock = c.lastAimLock;
+                c.keptMs = tNow;
                 c.lastAimLock = {};
                 c.shotTarget = {};
                 if (hasStand) A::TASK_STAND_STILL(c.actor, -1);
@@ -5688,6 +5824,7 @@ void run(void*) {
             } else if (coopCam.active && protCombat.wasAiming) {
                 append_aim_reticle(protCombat.lastAimTarget, {80, 235, 255, 235}, "P1");
             }
+            std::vector<std::pair<float, float>> placedLabels;
             for (std::size_t ci = 0; ci < clones.size(); ++ci) {
                 const auto& c = clones[ci];
                 // The cross sits where the player aims; their target, if any, wears their colour.
@@ -5698,9 +5835,11 @@ void run(void*) {
                     float sx = 0.0f, sy = 0.0f;
                     if (held && finite(tp) && A::GET_SCREEN_COORD_FROM_WORLD_COORD(tp, shvi_p2u(&sx), shvi_p2u(&sy)) &&
                         sx >= 0.02f && sx <= 0.98f && sy >= 0.02f && sy <= 0.98f) {
+                        // Labels of nearby targets (same enemy or two side by side) stack instead of overlapping.
                         int row = 0;
-                        for (std::size_t k = 0; k < ci; ++k)
-                            if (clones[k].wasAiming && valid(clones[k].shotTarget) && same(clones[k].shotTarget, c.shotTarget)) ++row;
+                        for (const auto& [px, py] : placedLabels)
+                            if (std::fabs(px - sx) < 0.11f && std::fabs(py - sy) < 0.06f) ++row;
+                        placedLabels.push_back({sx, sy});
                         shvi::ui::Color color = kCloneColors[c.slotId];
                         std::string label = kCloneTags[c.slotId];
                         if (c.shotBlocked) {

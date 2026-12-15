@@ -118,6 +118,14 @@ int main() {
         expect(M::acquire_score(0.2f, 20.0f, false, true) < M::acquire_score(0.1f, 8.0f, false, false), "in sight first");
         expect(M::acquire_score(0.3f, 15.0f, true, true) < M::acquire_score(0.2f, 12.0f, false, true), "threat first");
         expect(M::acquire_score(0.05f, 20.0f, false, true) < M::acquire_score(0.6f, 20.0f, false, true), "where I point");
+        expect(M::acquire_score(M::kPi, 5.0f, true, true) < M::acquire_score(0.0f, 40.0f, false, true),
+               "a close threat behind before a far one ahead");
+        expect(M::acquire_score(0.8f, 20.0f, false, true) < M::acquire_score(0.3f, 10.0f, false, true, true),
+               "a standing hostile before a downed one");
+        expect(M::acquire_score(0.3f, 12.0f, false, true) < M::acquire_score(0.1f, 10.0f, false, true, false, 1),
+               "two hostiles alike: the one nobody holds");
+        expect(M::acquire_score(0.0f, 10.0f, false, true, false, 1) < M::acquire_score(0.6f, 20.0f, false, true),
+               "the one a teammate holds when the other is far off");
 
         // Assisted: a near miss lands on the hostile, a wide miss does not.
         const M::Tuning at = M::tuning(M::Mode::Assisted);
