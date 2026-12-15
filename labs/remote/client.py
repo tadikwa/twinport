@@ -11,6 +11,7 @@ import queue
 import socket
 import ssl
 import threading
+import traceback
 import time
 import tkinter as tk
 from tkinter import ttk
@@ -73,7 +74,9 @@ class Window:
         self.fullscreen = False
         self.hosts = ()
         root.title("TwinPort Client")
-        root.geometry("860x580")
+        root.geometry(options.geometry or "860x580")
+        if options.topmost:
+            root.attributes("-topmost", True)
         root.minsize(580, 400)
         root.configure(bg="#101416")
         root.protocol("WM_DELETE_WINDOW", self.exit)
@@ -156,10 +159,12 @@ class Window:
             return
         typed = self.address.get().strip()
         if typed:
+            ip, _, port = typed.partition(":")  # "100.101.102.103" or "…:8786" when the host moved its ports
             try:
-                endpoint = Endpoint(split_invite(self.code.get())[0], typed, str(IPv4Address(typed)), 8776, 8777)
+                port = int(port or 8776)
+                endpoint = Endpoint(split_invite(self.code.get())[0], typed, str(IPv4Address(ip)), port, port + 1)
             except ValueError:
-                known = next((e for e in self.remembered if e.address == typed), None)
+                known = next((e for e in self.remembered if e.address == ip), None)
                 if not known:
                     self.hint.configure(text="Adresse : collez aussi l’invitation copiée sur l’hôte.")
                     return
@@ -226,8 +231,13 @@ class Window:
                                         self.events.put(("video", ""))
                             except MediaStreamError:
                                 pass
+                            except Exception:  # a dead consumer would otherwise leave the window waiting, silently
+                                traceback.print_exc()
+                                self.events.put(("hint", "Image illisible, voir le journal du client."))
+                                raise
 
                         def track_started(track):
+                            print("piste vidéo reçue:", track.kind, flush=True)
                             nonlocal consumer
                             consumer = asyncio.create_task(frames(track))
 
@@ -297,7 +307,7 @@ class Window:
                 self.picture.configure(text="")
                 if not self.options.windowed:
                     self.enter_fullscreen()
-        if self.options.join and current and not self.worker:
+        if self.options.join and (current or self.address.get().strip()) and not self.worker:
             self.go()
         now = time.monotonic()
         if now - self.shown_at >= 1:
@@ -402,6 +412,8 @@ def main():
                         help="envoyer la manette même sans le focus (essai sur un seul PC)")
     parser.add_argument("--windowed", action="store_true", help="ne pas passer en plein écran")
     parser.add_argument("--join", action="store_true", help="rejoindre dès qu’un hôte est connu")
+    parser.add_argument("--geometry", help="taille et place de la fenêtre, ex. 2560x1440+2560+0 (essai sur un seul PC)")
+    parser.add_argument("--topmost", action="store_true", help="fenêtre au-dessus du jeu (essai sur un seul PC)")
     args = parser.parse_args()
     if args.probe:
         try:

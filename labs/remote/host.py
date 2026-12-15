@@ -330,10 +330,11 @@ class Host:
         video = GameVideo(self.game_video) if real else SeatVideo(seat.number)
         mime = "video/h264" if real else "video/vp8"
         seat.peer, seat.video = peer, video
-        await peer.setRemoteDescription(RTCSessionDescription(type="offer", sdp=sdp))
-        peer.addTrack(video)
+        # aiortc picks the codecs when the offer is set: the transceiver and its preference come first,
+        # or the answer keeps VP8 and the H.264 packets go out through the VP8 packetiser.
         codecs = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType.lower() == mime]
-        peer.getTransceivers()[0].setCodecPreferences(codecs)
+        peer.addTransceiver(video, direction="sendonly").setCodecPreferences(codecs)
+        await peer.setRemoteDescription(RTCSessionDescription(type="offer", sdp=sdp))
         await peer.setLocalDescription(await peer.createAnswer())
         if seat.ws is ws and seat.peer is peer:
             await ws.send_json({"type": "answer", "sdp": peer.localDescription.sdp})
