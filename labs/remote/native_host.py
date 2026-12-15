@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import secrets
 import socket
+import sys
 import time
 
 from aiohttp import web
@@ -190,8 +191,8 @@ def main():
     parser.add_argument("--pair-port", type=int, default=8777)
     parser.add_argument("--label", default=socket.gethostname()[:50])
     parser.add_argument("--state", type=Path, default=ROOT / ".local/host")
-    parser.add_argument("--video-size", type=lambda v: tuple(map(int, v.split("x"))), default=(1920, 1080),
-                        help="taille envoyée au client, par exemple 1280x720")
+    parser.add_argument("--video-size", type=lambda v: tuple(map(int, v.split("x"))), default=(1280, 720),
+                        help="taille envoyée au client (celle du runner, 1280x720)")
     parser.add_argument("--bitrate", type=int, default=12, help="Mbit/s")
     parser.add_argument("--no-game", action="store_true", help="sans jeu : mire synthétique, pas de manette")
     args = parser.parse_args()
@@ -199,7 +200,10 @@ def main():
             or not 8 <= args.prefix <= 32 or not 1 <= len(args.label.encode("utf-8")) <= 63
             or not args.label.isprintable()):
         parser.error("Ports distincts, préfixe privé /16 à /32 et nom du serveur requis.")
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    args.state.mkdir(parents=True, exist_ok=True)
+    # Started hidden by TwinPort.exe (no console): the log goes next to the host's state.
+    to_file = {"filename": args.state / "host.log", "encoding": "utf-8", "filemode": "w"} if getattr(sys, "frozen", False) else {}
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", **to_file)
     logging.getLogger("aioice").setLevel(logging.WARNING)
     try:
         asyncio.run(run(args))

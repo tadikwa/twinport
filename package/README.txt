@@ -1,5 +1,8 @@
-TwinPort 0.7.0 - local co-op for GTA VI on VODKA
-================================================
+TwinPort 0.8.0 Alpha 1 - Independent Views - local co-op for GTA VI on VODKA
+===========================================================================
+
+ALPHA: the independent views and TwinPort Remote are new and tested on one
+PC only. Classic co-op (one shared camera, up to four players) is unchanged.
 
 1. Unzip this TwinPort folder into your VODKA folder (the one with vodka.exe).
 2. Open TwinPort\TwinPort.exe and click Play, then click Play in VODKA.
@@ -19,6 +22,37 @@ The ScriptHook VI native table for game build 1794606036 is included
 GTA VI NativeDB from ScriptHook VI, CC BY 4.0, see licenses\ and
 THIRD_PARTY_NOTICES.md. SHA-256:
 4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7
+
+Independent views (alpha, two players)
+- Before Play, in Co-op mode, choose the view in TwinPort's Options menu:
+    View: shared camera        classic co-op, one camera (default)
+    View: split top and bottom player 1 on top, player 2 below
+    View: split side by side   player 1 on the left, player 2 on the right
+    View: Remote               player 2 on another Windows PC of the same
+                               network, with TwinPortClient.exe
+- In a split view, F11 switches top/bottom and left/right. Each player has
+  their own HUD: player 1 keeps the game's minimap; player 2 gets their own
+  badge, weapon and marker arrows, computed from their own camera (a marker
+  is hidden rather than drawn at a wrong place).
+- The views render one after the other: expect about 15 to 20 images per
+  second in each view, less with ray tracing on. Ray tracing stays as you
+  set it in VODKA.
+- Choose View: shared camera again to go back to classic co-op.
+
+TwinPort Remote (alpha)
+1. Choose Options > View: Remote, then Play as usual.
+2. When the game starts, TwinPort starts the Remote host by itself.
+   Windows may ask to allow TwinPortClient.exe on the network: allow it on
+   private networks only.
+3. Options > Copy the Remote invitation, then send it to player 2.
+4. Player 2 opens TwinPortClient.exe (no install, nothing to configure), the
+   game appears by itself on the same network; the first time, Rejoindre
+   (Join) and paste the invitation. Player 2 plays with their own controller
+   on their PC. Esc shows the menu, F11 switches full screen.
+- The invitation is valid for 3 minutes and pairs that PC once. Closing the
+  game stops the host. The client's texts are in French in this alpha.
+- The portable client is also inside this package:
+  TwinPort\payload\0.7.5\remote\TwinPortClient.exe
 
 Controllers
 - One controller per player, up to four. Player 1 plays with the first
@@ -63,7 +97,7 @@ Update from an earlier TwinPort
 
 Other mods
 - Tick "Load external mods" in TwinPort to load your VODKA mods folder in
-  co-op. Kerosene is not fully verified with TwinPort 0.7.0 yet.
+  co-op. Kerosene is not fully verified with TwinPort yet.
 - Use one camera mod at a time.
 
 Language

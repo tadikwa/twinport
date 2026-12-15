@@ -10,6 +10,7 @@ from pathlib import Path
 import queue
 import socket
 import ssl
+import sys
 import threading
 import traceback
 import time
@@ -634,4 +635,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # One executable for both sides: TwinPort.exe starts the host with --host on the game's computer.
+    if sys.argv[1:2] == ["--host"]:
+        del sys.argv[1]
+        import native_host
+        native_host.main()
+    else:
+        main()

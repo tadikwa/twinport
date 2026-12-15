@@ -20,7 +20,7 @@
 #include "art.h"
 #include "../plugin/twinport_i18n.h"
 
-#define VERSION_TEXT L"0.7.0"
+#define VERSION_TEXT L"0.8.0 Alpha 1"
 static const int W = 676, H = 470;
 
 // ---------------------------------------------------------------- colors and fonts
@@ -74,6 +74,11 @@ static std::wstring g_vodkaOverride;    // folder picked with Setup
 static std::map<std::wstring, std::wstring> g_status;
 static bool g_coop = true, g_mods = false, g_busy = false, g_statusLoaded = false, g_error = false;
 static bool g_gameRunning = false, g_launcherRunning = false, g_playRequested = false;
+// Co-op view, kept in twinport-second-view.cfg (read by the plugin at start): 0 shared camera,
+// 1 split top and bottom, 2 split side by side, 3 Remote (player 2's view on another PC).
+static int g_view = 0;
+static std::wstring ViewName(int view);
+static HANDLE g_remoteHost = nullptr, g_remoteJob = nullptr;
 static int g_pads = -1, g_scroll = 0, g_hot = 0, g_pressed = 0, g_focus = 0, g_menuOpen = -1;
 static bool g_cursorOn = true;
 static std::vector<Line> g_console;
@@ -87,6 +92,7 @@ enum {
     CMD_PLAY = 100, CMD_OPEN_MODS, CMD_SETUP, CMD_EXIT, CMD_OPEN_VODKA, CMD_OPEN_COOP, CMD_OPEN_LOGS,
     CMD_SOLO, CMD_COOP, CMD_TOGGLE_MODS, CMD_VERIFY, CMD_REFRESH, CMD_UNINSTALL, CMD_README, CMD_ABOUT, CMD_CONTROLLERS,
     CMD_NOP, CMD_LANG_AUTO, CMD_LANG_FIRST, CMD_LANG_LAST = CMD_LANG_FIRST + 7,
+    CMD_VIEW_FIRST, CMD_VIEW_LAST = CMD_VIEW_FIRST + 3, CMD_INVITE,
 };
 enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED };
 enum { TASK_STATUS = 1, TASK_PLAY, TASK_VERIFY, TASK_UNINSTALL };
@@ -617,8 +623,15 @@ static void OpenMenu(int i) {
                  {T("launcher.coop", "Co-op"), CMD_COOP, g_coop, g_busy, false},
                  {L"", 0, false, false, true},
                  {T("launcher.external_mods", "Load external mods"), CMD_TOGGLE_MODS, g_mods, g_busy || !g_coop, false},
-                 {L"", 0, false, false, true},
-                 {T("launcher.menu.language_auto", "Language: automatic"), CMD_LANG_AUTO, g_langChoice == "auto", false, false}};
+                 {L"", 0, false, false, true}};
+        {
+            // The plugin reads the view at start: it changes only while the game is closed.
+            bool fixed = g_busy || !g_coop || g_gameRunning;
+            for (int k = 0; k < 4; k++) items.push_back({ViewName(k), CMD_VIEW_FIRST + k, g_view == k, fixed, false});
+            items.push_back({T("launcher.view.invite", "Copy the Remote invitation"), CMD_INVITE, false, !g_remoteHost, false});
+            items.push_back({L"", 0, false, false, true});
+            items.push_back({T("launcher.menu.language_auto", "Language: automatic"), CMD_LANG_AUTO, g_langChoice == "auto", false, false});
+        }
         for (int k = 0; k < 8; k++)  // each language in its own name, so anyone can find theirs
             items.push_back({Widen(twinport_i18n::kLanguages[k].name), CMD_LANG_FIRST + k,
                              g_langChoice == twinport_i18n::kLanguages[k].code, false, false});
@@ -638,7 +651,7 @@ static void OpenMenu(int i) {
     }
     RECT r = CtlRect(ID_MENU0 + i);
     g_menuOpen = i;
-    OpenPopup(items, r.left, r.bottom, 150, ID_MENU0 + i);
+    OpenPopup(items, r.left, r.bottom, i == 1 ? 230 : 150, ID_MENU0 + i);
 }
 static void OpenCombo(int id) {
     std::vector<Item> items;
@@ -1385,6 +1398,104 @@ static void ShowControllers() {
     EnableWindow(g_main, FALSE);
     ShowWindow(g_ctl, SW_SHOW);
 }
+// ---------------------------------------------------------------- co-op view and TwinPort Remote host
+// The settings each view writes: two players each with their own camera, one game tick in two,
+// each view keeps its graphics state and its DLSS history apart (measured as the steadiest picture).
+static const char *VIEW_CFG[] = {nullptr, "2 top-bottom swap-state keep-history\n", "2 side-by-side swap-state keep-history\n",
+                                 // Remote: this PC's second controller is left to a client on the same PC (one-PC test).
+                                 "2 viewer swap-state keep-history remote-hide-pad 2\n"};
+static std::wstring ViewName(int view) {
+    switch (view) {
+    case 1: return T("launcher.view.top_bottom", "View: split top and bottom");
+    case 2: return T("launcher.view.side_by_side", "View: split side by side");
+    case 3: return T("launcher.view.remote", "View: Remote (player 2 on another PC)");
+    default: return T("launcher.view.shared", "View: shared camera");
+    }
+}
+static std::wstring ViewFile() { return g_pkg + L"\\twinport-second-view.cfg"; }
+static void ReadView() {
+    std::string text = ReadSmall(ViewFile());
+    g_view = text.empty() ? 0 : text.find("viewer") != std::string::npos ? 3 : text.find("side-by-side") != std::string::npos ? 2 : 1;
+}
+static void SaveView(int view) {
+    bool ok;
+    if (!VIEW_CFG[view]) {
+        ok = DeleteFileW(ViewFile().c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
+    } else {
+        std::wstring tmp = ViewFile() + L".tmp";
+        HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        DWORD n = 0, size = (DWORD)strlen(VIEW_CFG[view]);
+        ok = f != INVALID_HANDLE_VALUE && WriteFile(f, VIEW_CFG[view], size, &n, nullptr) && n == size;
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+        ok = ok && MoveFileExW(tmp.c_str(), ViewFile().c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (!ok) DeleteFileW(tmp.c_str());
+    }
+    if (!ok) { Log(L"[!!] " + T("launcher.log.view_failed", "Could not save the view"), C_TERM_ERR); return; }
+    g_view = view;
+    Log(L"[OK] " + ViewName(view));
+}
+static std::wstring RemoteState() { return g_pkg + L"\\remote-host"; }
+// The host runs only while the game does, in a job closed with this launcher: no process is left behind.
+static void StartRemoteHost() {
+    if (g_remoteHost) return;
+    std::wstring exe = g_pkg + L"\\payload\\" + St(L"version") + L"\\remote\\TwinPortClient.exe";
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) { Log(L"[!!] " + TF("launcher.log.not_found", "Not found: {0}", {exe}), C_TERM_ERR); return; }
+    CreateDirectoryW(RemoteState().c_str(), nullptr);
+    std::wstring cmd = L"\"" + exe + L"\" --host --state \"" + RemoteState() + L"\"";
+    STARTUPINFOW si{sizeof si};
+    PROCESS_INFORMATION pi{};
+    if (!g_remoteJob) {
+        g_remoteJob = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+        limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (g_remoteJob) SetInformationJobObject(g_remoteJob, JobObjectExtendedLimitInformation, &limit, sizeof limit);
+    }
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr,
+                        RemoteState().c_str(), &si, &pi)) {
+        Log(L"[!!] " + T("launcher.log.remote_failed", "TwinPort Remote did not start"), C_TERM_ERR);
+        return;
+    }
+    if (g_remoteJob) AssignProcessToJobObject(g_remoteJob, pi.hProcess);
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    g_remoteHost = pi.hProcess;
+    Log(L"[OK] " + T("launcher.log.remote_started", "TwinPort Remote ready: Options > Copy the Remote invitation"));
+}
+static void StopRemoteHost() {
+    if (!g_remoteHost) return;
+    // Asked first (the host closes its network service), then ended if it does not answer.
+    std::wstring stop = RemoteState() + L"\\stop-host";
+    HANDLE f = CreateFileW(stop.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    if (WaitForSingleObject(g_remoteHost, 4000) != WAIT_OBJECT_0) TerminateProcess(g_remoteHost, 1);
+    CloseHandle(g_remoteHost);
+    g_remoteHost = nullptr;
+    Log(L"[OK] " + T("launcher.log.remote_stopped", "TwinPort Remote stopped"));
+}
+// Opens pairing for 3 minutes and puts the new invitation on the clipboard, to paste in TwinPort Client.
+static void CopyInvitation() {
+    if (!g_remoteHost) return;
+    std::wstring file = RemoteState() + L"\\invitation.txt";
+    std::string before = ReadSmall(file);
+    std::wstring open = RemoteState() + L"\\open-pairing";
+    HANDLE f = CreateFileW(open.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    std::string text;
+    for (int i = 0; i < 40 && ((text = ReadSmall(file)).empty() || text == before); i++) Sleep(100);
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+    std::wstring w = Widen(text);
+    bool ok = !w.empty() && text != before && OpenClipboard(g_main);
+    if (ok) {
+        EmptyClipboard();
+        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (w.size() + 1) * sizeof(wchar_t));
+        if (mem) { memcpy(GlobalLock(mem), w.c_str(), (w.size() + 1) * sizeof(wchar_t)); GlobalUnlock(mem); }
+        ok = mem && SetClipboardData(CF_UNICODETEXT, mem);
+        CloseClipboard();
+    }
+    Log(ok ? L"[OK] " + T("launcher.log.invite_copied", "Invitation copied: paste it in TwinPort Client within 3 minutes")
+           : L"[!!] " + T("launcher.log.invite_failed", "No invitation from TwinPort Remote"), ok ? C_TERM : C_TERM_ERR);
+}
+
 static void PollProcesses() {
     bool game = false, launcher = false;
     std::wstring which;
@@ -1403,6 +1514,8 @@ static void PollProcesses() {
     if (game != g_gameRunning) {
         Log(game ? L"[OK] " + TF("launcher.log.game_started", "Game started ({0})", {which}) : L"[OK] " + T("launcher.log.game_closed", "Game closed"));
         if (!game) g_playRequested = false;
+        if (game && g_coop && g_view == 3) StartRemoteHost();
+        if (!game) StopRemoteHost();
     }
     if (game != g_gameRunning || launcher != g_launcherRunning) InvalidateRect(g_main, nullptr, FALSE);
     g_gameRunning = game;
@@ -1453,6 +1566,7 @@ static void Command(int cmd) {
     case CMD_SOLO: g_coop = false; break;
     case CMD_COOP: g_coop = true; break;
     case CMD_TOGGLE_MODS: if (g_coop) g_mods = !g_mods; break;
+    case CMD_INVITE: CopyInvitation(); break;
     case CMD_REFRESH: if (!g_busy) Refresh(); break;
     case CMD_VERIFY:
         if (g_busy) return;
@@ -1472,6 +1586,7 @@ static void Command(int cmd) {
     case CMD_ABOUT: ShowAbout(); break;
     case CMD_CONTROLLERS: ShowControllers(); break;
     default:
+        if (cmd >= CMD_VIEW_FIRST && cmd <= CMD_VIEW_LAST && g_coop && !g_busy && !g_gameRunning) SaveView(cmd - CMD_VIEW_FIRST);
         if (cmd >= CMD_LANG_AUTO && cmd <= CMD_LANG_LAST)
             SaveLanguage(cmd == CMD_LANG_AUTO ? "auto" : twinport_i18n::kLanguages[cmd - CMD_LANG_FIRST].code);
         break;
@@ -1514,6 +1629,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetTimer(h, 2, 530, nullptr);  // console cursor
         SetTimer(h, 3, 500, nullptr);  // controllers
         SetTimer(h, 4, 1500, nullptr); // game and launcher processes
+        ReadView();
         PollPads();
         PollProcesses();
         Refresh();
@@ -1600,7 +1716,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_DONE: OnScriptDone((int)w, (DWORD)l); return 0;
     case WM_APP_POPUP_CLOSED: ClosePopup(); return 0;
     case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) ClosePopup(); return 0;
-    case WM_DESTROY: ClosePopup(); PostQuitMessage(0); return 0;
+    case WM_DESTROY: ClosePopup(); StopRemoteHost(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }

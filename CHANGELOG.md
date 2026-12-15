@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0 Alpha 1 "Independent Views"
+
+An alpha: the new views are tested on one PC. It runs on VODKA 0.7.5 only. Classic co-op and Smart Combat (0.7.0) are unchanged. `vodka-coop.exe` is rebuilt with the views (build ID `0.8.0-alpha1-twinport+vodka.0.7.5`), and `shvi_core.dll`, the plugin and TwinPort.exe change.
+
+- Two players, two cameras: TwinPort's Options menu gets a view choice. **Shared camera** is the classic co-op and stays the default. **Split top and bottom** and **Split side by side** give each of the two players their own camera on the same screen. F11 switches between the two splits in game.
+- The two cameras render one after the other in the same game. Each camera keeps its own graphics history (DLSS and the frame-to-frame effects), so the scenery stays still when one player turns.
+- Each player has their own HUD. Player 1 keeps the game's minimap. Player 2 gets their own badge, weapon and marker arrows, projected with their own camera. A marker that cannot be placed correctly is hidden instead of being drawn at a wrong place.
+- **TwinPort Remote**: player 2 plays on another Windows PC of the same network with the portable `TwinPortClient.exe`. There is no install, no account and no certificate to install. TwinPort starts and stops the host with the game, and Options > Copy the Remote invitation pairs a PC once. The picture is H.264, encoded on the card by NVENC. Player 2's controller and HUD go through the client.
+- The Remote client's interface is black and green, with a top bar (Play, Join, Disconnect, Settings, Full screen). It is hidden in play and can be used with a controller.
+
+Known limitations
+
+- The views render one after the other, so expect about 15 to 20 images per second in each view, less with ray tracing on.
+- Two players only: players 3 and 4 have no view of their own and stay in the shared-camera mode.
+- The Remote client was tested on the same PC as the game (a second window with its own controller), not yet on two separate PCs.
+- The picture is encoded by NVENC on an NVIDIA card; other cards were not tested. Windows may ask to allow `TwinPortClient.exe` on the network.
+- The client's texts are in French only.
+- Whole 16:9 views on a 32:9 screen, turning ray tracing off for the views, and players 3 and 4 views stay in TwinPort Labs and are not in this alpha.
+
 ## 0.7.0
 
 TwinPort 0.7.0 "Smart Combat" reworks the aim of players 2 to 4. It runs on VODKA 0.7.5 only; `vodka-coop.exe`, `shvi_core.dll` and the NativeDB table are the 0.6.0 files, only the plugin and TwinPort.exe change.
