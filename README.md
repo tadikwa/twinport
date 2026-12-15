@@ -2,10 +2,10 @@
 
 <h3 align="center">Bring couch co-op back. Up to four players, one screen.</h3>
 
-<p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.3</b></p>
+<p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.5</b></p>
 
 <p align="center">
-  <a href="https://github.com/tadikwa/twinport/releases/download/v0.6.0/TwinPort-0.6.0-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.6.0 (Windows x64, 9.2 MB)" width="420"></a><br>
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.6.0/TwinPort-0.6.0-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.6.0 (Windows x64, 9.3 MB)" width="420"></a><br>
   <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.6.0">Release notes, sources and SHA-256</a></sub>
 </p>
 
@@ -17,9 +17,9 @@
 
 New in 0.6.0: players 2 to 4 aim freely with the right stick, each with their own reticle; an aim assist (off, light, strong) that only pulls toward people fighting the team, never toward another player; and passengers walk to a free seat. Full list: [CHANGELOG.md](CHANGELOG.md).
 
-You need VODKA 0.7.3 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
+You need VODKA 0.7.5 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
-**Updating from 0.4.x:** close TwinPort and VODKA, extract the new `TwinPort` folder over the old one and replace the files. Your saves, settings, caches and mods are not touched. Tick **Load external mods** again if you used it.
+**Updating from 0.4.x or 0.5.x:** update VODKA to 0.7.5 first (TwinPort 0.6.0 refuses 0.7.3), close TwinPort and VODKA, extract the new `TwinPort` folder over the old one and replace the files. Your saves, settings, caches and mods are not touched. Tick **Load external mods** again if you used it.
 
 <p align="center"><img src="assets/screenshots/controllers.png" alt="TwinPort controller manager with four player slots" width="60%"></p>
 
@@ -40,7 +40,7 @@ You need VODKA 0.7.3 and one controller per player. TwinPort is not code-signed:
 
 | | |
 |--|--|
-| Two players on VODKA 0.7.3 | Works on our setup |
+| Two players on VODKA 0.7.5 | Tested with virtual Xbox controllers (automated runs); physical controllers confirmed on VODKA 0.7.3 |
 | Four players | Tested with four virtual Xbox controllers (automated runs); not yet with four physical controllers |
 | Co-op rules and the new menu | Tested in game (automated runs) |
 | Friendly fire, down and teammate revive | Tested in game (automated runs) |
@@ -54,6 +54,8 @@ You need VODKA 0.7.3 and one controller per player. TwinPort is not code-signed:
 Known limitations:
 
 - Unlimited ammo applies to players 2 to 4 only; player 1 keeps the game's own ammo.
+- Real ammo does not limit players 2 to 4 yet: their reserve does not go down when they fire.
+- Leave VODKA's experimental Frame Warp off with TwinPort (not tested with the co-op cameras).
 - While player 1 aims, the view follows player 1 only, so other players can leave the screen until the trigger is released; the switch is a cut, not a blend.
 - Aiming at a teammate shows the game's own prompts for that person (for example rob); ignore them.
 - Players 2 to 4 jump, climb and swim as in 0.5.1: the game's own jump does not lift them off the ground yet.

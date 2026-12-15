@@ -8,7 +8,7 @@ TwinPort 0.6.0 - local co-op for GTA VI on VODKA
 TwinPort is not code-signed: if Windows SmartScreen warns, click
 "More info" then "Run anyway".
 
-Works with VODKA 0.7.3 only, with the game build VODKA already runs.
+Works with VODKA 0.7.5 only, with the game build VODKA already runs.
 Open the VODKA launcher once before, so it knows your game folder.
 
 The first time, TwinPort copies the shader files from your VODKA folder and
@@ -48,7 +48,7 @@ Players 2 to 4 on an Xbox controller
 Update from an earlier TwinPort
 - Close TwinPort and VODKA, then unzip this TwinPort folder over the old
   one and replace the files. Saves, settings, caches and mods stay as they
-  are. The first Play prepares the VODKA 0.7.3 files once. Tick "Load
+  are. The first Play prepares the VODKA 0.7.5 files once. Tick "Load
   external mods" again if you used it. The old 0.7.1 or 0.7.2 folder in
   TwinPort\payload is no longer used and can stay.
 

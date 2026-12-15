@@ -4,7 +4,7 @@ TwinPort's own launcher, kit and tools are under the MIT License, see [LICENSE](
 
 ## VODKA integration
 
-TwinPort includes a modified VODKA 0.7.3 host, built from [VODKA 0.7.3](https://github.com/skuza-oss/vodka/tree/8ae22b02f19c15bf0da60a8f0d4fb076004e88f7) by skuza and contributors, GPL-3.0-or-later. It adapts the [VODKA 0.6.0 port](https://github.com/ToxiCreep/4PlayersCoopVodka0.6.0/tree/e286764ef06fbf6617b51c8a7445fc7889b4a43d) by ToxiCreep, which integrated the ScriptHook and input patches by vyksav on 2026-12-11. The changes are in [patches/](patches) (`vodka-0.7.3-coop.patch`); the source archive published with each release holds the patched host, licenses and build scripts.
+TwinPort includes a modified VODKA 0.7.5 host, built from [VODKA 0.7.5](https://github.com/skuza-oss/vodka/tree/926b76cb0a931daeb6f8bf04cd99907f4ff2f1cf) by skuza and contributors, GPL-3.0-or-later. It adapts the [VODKA 0.6.0 port](https://github.com/ToxiCreep/4PlayersCoopVodka0.6.0/tree/e286764ef06fbf6617b51c8a7445fc7889b4a43d) by ToxiCreep, which integrated the ScriptHook and input patches by vyksav on 2026-12-11. The changes are in [patches/](patches) (`vodka-0.7.5-coop.patch`); the source archive published with each release holds the patched host, licenses and build scripts.
 
 ## 4PlayersCoop
 

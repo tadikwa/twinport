@@ -2,8 +2,9 @@
 
 ## 0.6.0
 
-TwinPort 0.6.0 runs on VODKA 0.7.3 only. It changes the in-game plugin and the launcher version; `vodka-coop.exe` and `shvi_core.dll` are the 0.4.0 binaries.
+TwinPort 0.6.0 runs on VODKA 0.7.5 only: update VODKA to 0.7.5 first, TwinPort refuses 0.7.3. `vodka-coop.exe` is rebuilt from VODKA 0.7.5 with the TwinPort patch (build ID `0.6.0-twinport+vodka.0.7.5`); `shvi_core.dll` is the 0.4.0 binary.
 
+- VODKA 0.7.5: TwinPort keeps VODKA's own launcher, optimisations, shader cache and settings; only the co-op runner is TwinPort's.
 - Players 2 to 4 aim freely with the right stick: hold LT, push the right stick where you want to shoot, the aim turns that way and stays there when you let go. Each player has their own reticle, drawn where the aim line meets the first solid thing, and the shots follow the same line.
 - New Co-op rule: Aim assist (players 2-4), Off, Light (default) or Strong. The assist only bends the aim toward someone fighting the team: a person who has hurt a player, is in combat with one, or hates player 1. Passers-by, mission companions who are not fighting you and the other players are never pulled in.
 - The aim of players 2 to 4 no longer locks onto another player. Since 0.3.0 TwinPort mistook every person in the world for a teammate (or none of them), because it compared only half of the game's reference; it now compares the whole reference.
@@ -16,6 +17,9 @@ Known limitations
 - The aim assist was checked in an ordinary street only. With no fight around, it stays quiet, which is what it should do; it has not yet been seen holding on to a real enemy during a gunfight or a mission.
 - Jump, climb, vault and swim of players 2 to 4 are unchanged from 0.5.1. TwinPort 0.6.0 tried the game's own jump and climb tasks and a push upward; none of them made the character leave the ground, so the 0.5.1 behaviour stays.
 - Remove this player is still refused by the game for players who joined with START: the player stays until the game is restarted.
+- Real ammo does not limit players 2 to 4 yet: in our tests on VODKA 0.7.3 and 0.7.5 their reserve did not go down when they fired (since 0.5.0). Unlimited ammo works.
+- Leave VODKA's Reflex 2 Frame Warp (experimental, off by default) off when playing with TwinPort: it predicts the view from player 1's right stick, while TwinPort's Smart and Aerial cameras follow the whole team. Not tested with TwinPort.
+- VODKA's View + Menu shortcut (overlay, new in VODKA 0.7.4) only answers player 1's controller with TwinPort. Not tested in game.
 - The 0.5.0 limitations still apply, except the two about the auto-aim (mission companions, locking onto another player).
 
 ## 0.5.1
