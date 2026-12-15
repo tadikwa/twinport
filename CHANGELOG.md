@@ -19,7 +19,7 @@ Known limitations
 
 - The aim was checked with virtual controllers against test enemies in an ordinary street, not yet in a story mission.
 - The aim mode is one rule for players 2 to 4 together, not a choice per player.
-- No test run put a teammate on the gun line, so the teammate hold has not been seen in game yet.
+- The teammate hold was seen in game on the aim line; the new check from the gun itself has not been met in a test run yet.
 - The 0.6.0 limitations still apply, except the one about the aim assist never having been seen on a real enemy.
 
 ## 0.6.0
