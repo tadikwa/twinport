@@ -17,6 +17,7 @@ from aiohttp import WSMsgType, web
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
 import aioice.ice
 
+from game_video import GameVideo
 from video import SeatVideo
 
 ROOT = Path(__file__).resolve().parent
@@ -84,6 +85,10 @@ class Seat:
 
 
 class Host:
+    # TwinPort Labs Remote: seat 2 gets the second player's real view and drives the plugin's remote pad.
+    game_video = None
+    remote_pad = None
+
     def __init__(self, code, name, port, network):
         self.code = code
         self.origin = f"https://{name}:{port}"
@@ -145,6 +150,7 @@ class Host:
             for seat in self.seats:
                 if seat.active and now - seat.last_input >= STALE_SECONDS:
                     seat.neutral("silence ≥250 ms")
+                self.pad_out(seat)
                 if not seat.ws and seat.token and now >= seat.reserve_until:
                     LOG.info("P%s, réservation expirée", seat.number)
                     seat.release()
@@ -266,6 +272,7 @@ class Host:
                             or now - seat.last_input < .008 or not self.next_sequence(seat, msg)):
                         continue
                     seat.pad, seat.last_input = state, now
+                    self.pad_out(seat)
                     if not seat.active:
                         LOG.info("P%s reçoit les états de manette", seat.number)
                     seat.active = True
@@ -294,6 +301,11 @@ class Host:
                 await seat.close_media()
                 await ws.send_json({"type": "video_error"})
 
+    def pad_out(self, seat):
+        # A connected seat keeps its controller slot in the game, at rest when it is neutral.
+        if self.remote_pad and seat.number == 2 and seat.ws:
+            self.remote_pad.write(seat.pad)
+
     @staticmethod
     def next_sequence(seat, msg):
         seq = msg.get("seq")
@@ -314,16 +326,18 @@ class Host:
         if not isinstance(sdp, str) or len(sdp) > 12_000 or sdp.count("\nm=") != 1 or "\nm=video " not in sdp:
             raise ValueError("one video section required")
         peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
-        video = SeatVideo(seat.number)
+        real = seat.number == 2 and self.game_video is not None
+        video = GameVideo(self.game_video) if real else SeatVideo(seat.number)
+        mime = "video/h264" if real else "video/vp8"
         seat.peer, seat.video = peer, video
         await peer.setRemoteDescription(RTCSessionDescription(type="offer", sdp=sdp))
         peer.addTrack(video)
-        vp8 = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType.lower() == "video/vp8"]
-        peer.getTransceivers()[0].setCodecPreferences(vp8)
+        codecs = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType.lower() == mime]
+        peer.getTransceivers()[0].setCodecPreferences(codecs)
         await peer.setLocalDescription(await peer.createAnswer())
         if seat.ws is ws and seat.peer is peer:
             await ws.send_json({"type": "answer", "sdp": peer.localDescription.sdp})
-            LOG.info("P%s, flux synthétique VP8 préparé", seat.number)
+            LOG.info("P%s, %s", seat.number, "vue réelle H.264 (NVENC) préparée" if real else "flux synthétique VP8 préparé")
 
 
 def setup_ice(bind):

@@ -25,6 +25,16 @@ private:
     void* page_ = nullptr;
 };
 
+// TwinPort Labs Remote: the pad of a player on another computer, written by the host
+// streamer (labs/remote) in Local\TwinPortRemotePad. Same layout as XINPUT_GAMEPAD.
+struct RemoteGamepad {
+    std::uint16_t buttons;
+    std::uint8_t leftTrigger, rightTrigger;
+    std::int16_t lx, ly, rx, ry;
+};
+// False when the page is missing or its state is older than 250 ms.
+bool ReadRemotePad(RemoteGamepad& pad);
+
 // Folder of the co-op package (it holds versions.json) above this plugin; empty outside one.
 std::filesystem::path PackageRoot();
 // Assignment file shared by the launcher and the in-game menu: in the package, else the LARP data folder.

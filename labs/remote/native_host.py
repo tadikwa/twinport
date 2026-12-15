@@ -8,16 +8,16 @@ import logging
 from pathlib import Path
 import secrets
 import socket
-import sys
 import time
 
 from aiohttp import web
 from zeroconf import IPVersion, Zeroconf
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "browser"))
+from game_video import SecondViewEncoder
 from host import Host, server_tls, setup_ice
 from identity import issue, save
 from lan import Endpoint, advertisement, auto_bind, invite_text, private
+from remote_pad import RemotePad
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger("twinport.native")
@@ -134,6 +134,10 @@ async def run(args):
     host_id, ca, cert, key = issue(args.state)
     endpoint = Endpoint(host_id, args.label, addr, args.port, args.pair_port)
     host = NativeHost(args.state, endpoint, network, ca)
+    if not args.no_game:
+        host.game_video = SecondViewEncoder(args.video_size, args.bitrate * 1_000_000)
+        host.game_video.start()
+        host.remote_pad = RemotePad()
     secure = web.AppRunner(host.secure_app(), access_log=None)
     pair = web.AppRunner(host.pair_app(), access_log=None)
     await secure.setup()
@@ -172,6 +176,8 @@ async def run(args):
             zc.close()
         await pair.cleanup()
         await secure.cleanup()
+        if host.game_video:
+            host.game_video.stop()
 
 
 def main():
@@ -182,9 +188,13 @@ def main():
     parser.add_argument("--pair-port", type=int, default=8777)
     parser.add_argument("--label", default=socket.gethostname()[:50])
     parser.add_argument("--state", type=Path, default=ROOT / ".local/host")
+    parser.add_argument("--video-size", type=lambda v: tuple(map(int, v.split("x"))), default=(1920, 1080),
+                        help="taille envoyée au client, par exemple 1280x720")
+    parser.add_argument("--bitrate", type=int, default=12, help="Mbit/s")
+    parser.add_argument("--no-game", action="store_true", help="sans jeu : mire synthétique, pas de manette")
     args = parser.parse_args()
     if (args.port == args.pair_port or not all(1024 <= p <= 65535 for p in (args.port, args.pair_port))
-            or not 16 <= args.prefix <= 32 or not 1 <= len(args.label.encode("utf-8")) <= 63
+            or not 8 <= args.prefix <= 32 or not 1 <= len(args.label.encode("utf-8")) <= 63
             or not args.label.isprintable()):
         parser.error("Ports distincts, préfixe privé /16 à /32 et nom du serveur requis.")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")

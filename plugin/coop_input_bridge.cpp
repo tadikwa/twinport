@@ -59,6 +59,38 @@ void Bridge::SetRoute(Route route) const {
     if (page_) static_cast<Page*>(page_)->route.store(static_cast<std::uint32_t>(route), std::memory_order_release);
 }
 
+bool ReadRemotePad(RemoteGamepad& pad) {
+    struct RemotePage {
+        std::atomic<std::uint32_t> magic, sequence;  // sequence is odd while the host writes
+        std::atomic<std::uint64_t> tick;             // GetTickCount64 of the last state
+        RemoteGamepad pad;
+    };
+    static const RemotePage* page = nullptr;
+    static ULONGLONG nextOpen = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (!page) {
+        if (now < nextOpen) return false;
+        nextOpen = now + 2000;
+        HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Local\\TwinPortRemotePad");
+        if (!mapping) return false;
+        page = static_cast<const RemotePage*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(RemotePage)));
+        CloseHandle(mapping);  // the view keeps the mapping alive
+        if (!page) return false;
+    }
+    if (page->magic.load(std::memory_order_acquire) != 0x31525054) return false;  // "TPR1"
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const auto seq = page->sequence.load(std::memory_order_acquire);
+        if (seq & 1) continue;
+        const RemoteGamepad next = page->pad;
+        const auto tick = page->tick.load(std::memory_order_acquire);
+        if (page->sequence.load(std::memory_order_acquire) != seq) continue;
+        if (now < tick || now - tick > 250) return false;
+        pad = next;
+        return true;
+    }
+    return false;
+}
+
 std::filesystem::path PackageRoot() {
     static const std::filesystem::path root = [] {
         HMODULE self = nullptr;

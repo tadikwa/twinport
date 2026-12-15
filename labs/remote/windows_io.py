@@ -19,11 +19,12 @@ class InputState(Structure):
 
 
 class XInput:
-    def __init__(self):
+    def __init__(self, slot=None):
         dll = WinDLL("xinput1_4.dll")
         self.get = dll.XInputGetState
         self.get.argtypes, self.get.restype = (DWORD, POINTER(InputState)), DWORD
-        self.selected = None
+        self.fixed = slot  # None: the first controller found
+        self.selected = slot
 
     def read(self):
         state = InputState()
@@ -39,7 +40,7 @@ class XInput:
             values[6:8] = [g.lt / 255, g.rt / 255]
             axes = [max(-1, min(1, x / 32767)) if abs(x) > 4000 else 0 for x in (g.lx, -g.ly, g.rx, -g.ry)]
             return {"axes": axes, "buttons": values}
-        self.selected = None
+        self.selected = self.fixed
         return None
 
 

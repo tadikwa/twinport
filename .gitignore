@@ -3,3 +3,6 @@
 /dist/
 __pycache__/
 _work/
+/labs/remote/.local/
+/labs/remote/.bundle/
+/labs/remote/out/

@@ -11,7 +11,9 @@ from cryptography.hazmat.primitives import hashes
 from zeroconf import IPVersion, ServiceBrowser, ServiceInfo, Zeroconf
 
 SERVICE = "_twinport._tcp.local."
-PRIVATE = tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+# LAN, plus the usual VPN ranges: Tailscale (100.64/10, CGNAT) and Hamachi (25/8).
+PRIVATE = tuple(ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                                   "100.64.0.0/10", "25.0.0.0/8"))
 
 
 def private(ip):

@@ -940,6 +940,9 @@ struct SecondView {
     unsigned layout = 1;  // 0 viewer, 1 top and bottom, 2 side by side
     bool wholeViews = false;
     bool keepHistory = false;
+    // TwinPort Labs Remote, single-computer test: this local controller (1..4) is ignored here
+    // because the remote client reads it ("remote-hide-pad 2").
+    int hidePad = 0;
     // TwinPort Labs (R1): the runner keeps each view's state on the card apart.
     bool swapState = false;
     unsigned runner_flags(bool keep) const { return (keep ? 1u : 0u) | (swapState ? 2u : 0u); }
@@ -964,6 +967,7 @@ struct SecondView {
                 else if (word == "keep-history") keepHistory = true;
                 else if (word == "swap-state") swapState = true;
                 else if (word == "whole") wholeViews = true;
+                else if (word == "remote-hide-pad") file >> hidePad;
                 else if (word == "bench") bench.asked = true;
             }
         }
@@ -3656,6 +3660,8 @@ void run(void*) {
     std::array<bool, kMaxClones> spawnFailed{};
     coop_input::Bridge inputBridge;
     coop_input::Snapshot hostInput;
+    int remoteSlot = -1;  // TwinPort Labs Remote: controller slot lent to the network pad
+    static_assert(sizeof(coop_input::RemoteGamepad) == sizeof(XInputGamepad));
     std::uint32_t lastHostMask = UINT32_MAX;
     InputDevice protagonistDevice = InputDevice::None; // Automatic
     bool inputPreferencesLoaded = false;
@@ -3851,6 +3857,27 @@ void run(void*) {
             } else {
                 winmm.poll_all(winmmPads);
             }
+        }
+        // TwinPort Labs Remote: the network pad takes the highest free controller slot. It joins with
+        // Start like a local pad, and the game's own input (the first player) never sees it.
+        if (secondView.hidePad >= 1 && secondView.hidePad <= 4) padConnected[secondView.hidePad - 1] = false;
+        if (coop_input::RemoteGamepad remote{}; coop_input::ReadRemotePad(remote)) {
+            if (remoteSlot < 0 || padConnected[remoteSlot]) {
+                remoteSlot = -1;
+                for (int s = 3; s >= 1 && remoteSlot < 0; --s) {
+                    if (!padConnected[s]) remoteSlot = s;
+                }
+                char line[96];
+                std::snprintf(line, sizeof(line), "story_probe: TwinPort remote pad on controller %d", remoteSlot + 1);
+                api->log(line);
+            }
+            if (remoteSlot >= 0) {
+                padConnected[remoteSlot] = true;
+                std::memcpy(&padStates[remoteSlot].Gamepad, &remote, sizeof(remote));
+            }
+        } else if (remoteSlot >= 0) {
+            api->log("story_probe: TwinPort remote pad silent, controller slot released");
+            remoteSlot = -1;
         }
         const auto reserved_for_clone = [&](InputDevice device) {
             return std::any_of(slotPreferences.begin(), slotPreferences.end(), [&](const auto& slot) {
