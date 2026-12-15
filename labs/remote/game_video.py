@@ -28,19 +28,21 @@ LOG = logging.getLogger("twinport.video")
 
 
 def read_header(view):
-    magic, _version, sequence, frame, published, width, height, pitch, fmt, written_us = struct.unpack_from(
+    magic, version, sequence, frame, _published, width, height, pitch, fmt, written_us = struct.unpack_from(
         "<IIQQQIIIIQ", view, 0)
-    return magic, sequence, frame, width, height, pitch, fmt, written_us
+    return magic, version, sequence, frame, width, height, pitch, fmt, written_us
 
 
 def copy_frame(view, last_sequence):
     """The newest whole frame (header, pixels), or None while nothing new is there."""
     for _ in range(3):
-        magic, sequence, frame, width, height, pitch, fmt, written_us = read_header(view)
-        if magic != MAGIC or sequence & 1 or sequence == last_sequence or not width or fmt not in FORMATS:
+        magic, version, sequence, frame, width, height, pitch, fmt, written_us = read_header(view)
+        if magic != MAGIC or version != 1 or not sequence or sequence & 1 or sequence == last_sequence:
+            return None
+        if not (1 <= width <= 8192 and 1 <= height <= 8192) or fmt not in FORMATS:
             return None
         size = pitch * height
-        if size > PIXEL_BYTES:
+        if pitch < width * 4 or size > PIXEL_BYTES or HEADER_BYTES + size > len(view):
             return None
         pixels = view[HEADER_BYTES:HEADER_BYTES + size]
         if struct.unpack_from("<Q", view, 8)[0] == sequence:

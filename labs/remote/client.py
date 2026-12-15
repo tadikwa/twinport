@@ -221,11 +221,16 @@ class Window:
 
                         async def frames(track):
                             nonlocal got_video
+                            mark = time.perf_counter()
                             try:
                                 while not self.stopped.is_set():
                                     frame = await track.recv()
                                     draw(self.hwnd, frame)
                                     self.shown += 1
+                                    if self.shown % 150 == 0:  # received video rate, for the measures
+                                        now = time.perf_counter()
+                                        print(f"vidéo reçue: {frame.width}x{frame.height}, {150 / (now - mark):.1f} im/s", flush=True)
+                                        mark = now
                                     if not got_video:
                                         got_video = True
                                         self.events.put(("video", ""))

@@ -227,6 +227,8 @@ class Host:
             self.connections.discard(ws)
             if seat and seat.ws is ws:
                 seat.neutral("connexion terminée")
+                if self.remote_pad and seat.number == 2:
+                    self.remote_pad.write(ZERO)  # at rest now, not the last held stick until the plugin's 250 ms timeout
                 seat.ws = None
                 seat.reserve_until = time_now() + RESERVE_SECONDS
                 await seat.close_media()
@@ -338,7 +340,9 @@ class Host:
         await peer.setLocalDescription(await peer.createAnswer())
         if seat.ws is ws and seat.peer is peer:
             await ws.send_json({"type": "answer", "sdp": peer.localDescription.sdp})
-            LOG.info("P%s, %s", seat.number, "vue réelle H.264 (NVENC) préparée" if real else "flux synthétique VP8 préparé")
+            rtpmap = next((line for line in peer.localDescription.sdp.splitlines() if line.startswith("a=rtpmap:")), "?")
+            LOG.info("P%s, %s, réponse %s", seat.number,
+                     "vue réelle H.264 (NVENC) préparée" if real else "flux synthétique VP8 préparé", rtpmap)
 
 
 def setup_ice(bind):

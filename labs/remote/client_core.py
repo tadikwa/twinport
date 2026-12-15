@@ -1,5 +1,6 @@
 """Shared native protocol reference, independent of Tk and gamepad drivers."""
 import asyncio
+import time
 from dataclasses import dataclass
 import ipaddress
 import hmac
@@ -104,6 +105,7 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active):
     generation = joined["generation"]
     lease = joined["lease"]
     seq = 0
+    sent, rtts = {}, []  # input seq -> send time; host echo round trips in ms, logged every 150
 
     async def push_input():
         nonlocal seq
@@ -118,6 +120,7 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active):
                     msg["type"] = "neutral"
                 else:
                     msg.update(type="input", **state)
+                sent[seq] = time.perf_counter()
                 await ws.send_json(msg)
             previous = state is not None
             if cycle % 10 == 0:
@@ -138,6 +141,15 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active):
                 await peer.setRemoteDescription(RTCSessionDescription(type="answer", sdp=message["sdp"]))
             elif message["type"] == "echo":
                 lease = message["lease"]
+                if (start := sent.pop(message.get("seq"), None)) is not None:
+                    rtts.append((time.perf_counter() - start) * 1000)
+                    if len(rtts) == 150:
+                        rtts.sort()
+                        print(f"commandes: aller-retour hôte p50 {rtts[75]:.1f} ms, p95 {rtts[142]:.1f} ms, max {rtts[-1]:.1f} ms",
+                              flush=True)
+                        rtts.clear()
+                    if len(sent) > 300:
+                        sent.clear()
                 on_state(message)
             elif message["type"] == "video_error":
                 on_state({"video_error": True})
