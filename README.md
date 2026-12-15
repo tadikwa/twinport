@@ -5,8 +5,8 @@
 <p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.3</b></p>
 
 <p align="center">
-  <a href="https://github.com/tadikwa/twinport/releases/download/v0.5.1/TwinPort-0.5.1-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.5.1 (Windows x64, 9.8 MB)" width="420"></a><br>
-  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.5.1">Release notes, sources and SHA-256</a></sub>
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.6.0/TwinPort-0.6.0-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.6.0 (Windows x64, 9.8 MB)" width="420"></a><br>
+  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.6.0">Release notes, sources and SHA-256</a></sub>
 </p>
 
 ## Install
@@ -15,7 +15,7 @@
 2. Open `TwinPort\TwinPort.exe`, click **Play**, then **Play** in VODKA.
 3. Players 2, 3 and 4 press **START** in game.
 
-New in 0.5.0: friendly fire, down and revive by standing next to a teammate, player 1 aims like in solo, Smart shared camera on by default, Regroup team, and a new menu. Full list: [CHANGELOG.md](CHANGELOG.md).
+New in 0.6.0: players 2 to 4 aim freely with the right stick, each with their own reticle; an aim assist (off, light, strong) that only pulls toward people fighting the team, never toward another player; and passengers walk to a free seat. Full list: [CHANGELOG.md](CHANGELOG.md).
 
 You need VODKA 0.7.3 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
@@ -30,7 +30,7 @@ You need VODKA 0.7.3 and one controller per player. TwinPort is not code-signed:
   - **Players**: one sheet per player with their controller, weapon and character; add, revive or remove them.
   - **Revive players** and **Regroup team**: one press each.
   - **Camera & display**: classic, Smart or Aerial camera, health bars, markers.
-  - **Co-op rules**: friendly fire (off by default), real or unlimited ammo for players 2 to 4, manual or automatic revive.
+  - **Co-op rules**: friendly fire (off by default), real or unlimited ammo for players 2 to 4, manual or automatic revive, aim assist for players 2 to 4 (off, light, strong).
   - **Options** (language, shortcuts, advanced) and **About & credits**.
 - **Test & Configure** in the launcher shows every controller live and assigns them to P1 to P4 with A.
 - English, French, Spanish, German, Italian, Brazilian Portuguese, Russian and Simplified Chinese.
@@ -45,6 +45,8 @@ You need VODKA 0.7.3 and one controller per player. TwinPort is not code-signed:
 | Co-op rules and the new menu | Tested in game (automated runs) |
 | Friendly fire, down and teammate revive | Tested in game (automated runs) |
 | Player 1 aim | Tested in game at 3 m and 14 m (automated runs) |
+| Free aim and reticle of players 2 to 4, passenger seats | Tested in game (automated runs) |
+| Aim assist on a real enemy | Not yet seen in a gunfight |
 | Other VODKA versions | Refused |
 | Kerosene (**Load external mods**) | Loads once the game is on screen when the box is ticked; not fully verified yet |
 | Parsec | Not tested yet |
@@ -54,8 +56,7 @@ Known limitations:
 - Unlimited ammo applies to players 2 to 4 only; player 1 keeps the game's own ammo.
 - While player 1 aims, the view follows player 1 only, so other players can leave the screen until the trigger is released; the switch is a cut, not a blend.
 - Aiming at a teammate shows the game's own prompts for that person (for example rob); ignore them.
-- The auto-aim of players 2 to 4 may still target mission companions.
-- With friendly fire on, the assisted aim of players 2 to 4 can lock onto another player, player 1 included.
+- Players 2 to 4 jump, climb and swim as in 0.5.1: the game's own jump does not lift them off the ground yet.
 - Remove this player is refused by the game for players who joined with START: the player stays until the game is restarted.
 - Teammates are not shown on the map.
 - PlayStation controllers are read only through a tool that presents them as Xbox controllers (not tested).
