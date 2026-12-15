@@ -1,8 +1,8 @@
-# Building TwinPort 0.6.0 from source
+# Building TwinPort 0.8.0 Alpha 1 from source
 
-`TwinPort-0.6.0-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.6.0-win64.zip`:
+`TwinPort-0.8.0-alpha1-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.8.0-alpha1-win64.zip` and `TwinPortClient-0.8.0-alpha1-win64.zip`:
 
-TwinPort 0.6.0 rebuilds the VODKA core for VODKA 0.7.5 (build ID `0.6.0-twinport+vodka.0.7.5`), the in-game plugin and the launcher; `shvi_core.dll` is the 0.4.0 binary.
+TwinPort 0.8.0 Alpha 1 rebuilds the VODKA core for VODKA 0.7.5 (build ID `0.8.0-alpha1-twinport+vodka.0.7.5`, with the independent views and the NVENC encoder of TwinPort Remote), `shvi_core.dll` (camera bridge of the views), the in-game plugin, the launcher and the Remote client.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
@@ -10,6 +10,7 @@ TwinPort 0.6.0 rebuilds the VODKA core for VODKA 0.7.5 (build ID `0.6.0-twinport
 | `payload/0.7.5/vodka-coop.exe` | `vodka-075/`: VODKA [`926b76c`](https://github.com/skuza-oss/vodka/tree/926b76cb0a931daeb6f8bf04cd99907f4ff2f1cf), tag `v0.7.5` (0.7.5) + `patches/vodka-0.7.5-coop.patch`, already applied | GPL-3.0-or-later |
 | `payload/0.7.5/shvi/shvi_core.dll` | `deps/scripthook-vi/` and `deps/minhook/` (both patched), `deps/imgui/`, `deps/zycore/`, `deps/zydis/` | GPL-3.0-or-later, BSD-2-Clause, MIT |
 | `payload/0.7.5/shvi/plugins/story_probe.asi` | `plugin/` with the ScriptHook VI SDK of `deps/scripthook-vi/` | GPL-3.0-or-later |
+| `payload/0.7.5/remote/TwinPortClient.exe`, also the portable client | `labs/remote/`, packed by PyInstaller 6.22.0 with Python 3.14.3 and the unmodified PyPI packages listed in THIRD_PARTY_NOTICES.md | MIT (TwinPort code); bundled components under their own licenses |
 | `app/*.ps1` | `package/` (shipped as source) | GPL-3.0-or-later |
 
 `vendor/` holds every Rust crate pinned by `vodka-075/Cargo.lock`, so the build runs offline. Upstream revisions of the C/C++ dependencies:
@@ -63,7 +64,13 @@ ctest --test-dir "$root/out/plugin" --output-on-failure --no-tests=error
 powershell -ExecutionPolicy Bypass -File tools\build-launcher.ps1
 ```
 
-Outputs: `rust-release-075\…\release\vodka.exe` (VODKA 0.7.5 core), `out\core\shvi_core.dll`, `out\plugin\story_probe.asi`, `build\launcher\TwinPort.exe`.
+The Remote client: in a Python 3.14 virtual environment, `pip install aiortc==1.17.2 av==19.1.0 aiohttp==3.14.5 zeroconf==0.154.1 cryptography==51.0.1 spake2==0.9` (their pinned dependencies are listed in THIRD_PARTY_NOTICES.md), then, with PyInstaller 6.22.0 in the Python that runs it:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File labs\remote\build.ps1 -Destination out\remote -SitePackages <venv>\Lib\site-packages
+```
+
+Outputs: `rust-release-075\…\release\vodka.exe` (VODKA 0.7.5 core), `out\core\shvi_core.dll`, `out\plugin\story_probe.asi`, `build\launcher\TwinPort.exe`, `out\remote\TwinPortClient.exe`.
 
 ## Comparing with the release
 
@@ -81,7 +88,7 @@ Checked for 0.6.0 by rebuilding everything from `TwinPort-0.6.0-source.zip` with
 package\stage.ps1 -Destination dist\stage\TwinPort -UpstreamZip <official VODKA 0.7.5 vodka-win64.zip> `
   -HostExe rust-release-075\x86_64-pc-windows-msvc\release\vodka.exe -CoreDll out\core\shvi_core.dll `
   -PluginAsi out\plugin\story_probe.asi -NativeTable <native_table_full.json from ScriptHook VI 78032d49> `
-  -LauncherExe build\launcher\TwinPort.exe
+  -LauncherExe build\launcher\TwinPort.exe -RemoteExe out\remote\TwinPortClient.exe
 ```
 
 Never swap a file in a staged folder by hand: stage again. Before publishing, check the ZIP itself; it fails when a shipped payload file does not match `hashes.json` (the 0.5.0 download did not start for that reason):
