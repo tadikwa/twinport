@@ -22,7 +22,8 @@ NAME = "Local\\TwinPortSecondView"
 HEADER_BYTES, PIXEL_BYTES = 4096, 64 << 20
 MAGIC = 0x31565054  # "TPV1"
 # DXGI formats the runner may publish, as FFmpeg pixel formats.
-FORMATS = {24: "x2bgr10le", 28: "rgba", 29: "rgba", 87: "bgra", 91: "bgra"}
+# 103: NV12 scaled on the card, luma rows then interleaved chroma half rows.
+FORMATS = {24: "x2bgr10le", 28: "rgba", 29: "rgba", 87: "bgra", 91: "bgra", 103: "nv12"}
 CLOCK = 90_000
 LOG = logging.getLogger("twinport.video")
 
@@ -41,8 +42,9 @@ def copy_frame(view, last_sequence):
             return None
         if not (1 <= width <= 8192 and 1 <= height <= 8192) or fmt not in FORMATS:
             return None
-        size = pitch * height
-        if pitch < width * 4 or size > PIXEL_BYTES or HEADER_BYTES + size > len(view):
+        nv12 = FORMATS[fmt] == "nv12"
+        size = pitch * (height * 3 // 2 if nv12 else height)
+        if pitch < (width if nv12 else width * 4) or (nv12 and (width | height) & 1) or size > PIXEL_BYTES or HEADER_BYTES + size > len(view):
             return None
         pixels = view[HEADER_BYTES:HEADER_BYTES + size]
         if struct.unpack_from("<Q", view, 8)[0] == sequence:
@@ -53,12 +55,14 @@ def copy_frame(view, last_sequence):
 def to_video_frame(info, pixels):
     _sequence, _frame, width, height, pitch, fmt, _written = info
     picture = av.VideoFrame(width, height, fmt)
-    plane = picture.planes[0]
-    if plane.line_size == pitch:
-        plane.update(pixels[:plane.buffer_size])
-    else:  # D3D12 rows are 256-byte aligned; FFmpeg's may differ
-        row = width * 4
-        plane.update(b"".join(pixels[y * pitch:y * pitch + row].ljust(plane.line_size, b"\0") for y in range(height)))
+    # (start, rows, row bytes) of each plane in the shared frame
+    planes = [(0, height, width), (pitch * height, height // 2, width)] if fmt == "nv12" else [(0, height, width * 4)]
+    for plane, (start, rows, row) in zip(picture.planes, planes):
+        data = pixels[start:start + pitch * rows]
+        if plane.line_size == pitch:
+            plane.update(data[:plane.buffer_size])
+        else:  # D3D12 rows are 256-byte aligned; FFmpeg's may differ
+            plane.update(b"".join(data[y * pitch:y * pitch + row].ljust(plane.line_size, b"\0") for y in range(rows)))
     return picture
 
 
@@ -113,7 +117,9 @@ class SecondViewEncoder(threading.Thread):
             info, pixels = got
             last = info[0]
             t1 = time.perf_counter()
-            picture = to_video_frame(info, pixels).reformat(width=self.size[0], height=self.size[1], format="nv12")
+            picture = to_video_frame(info, pixels)
+            if (picture.width, picture.height) != tuple(self.size) or info[5] != "nv12":
+                picture = picture.reformat(width=self.size[0], height=self.size[1], format="nv12")
             t2 = time.perf_counter()
             with self.lock:
                 if self.codec is None:
