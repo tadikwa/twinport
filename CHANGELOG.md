@@ -11,7 +11,7 @@ TwinPort 0.7.0 "Smart Combat" reworks the aim of players 2 to 4. It runs on VODK
   - Assisted: the right stick aims as in 0.6.0; the aim is pulled toward an enemy close to it, and a shot that nearly touches one lands on it.
   - Free: the right stick aims, with no help.
 - Each locked or corrected target gets a frame and a label of the player's colour, so every player sees who aims at whom. Labels of players on the same enemy, or on two enemies side by side, stack instead of overlapping.
-- Shots on a held target go to the chest of a standing enemy and to the head of one lying on the ground, read from the enemy's skeleton. When a low wall or a car covers the chest, the shot goes to the head if it is clear; otherwise the aim looks for an enemy in the open.
+- Shots on a held target go to the chest of a standing enemy and to the head of one lying on the ground, read from the enemy's skeleton. When a low wall or a car covers the chest, the shot goes to the head if it is clear; otherwise the aim looks for an enemy in the open, unless the player picked this enemy (flick, or LT pressed again): then the aim stays on it.
 - Shots on a held target follow the real line from the gun: a teammate standing on it holds the shot (Teammate in the way is shown), whatever the friendly fire rule.
 - Only enemies of the team are ever targeted: a person who hurt a player, is in combat with one, or hates player 1. Passers-by and the other players never are.
 - The 0.6.0 Aim assist choice is kept: Off becomes Free, Light becomes Assisted, Strong becomes Automatic.

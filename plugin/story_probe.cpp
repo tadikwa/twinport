@@ -362,6 +362,7 @@ struct CloneSlot {
     bool flickArmed = true;       // Auto: the right stick is back near the centre, a flick may switch
     std::uint64_t lockCheckMs = 0;
     std::uint64_t lockSeenMs = 0; // Auto: last time the locked target was in sight
+    bool lockChosen = false;      // Auto: the player picked this target (flick, LT taken back): cover does not drop it
     Ref droppedLock{};            // Auto: the target let go because it was out of sight, and when
     std::uint64_t droppedMs = 0;
     Ref keptLock{};               // Auto: the target held when LT was let go, taken back on a quick new LT
@@ -2291,6 +2292,7 @@ Vec3 update_free_aim(CloneSlot& c, bool fresh, const CloneInput& in, Vec3 cpos,
             c.aimBlend = 0.0f;
         }
         c.lockEvent = why;
+        if (why && std::strcmp(why, "flick-none") != 0) c.lockChosen = std::strcmp(why, "flick") == 0 || std::strcmp(why, "keep") == 0;
         c.lastAimLock = lock;
         aim = c.aim;
     } else {
@@ -2550,7 +2552,8 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
                         if (headClear) aimPos = head;
                     }
                 }
-                if (!headClear) c.lockSeenMs = 0;  // Auto looks for a target in the open
+                // Auto looks for a target in the open, unless the player picked this one.
+                if (!headClear && !c.lockChosen) c.lockSeenMs = 0;
             }
         }
     }
