@@ -409,6 +409,21 @@ contre solo-a/solo-b.
 5. **Routage décalé d'une image** (§3) : il serait visible tout de suite, car les moitiés s'échangeraient.
 6. **Champ de vision** : en disposition verticale, chaque joueur voit la moitié du champ horizontal.
 
+### 7 bis. Beta 1 : ce qui a été corrigé, ce qui reste
+
+- **Cheveux et tête décalés sur la vue 2** [essai en jeu, corrigé] : la caméra de scène publiée côté mise à jour restait
+  celle de P1 pendant les images de P2. `coop_camera_bridge.inl` publie maintenant celle de P2 avant les images de la vue 2.
+  `TWINPORT_SCENE_CAMERA=first` rend l'ancien comportement, pour comparer.
+- **Caméra de P2 dans les murs** [essai en jeu, corrigé] : rayon de P2 vers sa caméra, caméra rapprochée devant l'obstacle.
+  Le test de forme prend l'option 4 (le verre arrête la caméra). L'option 7, qui traverse le verre, reste celle de la visée.
+  Pas de test en véhicule.
+- **Visée de P2 en écran partagé** [essai en jeu, corrigé] : une nouvelle visée part de la direction de sa caméra, plus
+  de celle de son corps.
+- **HUD natif du jeu** [limite connue] : le risque 1 ci-dessus est confirmé. Les invites et notifications du jeu
+  appartiennent à un plan 2D plein écran posé après le découpage, donc elles tombent dans la moitié basse ou droite. Le
+  HUD de TwinPort (barres, marqueurs, réticules) est dessiné par vue.
+- **Côte à côte** [expérimental] : chaque moitié montre la bande centrale de l'image, soit la moitié du champ horizontal.
+
 ## 8. Reporté : LAN streaming
 
 Hors objectif de la 0.4.0. Notes conservées pour plus tard : encodage NVENC directement depuis la texture de chaque vue
