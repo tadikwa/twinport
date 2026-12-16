@@ -16,7 +16,7 @@ que deux vues 4K injouables. Le LAN streaming et la visionneuse externe sont rep
 |---|---|---|---|---|
 | Shared Camera (actuel) | 2 | 1 partagée (caméra dynamique) | 1 | livré en 0.3.0, [confirmé], inchangé |
 | Horizontal Split (haut/bas) | 2 | 2 indépendantes | 1 | [essai en jeu] jouable, image à stabiliser |
-| Vertical Split (gauche/droite) | 2 | 2 indépendantes | 1 | [compilé] ; vraies vues 16:9 sur 32:9 : [compilé], non testé (§6 quater) |
+| Vertical Split (gauche/droite) | 2 | 2 indépendantes | 1 | [compilé] ; vraies vues 16:9 sur 32:9 : [essai en jeu] (§6 sexies) |
 | Visionneuse externe (premier prototype) | 2 | 2 | 2 fenêtres | outil de diagnostic, **pas un objectif** |
 | LAN streaming | 2 | 2 | 2 machines | reporté après le split-screen |
 
@@ -398,6 +398,35 @@ Limites du banc : scène immobile seulement ; 4 images par vue et 3 paires par p
 canal vert. Le vent fait bouger le feuillage même en solo : c'est pour cela que la comparaison se fait toujours
 contre solo-a/solo-b.
 
+### 6 sexies. Beta 1 : 32:9 en vues entières sur l'écran 5120x1440 de l'utilisateur [essai en jeu]
+
+- Réglage : `2 side-by-side whole swap-state keep-history`, sortie du jeu 2560x1440 (copie de test). Le runner fait
+  une image de 5120x1440 (`layout=3 keep_history=true`), une feature DLSS par vue (1712x960 → 2560x1440).
+- Images de l'écran entier : deux vues 16:9 entières, sans recadrage ni étirement. Le HUD natif (radar, appels,
+  santé) est dessiné dans chaque moitié : en 32:9, le débordement du HUD dans la moitié de P2 disparaît.
+- Stabilité : historique DLSS gardé par vue ; pas de scintillement visible sur 0,8 s de végétation immobile
+  (à confirmer à l'œil par l'utilisateur, en mouvement).
+- Performances par joueur, deux joueurs immobiles : 20,7 i/s en vues entières contre 19,4 en côte à côte recadré
+  à la même sortie ; GPU occupé à 90 % (nvidia-smi) dans les deux cas, et à environ 95 % en solo.
+- Avec une sortie 3840x2160 (réglage habituel de l'utilisateur), l'image fait 7680x2160 : même rapport que l'écran,
+  elle le remplit après réduction.
+- TwinPort.exe écrit `whole` pour Gauche/droite quand l'écran principal fait au moins 3:1 ; le plugin n'applique
+  `whole` qu'au côte à côte (le haut/bas choisi en jeu reste recadré). Vérifié en jeu par le chemin du joueur.
+- RT on/off (A/B/B/A, `w-rt-*`) : RT matériel ≈ 18 % du duo (19,2 → 22,7 i/s par joueur sans RT), ≈ 5 % du solo.
+  Même sans RT, 22 à 23 i/s par joueur : le goulot est le GPU (84 à 95 % occupé) sur deux scènes complètes par
+  présentation, peu dépendantes des pixels. Pistes non commencées : partager ce qui ne dépend pas de la caméra
+  (BLAS, ombres du soleil) entre les vues.
+
+### 6 septies. 16:9 : vrai rendu par demi-écran, étude Labs (rien dans la Beta)
+
+- Mesure Beta 1 (`px-*`, TESTS.md) : 2,25 fois moins de pixels ne donne que +12 % par joueur. La part du rendu
+  proportionnelle aux pixels vaut au plus ≈ 5 ms sur ≈ 24,5 ms. Un rendu 16:9 en 1920x540 par vue (contrat à quatre
+  tailles de Codex, R-20261216-01 : sortie, rendu, DLSS, HUD) gagnerait donc de l'ordre de 10 % ; son intérêt est le
+  champ de vision (vue entière au lieu d'une bande), pas la vitesse.
+- Préalables Labs, dans l'ordre : projection de la vue avant le culling, allocations du titre à la taille de la
+  moitié, une feature DLSS par vue à 1920x540, plans d'interface par moitié (déjà faits en vues entières).
+- Le haut/bas actuel reste celui de la Beta.
+
 ## 7. Risques restants (tous [hypothèse] tant que non essayés)
 
 1. **HUD** : il est dessiné dans un plan séparé, posé sur l'image entière. Il reste donc celui de P1, à cheval sur les deux moitiés.
@@ -451,7 +480,7 @@ en réseau. La visionneuse externe et sa mémoire partagée restent dans le code
 | caméra précédente par vue (`coop_camera_bridge.inl`) | [essai en jeu] active, image nette caméra immobile (§6 ter) |
 | split-screen en jeu (troisième essai) : jouable | [confirmé par l'utilisateur] ; flou en rotation et clignotements restants |
 | F11, Maj+F11, Ctrl+F11, journal du champ de P1 | [compilé, tests OK], **non testé en jeu** |
-| vues 16:9 sur écran 32:9 (option b, §6 quater), dispositions 3 et 4 | [confirmé par l'utilisateur] disposition validée ; **image instable** (§6 quinquies) |
+| vues 16:9 sur écran 32:9 (option b, §6 quater), dispositions 3 et 4 | [confirmé par l'utilisateur] disposition validée ; image instable avec `keep_history=false` (§6 quinquies) ; Beta 1 avec historique gardé : [essai en jeu] stable sur 0,8 s, HUD natif par moitié (§6 sexies) |
 | historique DLSS recommencé à chaque image pendant le quatrième essai | [confirmé par le journal] |
 | banc d'image (`bench`, `flicker-stats.py`, `bench-split.ps1`) | premier lancement sans mesure (un second joueur a rejoint) ; banc refait auto-vérifié, avec panneau : [compilé, tests unitaires OK], **non testé en jeu** |
 

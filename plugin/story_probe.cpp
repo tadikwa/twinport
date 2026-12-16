@@ -314,6 +314,7 @@ struct CloneSlot {
     bool usesNpcAppearance = false;
     Ref persChar{};
     std::string characterName = "Jason";
+    std::uint64_t storyCheckUntilMs = 0;  // a story character must stay visible until then, or P2 goes back to Jason
     std::uint32_t npcRelationship = 0;
     bool npcBlockedEvents = false;
     bool wasMoving = false;
@@ -1118,7 +1119,8 @@ struct SecondView {
     unsigned runner_flags(bool keep) const { return (keep ? 1u : 0u) | (swapState ? 2u : 0u); }
 
     // The runner's layout: 3 and 4 are side by side and top and bottom with whole views.
-    unsigned runner_layout() const { return wholeViews && layout ? (layout == 2 ? 3u : 4u) : layout; }
+    // Whole views only side by side: top and bottom whole (2560x2880) would be a thin strip on a 32:9 screen.
+    unsigned runner_layout() const { return wholeViews && layout == 2 ? 3u : layout; }
     bool layoutKeyWasDown = false;
 
     void configure(bool engineHasIt) {
@@ -3966,6 +3968,21 @@ void run(void*) {
     std::uint64_t pendingTeamWeaponSyncAtMs = 0;
     std::uint64_t lastIdleCamPokeMs = 0;
     std::optional<AppearanceRequest> appearanceRequest;
+    // A story character P2 asked for, kept beside P2 until it stays visible: early in the story the game
+    // hides Lucia every tick, so P2 keeps their character instead of becoming invisible.
+    struct StorySwap {
+        std::size_t slot;
+        Ref oldActor;
+        Ref pc;
+        Ref ped;
+        bool spawnedByUs;
+        Vec3 home;
+        std::string name;
+        std::uint32_t hash;
+        std::uint64_t startMs;
+        int visibleTicks = 0;
+    };
+    std::optional<StorySwap> storySwap;
     std::string appearanceMessage;
     KeyEdge appearanceConfirm{shvi::ui::vk::Return};
     KeyEdge appearanceCancel{shvi::ui::vk::Back};
@@ -4596,6 +4613,12 @@ void run(void*) {
                             set_status("Character is not registered at this story point");
                             break;
                         }
+                        if (storySwap) {
+                            set_status("A character change is already in progress");
+                            break;
+                        }
+                        const Ref before = A::_GET_PERSCHAR_PED_INDEX(pc);
+                        const bool existed = valid(before) && A::DOES_ENTITY_EXIST(before);
                         A::_FORCE_SPAWN_PERSCHAR(pc);
                         const Ref ped = A::_GET_PERSCHAR_PED_INDEX(pc);
                         if (!valid(ped) || !A::DOES_ENTITY_EXIST(ped) || same(ped, player) || is_already_tracked(ped)) {
@@ -4613,34 +4636,10 @@ void run(void*) {
                         };
                         for (const auto& e : kNames) { if (e.h == command->hash) { chosenName = e.n; break; } }
 
-                        CloneSlot replacement{};
-                        replacement.actor = ped;
-                        replacement.slotId = actor->slotId;
-                        replacement.persChar = pc;
-                        replacement.characterName = chosenName;
-                        replacement.usesNpcAppearance = false;
-                        replacement.device = actor->device;
-                        replacement.extraWeapons = actor->extraWeapons;
-                        replacement.lastEquippedWeapon = actor->lastEquippedWeapon;
-                        replacement.weaponIdx = actor->weaponIdx;
-                        lock_clone_ai(ped, player, true);
-                        clear_npc_behavior(ped);
-                        A::SET_ENTITY_COORDS(ped, pos, false, false, false, false, -1.0f);
-                        // Lucia early in the story: the game hides her every tick, SET_ENTITY_VISIBLE does not hold (beta1-hair-lucia3).
-                        if (hasIsVisible) {
-                            char vis[96];
-                            std::snprintf(vis, sizeof(vis), "story_probe: story character visible before swap %d",
-                                          A::IS_ENTITY_VISIBLE(ped) ? 1 : 0);
-                            api->log(vis);
-                        }
-                        if (hasStand) A::TASK_STAND_STILL(ped, -1);
-                        arm_clone(replacement, hasGiveWpnCol);
-                        release_actor(*actor, true);
-                        *actor = replacement;
-                        char msg[128];
-                        std::snprintf(msg, sizeof(msg), "Clone %zu is now %s", command->slot + 1, chosenName.c_str());
-                        set_status(msg);
-                        api->log(msg);
+                        storySwap = StorySwap{command->slot, actor->actor, pc, ped, !existed,
+                            existed ? A::GET_ENTITY_COORDS(ped, true) : Vec3{}, chosenName, command->hash, tNow};
+                        A::SET_ENTITY_COORDS(ped, Vec3{pos.x + 1.2f, pos.y, pos.z}, false, false, false, false, -1.0f);
+                        set_status(("Checking " + chosenName + "...").c_str());
                         break;
                     }
                     case coop_menu::Operation::BorrowQuickNearest: {
@@ -4791,6 +4790,73 @@ void run(void*) {
             }
         }
 
+        if (storySwap) {
+            auto& swap = *storySwap;
+            const auto target = find_active_clone(clones, swap.slot);
+            const bool gone = !valid(swap.ped) || !A::DOES_ENTITY_EXIST(swap.ped);
+            const char* refused = target == clones.end() || !same(target->actor, swap.oldActor) ? "cancelled"
+                : gone ? "gone" : hasIsVisible && !A::IS_ENTITY_VISIBLE(swap.ped) ? "hidden by the story" : nullptr;
+            char line[160];
+            if (refused) {
+                // Only undo what we did: despawn a character we spawned, put a story one back where it stood.
+                if (!gone) {
+                    if (swap.spawnedByUs && hasDespawnPers) A::_FORCE_DESPAWN_PERSCHAR(swap.pc);
+                    else if (!swap.spawnedByUs) A::SET_ENTITY_COORDS(swap.ped, swap.home, false, false, false, false, -1.0f);
+                }
+                std::snprintf(line, sizeof(line), "story_probe: story character %s refused (%s), player %zu keeps their character",
+                              swap.name.c_str(), refused, swap.slot + 2);
+                api->log(line);
+                // For a later independent P2 ped with this look: the character's model and outfit (read only).
+                if (!gone && has("_GET_PERSCHAR_MODEL_NAME") && has("_GET_PERSCHAR_OUTFIT")) {
+                    std::snprintf(line, sizeof(line), "story_probe: %s model 0x%08X outfit 0x%08X ped model 0x%08X, player model 0x%08X",
+                                  swap.name.c_str(), A::_GET_PERSCHAR_MODEL_NAME(swap.hash), A::_GET_PERSCHAR_OUTFIT(swap.hash),
+                                  static_cast<unsigned>(A::GET_ENTITY_MODEL(swap.ped)), static_cast<unsigned>(A::GET_ENTITY_MODEL(player)));
+                    api->log(line);
+                }
+                set_status((swap.name + " is not playable at this point of the story").c_str());
+                storySwap.reset();
+            } else if (++swap.visibleTicks >= 20 && tNow - swap.startMs >= 750) {
+                const Ref ped = swap.ped;
+                const Vec3 pos = A::GET_ENTITY_COORDS(target->actor, true);
+                CloneSlot replacement{};
+                replacement.actor = ped;
+                replacement.slotId = target->slotId;
+                replacement.persChar = swap.pc;
+                replacement.characterName = swap.name;
+                replacement.usesNpcAppearance = false;
+                replacement.device = target->device;
+                replacement.extraWeapons = target->extraWeapons;
+                replacement.lastEquippedWeapon = target->lastEquippedWeapon;
+                replacement.weaponIdx = target->weaponIdx;
+                replacement.storyCheckUntilMs = tNow + 5000;
+                lock_clone_ai(ped, player, true);
+                clear_npc_behavior(ped);
+                if (finite(pos)) A::SET_ENTITY_COORDS(ped, pos, false, false, false, false, -1.0f);
+                if (hasStand) A::TASK_STAND_STILL(ped, -1);
+                arm_clone(replacement, hasGiveWpnCol);
+                release_actor(*target, true);
+                *target = replacement;
+                std::snprintf(line, sizeof(line), "Clone %zu is now %s", swap.slot + 1, swap.name.c_str());
+                set_status(line);
+                api->log(line);
+                storySwap.reset();
+            }
+        }
+        // A story character that the game hides right after the change: back to the Jason clone.
+        for (auto& c : clones) {
+            if (!valid(c.persChar) || c.storyCheckUntilMs == 0) continue;
+            if (tNow >= c.storyCheckUntilMs) { c.storyCheckUntilMs = 0; continue; }
+            if (!hasIsVisible || A::IS_ENTITY_VISIBLE(c.actor)) continue;
+            const std::size_t slot = c.slotId;
+            char line[160];
+            std::snprintf(line, sizeof(line), "story_probe: story character %s hidden after the change, player %zu back to Jason",
+                          c.characterName.c_str(), slot + 2);
+            api->log(line);
+            set_status((c.characterName + " is not playable at this point of the story").c_str());
+            c.storyCheckUntilMs = 0;
+            if (request_remove(slot)) request_create(slot);
+            break;
+        }
         const auto can_use_skin = [&](Ref npc) {
             return is_owned_clone(npc, player) && !is_already_tracked(npc) &&
                 std::none_of(retiredActors.begin(), retiredActors.end(), [npc](Ref retired) { return same(npc, retired); }) &&

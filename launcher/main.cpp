@@ -1462,8 +1462,14 @@ static bool WriteSmall(const std::wstring &path, const char *text) {
     if (!ok) DeleteFileW(tmp.c_str());
     return ok;
 }
+// Left and right on a 32:9 screen (3:1 or wider): each view whole, its own 16:9 picture in its half
+// (5120x1440 tested), instead of the centre band of one 16:9 picture.
+static const char *ViewCfg(int view) {
+    bool wide = GetSystemMetrics(SM_CXSCREEN) >= 3 * GetSystemMetrics(SM_CYSCREEN);
+    return view == 2 && wide ? "2 side-by-side whole swap-state keep-history\n" : VIEW_CFG[view];
+}
 static bool SaveView(int view) {
-    bool ok = VIEW_CFG[view] ? WriteSmall(ViewFile(), VIEW_CFG[view])
+    bool ok = VIEW_CFG[view] ? WriteSmall(ViewFile(), ViewCfg(view))
                              : DeleteFileW(ViewFile().c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
     if (!ok) { Log(L"[!!] " + T("launcher.log.view_failed", "Could not save the view"), C_TERM_ERR); return false; }
     g_view = view;
