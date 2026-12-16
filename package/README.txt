@@ -1,8 +1,8 @@
-TwinPort 0.8.0 Alpha 3 - Independent Views - local co-op for GTA VI on VODKA
-===========================================================================
+TwinPort 0.8.0 Beta 1 - Independent Views - local co-op for GTA VI on VODKA
+==========================================================================
 
-ALPHA: the split view (two players, two cameras on one screen) is new and
-tested on one PC only. Classic co-op (one shared camera, up to four
+BETA: the split view (two players, two cameras on one screen) is tested on
+one PC, with virtual controllers and short physical-controller sessions. Classic co-op (one shared camera, up to four
 players) is unchanged.
 
 1. Unzip this TwinPort folder into your VODKA folder (the one with vodka.exe).
@@ -10,7 +10,11 @@ players) is unchanged.
    Play in VODKA:
      Solo                                the original VODKA, no co-op
      Co-op - shared camera               classic co-op, up to four players
-     Co-op - split screen (2 players)    player 1 on top, player 2 below
+     Co-op - split top/bottom (2 players)   player 1 on top, player 2 below
+     Co-op - split left/right (experimental)
+                                         side by side; on a 32:9 screen
+                                         each player gets a whole 16:9 view
+     Co-op - Remote (experimental)       player 2 on another PC
    TwinPort remembers the mode for the next time.
 3. In game, players 2, 3 and 4 press START on their controller to join.
    In split screen, the screen splits as soon as player 2 presses START.
@@ -30,18 +34,24 @@ GTA VI NativeDB from ScriptHook VI, CC BY 4.0, see licenses\ and
 THIRD_PARTY_NOTICES.md. SHA-256:
 4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7
 
-Split view (alpha, two players)
-- Before Play, choose Co-op - split screen (2 players) in TwinPort's main
-  window. In game, player 2 presses START: the screen splits at once.
+Split view (beta, two players)
+- Before Play, choose a split mode in TwinPort's main window. In game,
+  player 2 presses START: the screen splits at once. In the in-game menu,
+  Camera & display > Split screen (A) switches top/bottom and left/right;
+  TwinPort keeps the choice.
 - Each player has their own HUD: player 1 keeps the game's minimap;
   player 2 gets their own badge, weapon and marker arrows, computed from
   their own camera (a marker is hidden rather than drawn at a wrong place).
-- The two views render one after the other: expect about 15 to 20 images
+- The two views render one after the other: expect about 17 to 21 images
   per second in each view, less with ray tracing on. Ray tracing stays as
   you set it in VODKA.
 - Choose Co-op - shared camera again to go back to classic co-op.
-- Side by side and TwinPort Remote (player 2 on another PC) are not in this
-  alpha: they come with a later version.
+- Known limits: some game prompts show in player 2's half; vehicles with
+  two physical controllers are not confirmed (player 1 joining as passenger
+  of player 2's car may take the wheel); a story character that the story
+  hides (Lucia early on) is refused for player 2.
+- TwinPort Remote is experimental and tested on one PC only. The client is
+  TwinPort\remote\TwinPortClient.exe; Options gives the invitation to copy.
 
 Controllers
 - One controller per player, up to four. Player 1 plays with the first

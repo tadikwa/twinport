@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.0 Beta 1
+
+The first beta of the split view, on VODKA 0.7.6. Classic co-op (one shared camera, up to four players) and Smart Combat are unchanged. `vodka-coop.exe` (build ID `0.8.0-beta1-twinport+vodka.0.7.6`), `shvi_core.dll`, the plugin and TwinPort.exe change; the NativeDB table is the Alpha 1 file.
+
+- The second view no longer shows player 2's hair and head offset: view 2 now prepares the scene with its own camera.
+- Split direction: TwinPort's main window offers **Co-op - split top/bottom (2 players)** and **Co-op - split left/right (experimental)**. In game, Camera & display > Split screen (A) switches between the two at once, and TwinPort keeps the choice.
+- On a 32:9 screen (at least 3:1), left/right gives each player a whole 16:9 view, without cropping or stretching, with the game's HUD drawn in each half.
+- Player 2's camera stops in front of walls and glass instead of going through them, and player 2 aims where their camera looks.
+- A story character that the story keeps hidden (for example Lucia early in the story) is refused for player 2, with a message, instead of leaving player 2 invisible.
+- TwinPort Remote (player 2 on another PC) is back as an experimental mode, **Co-op - Remote (experimental)**: TwinPort reports it ready only once it listens, names the program that holds port 8776 or 8777, and reports when it stops. The client, `TwinPortClient.exe`, is in the download.
+
+Known limitations
+
+- The two views render one after the other: about 17 to 21 images per second for each player, less with ray tracing on (ray tracing costs about 18 % in split screen). The graphics card is the limit.
+- Left/right is experimental on 16:9 screens: each view is a cropped band of the image.
+- Some prompts and notices of the game are drawn for player 1 only and can show in player 2's half.
+- Vehicles with two physical controllers are not confirmed. When player 1 gets in as passenger of a car that player 2 drives, the game may move player 1 to the wheel and pull player 2 out.
+- A story character hidden by the story stays refused for player 2.
+- Remote is tested on one PC only, not between two PCs.
+- Two players only in split screen: players 3 and 4 stay in the shared camera.
+
 ## 0.8.0 Alpha 3 "VODKA 0.7.6 Compatibility"
 
 A compatibility alpha: TwinPort moves to VODKA 0.7.6, with no new feature. Update VODKA to 0.7.6 first: Alpha 3 refuses VODKA 0.7.5 and older, and Alpha 2 refuses 0.7.6.

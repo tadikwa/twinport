@@ -5279,10 +5279,10 @@ index 9786379..81b78a9 100644
  /// depth plane's twin into the plane (`crate::host::HostList::twin_out`),
 diff --git a/crates/larp-gpu/src/coopview.rs b/crates/larp-gpu/src/coopview.rs
 new file mode 100644
-index 0000000..fe6b6b9
+index 0000000..0ec7f15
 --- /dev/null
 +++ b/crates/larp-gpu/src/coopview.rs
-@@ -0,0 +1,1150 @@
+@@ -0,0 +1,1153 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +//! TwinPort, experimental: the frames the game renders from the second
@@ -5814,7 +5814,7 @@ index 0000000..fe6b6b9
 +
 +thread_local! {
 +    /// The present thread's split picture, kept on the card while the frame's size and format hold.
-+    static COMPOSED: RefCell<Option<ID3D12Resource>> = const { RefCell::new(None) };
++    static COMPOSED: RefCell<Option<(u8, ID3D12Resource)>> = const { RefCell::new(None) };
 +}
 +
 +/// Records, on the present's list, the split picture into `back` (which is
@@ -5842,10 +5842,13 @@ index 0000000..fe6b6b9
 +    let mut replaced = None;
 +    let composed = COMPOSED.with(|kept| {
 +        let mut kept = kept.borrow_mut();
-+        if let Some(have) = kept.as_ref() {
++        if let Some((previous_layout, have)) = kept.as_ref() {
 +            // SAFETY: a live texture.
 +            let had = unsafe { have.GetDesc() };
-+            if had.Width == picture.Width && had.Height == picture.Height && had.Format == format {
++            // The other half contains pixels in the old layout until that view renders.
++            if *previous_layout == layout && had.Width == picture.Width && had.Height == picture.Height
++                && had.Format == format
++            {
 +                return Some(have.clone());
 +            }
 +        }
@@ -5872,7 +5875,7 @@ index 0000000..fe6b6b9
 +        let made = made?;
 +        crate::hostmem::committed(crate::hostmem::Pool::Diagnostics, &heap, &made);
 +        tracing::info!(width = picture.Width, height = picture.Height, format = format.0, "TwinPort split screen: picture made on the card");
-+        replaced = kept.replace(made.clone());
++        replaced = kept.replace((layout, made.clone())).map(|(_, old)| old);
 +        Some(made)
 +    })?;
 +    let (band, [x, y]) = split_region(view, layout, desc.Width as u32, desc.Height);
@@ -6506,7 +6509,7 @@ index 63f3bd2..7f503fa 100644
              // SAFETY: checked non-null; the title passes its token.
              unsafe { token.write(frame) };
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index e13ecb6..3873e98 100644
+index e13ecb6..f326b7c 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -9465,6 +9465,117 @@ impl Host {
@@ -6710,7 +6713,41 @@ index e13ecb6..3873e98 100644
  /// The profiler's plots (`larp_tracy`), at each present: the frame's
  /// time and its share of counters, some of which the lines below take
  /// every second (`Second`) or every five (`Lines`, diagnostics builds).
-@@ -16315,7 +16469,12 @@ impl Host {
+@@ -15777,6 +15931,7 @@ struct Meter {
+     copy_stats_frames: u64,
+     drawn: u64,
+     logged: std::time::Instant,
++    frames_since_log: u32,
+     /// When the frame before was presented, and the times between
+     /// presents since the last logged line, in microseconds
+     /// ([`Meter::intervals_line`]).
+@@ -15799,6 +15954,7 @@ impl Meter {
+             copy_stats_frames: 0,
+             drawn: crate::draw::drawn(),
+             logged: now,
++            frames_since_log: 0,
+             presented: None,
+             intervals: Vec::new(),
+             prep_copies: HitchCopies::default(),
+@@ -15905,6 +16061,7 @@ impl Meter {
+         #[cfg(feature = "diagnostics")]
+         crate::copystat::presented();
+         self.frames += 1;
++        self.frames_since_log += 1;
+         #[cfg(feature = "diagnostics")]
+         {
+             self.copy_stats_frames += 1;
+@@ -16109,7 +16266,8 @@ impl Meter {
+         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
+             self.logged = std::time::Instant::now();
+             self.intervals_line();
+-            crate::submitahead::line(frames);
++            // Submit-ahead drains its counters on this log cadence, not the one-second meter.
++            crate::submitahead::line(f64::from(std::mem::take(&mut self.frames_since_log)));
+             crate::reflex::line();
+             #[cfg(feature = "diagnostics")]
+             crate::descriptor::makings_line();
+@@ -16315,7 +16473,12 @@ impl Host {
              .collect();
          // The scene plane sets the presentation size. Overlay planes, including
          // the Series S 4K UI, are sampled at that size when composed.
@@ -6724,7 +6761,7 @@ index e13ecb6..3873e98 100644
          if !over.is_empty() {
              static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
              if !ONCE.swap(true, Ordering::Relaxed) {
-@@ -16341,6 +16500,8 @@ impl Host {
+@@ -16341,6 +16504,8 @@ impl Host {
              };
          }
          let p = presenter.as_mut()?;
@@ -6733,7 +6770,7 @@ index e13ecb6..3873e98 100644
          // Issue #96: if the HWND was destroyed under the swap chain (session change, a close
          // that reached the title's own procedure), end the run instead of running on as a
          // headless zombie process; #267: through the title's ending, not `process::exit`.
-@@ -16409,7 +16570,8 @@ impl Host {
+@@ -16409,7 +16574,8 @@ impl Host {
          let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
          let xefg = crate::xefg::presents();
          let dlssfg_t0 = std::time::Instant::now();
@@ -6743,7 +6780,7 @@ index e13ecb6..3873e98 100644
          note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
          if dlssfg_presented {
              p.meter.frame(p.hwnd);
-@@ -16452,7 +16614,8 @@ impl Host {
+@@ -16452,7 +16618,8 @@ impl Host {
              crate::cardzones::layer(list, false, "layer: the present's copy");
              // The picture: the first plane, then the others over it. With
              // planes drawn, a saved frame is read from the picture.
@@ -6753,7 +6790,7 @@ index e13ecb6..3873e98 100644
              let mut state = D3D12_RESOURCE_STATE_PRESENT;
              let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                  list.ResourceBarrier(&[transition(&back, *state, next)]);
-@@ -16463,7 +16626,7 @@ impl Host {
+@@ -16463,7 +16630,7 @@ impl Host {
              // scene before `planes::record` and `overlay::record` composite the
              // HUD/UI unwarped on top.
              let sl_warped = crate::dlssfg::take_streamline_warped();
@@ -6762,7 +6799,7 @@ index e13ecb6..3873e98 100644
                  crate::dlssfg::take_for_framewarp().and_then(|fw_in| {
                      let mut work = crate::framewarp::WarpWork::default();
                      let target = crate::framewarp::record_warp(
-@@ -16491,12 +16654,25 @@ impl Host {
+@@ -16491,12 +16658,25 @@ impl Host {
                  unread.extend(from);
              }
              crate::barriers::record_textures(list, &read);
@@ -6790,7 +6827,7 @@ index e13ecb6..3873e98 100644
                      copy.hold(Box::new(inputs));
                  }
              }
-@@ -16585,6 +16761,106 @@ impl Host {
+@@ -16585,6 +16765,106 @@ impl Host {
          }
      }
  
@@ -6897,7 +6934,7 @@ index e13ecb6..3873e98 100644
      /// Graphics queue timestamp frequency in Hz for GPU timing passes (`framewarp`).
      pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
          // SAFETY: live graphics command queue.
-@@ -16739,6 +17015,10 @@ impl Host {
+@@ -16739,6 +17019,10 @@ impl Host {
                  format,
                  copy,
                  ahead: Vec::new(),
@@ -7416,6 +7453,121 @@ index 8599126..13454c2 100644
      /// The state it rests in, if it is a texture of the layer's own
      /// ([`HostTexture::rest`]).
      pub(crate) fn rest(&self) -> Option<u32> {
+diff --git a/crates/larp-gpu/src/rt.rs b/crates/larp-gpu/src/rt.rs
+index c96dfe8..5dd4c66 100644
+--- a/crates/larp-gpu/src/rt.rs
++++ b/crates/larp-gpu/src/rt.rs
+@@ -899,6 +899,8 @@ struct Structure {
+     refitted: bool,
+     /// An updated structure: where its newest update's compacted size is written.
+     updated: Option<(Arc<PostBuild>, u32)>,
++    /// A rehydrate's build: what it read ([`input_key`]), 0 for any other.
++    input_key: u64,
+ }
+ 
+ impl Structure {
+@@ -3260,6 +3262,8 @@ struct Job {
+     info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO,
+     /// The same layout signature is used at placement and when recording.
+     geom_sig: u64,
++    /// A rehydrate's [`input_key`] when [`keep_rehydrated`], else 0.
++    input_key: u64,
+     /// Rehydrates and oversized bottom levels use a slab. Other builds
+     /// retain the exact range checked by [`placed`] until recording.
+     placement: Placement,
+@@ -3477,6 +3481,40 @@ fn answer_off(list: usize, count: u64, descs: u64) {
+ /// In place of the DLL's `RehydrateRaytracingAccelerationStructureBatched2X(list, count, descs,
+ /// cpu)`: full builds from the descriptions' inputs. Diagnostics builds also count the opaque
+ /// bits of the dehydrated leaves against the geometries' flags ([`leaf_flags`]).
++/// TwinPort Labs (`TWINPORT_RT_KEEP_REHYDRATED=1`): with two views the title rehydrates the same
++/// prebuilt bottom levels at every render of a view, where they stand; the host keeps the
++/// standing structure in place of a full build of the same inputs.
++fn keep_rehydrated() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let on = std::env::var("TWINPORT_RT_KEEP_REHYDRATED").is_ok_and(|v| v == "1");
++        tracing::info!(on, "TwinPort Labs: keep rehydrated structures built from the same inputs");
++        on
++    })
++}
++
++/// Rehydrates kept ([`keep_rehydrated`]) since the last present's build trace.
++static KEPT_REHYDRATES: AtomicU64 = AtomicU64::new(0);
++
++/// What a rehydrate's build reads: its flags and geometry descriptions (host addresses), the
++/// transforms' bytes and the decoded sources. Not the dehydrated bytes: the build reads none.
++/// shortcut: positions rewritten in place at the same addresses go unseen; static streamed
++/// drawables never do that, a skinned or edited prebuilt structure would need a content hash.
++fn input_key(job: &Job) -> u64 {
++    use std::hash::{Hash, Hasher};
++    let mut h = std::collections::hash_map::DefaultHasher::new();
++    (job.top, job.flags, job.count).hash(&mut h);
++    // SAFETY: plain data; `geometry` makes triangle descriptions only, whose union is whole.
++    let bytes = unsafe {
++        std::slice::from_raw_parts(job.geometries.as_ptr().cast::<u8>(), std::mem::size_of_val(&job.geometries[..]))
++    };
++    bytes.hash(&mut h);
++    job.decodes.hash(&mut h);
++    job.positions.hash(&mut h);
++    job.transforms.hash(&mut h);
++    h.finish().max(1)
++}
++
+ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const u64) {
+     if off() {
+         ready();
+@@ -3503,6 +3541,19 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const
+         let _ = i;
+         if let Some(mut job) = job(dest, d + 8) {
+             job.flags &= !PERFORM_UPDATE;
++            if keep_rehydrated() {
++                job.input_key = input_key(&job);
++                // Only a submitted rehydrate's build with nothing pending over it: a pending
++                // recording may still be cancelled.
++                let standing = map_read().as_ref().and_then(|m| m.get(&dest)).is_some_and(|v| {
++                    v.pending.is_empty()
++                        && v.submitted.as_ref().is_some_and(|g| g.data.lease.is_some() && g.data.input_key == job.input_key)
++                });
++                if standing {
++                    KEPT_REHYDRATES.fetch_add(1, Ordering::Relaxed);
++                    continue;
++                }
++            }
+             size_job(ready, &mut job);
+             #[cfg(feature = "diagnostics")]
+             leaf_flags(&job, d, cpu as u64, i);
+@@ -3668,6 +3719,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
+                 compacted,
+                 refitted: from.refitted,
+                 updated,
++                input_key: 0,
+             });
+         }
+         l.hold(Box::new(access));
+@@ -3772,6 +3824,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
+         array: None,
+         info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default(),
+         geom_sig: 0,
++        input_key: 0,
+         placement: Placement::Slab,
+         scratch: None,
+         posts: Vec::new(),
+@@ -5127,6 +5180,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
+                     compacted: None,
+                     refitted: updating,
+                     updated: None,
++                    input_key: if rehydrate { job.input_key } else { 0 },
+                 },
+             });
+         }
+@@ -7997,6 +8051,7 @@ mod cpu_overhaul_tests {
+             compacted: None,
+             refitted: false,
+             updated: None,
++            input_key: 0,
+         }
+     }
+ 
 diff --git a/crates/larp-hle/src/lib.rs b/crates/larp-hle/src/lib.rs
 index 528c71e..700682d 100644
 --- a/crates/larp-hle/src/lib.rs

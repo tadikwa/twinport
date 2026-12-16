@@ -1,8 +1,8 @@
-# Building TwinPort 0.8.0 Alpha 3 from source
+# Building TwinPort 0.8.0 Beta 1 from source
 
-`TwinPort-0.8.0-alpha3-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.8.0-alpha3-win64.zip`:
+`TwinPort-0.8.0-beta1-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.8.0-beta1-win64.zip`:
 
-TwinPort 0.8.0 Alpha 3 rebuilds the VODKA core from VODKA 0.7.6 with the same TwinPort changes as Alpha 1 and Alpha 2 (build ID `0.8.0-alpha3-twinport+vodka.0.7.6`, with the independent views and the NVENC encoder of TwinPort Remote), and the launcher (TwinPort.exe). `shvi_core.dll`, the in-game plugin and the NativeDB table are the Alpha 1 files, built from the same sources. The Remote sources (`labs/remote/`) are included, but TwinPort Remote and its client are not part of the download.
+TwinPort 0.8.0 Beta 1 rebuilds the VODKA core from VODKA 0.7.6 with the TwinPort changes (build ID `0.8.0-beta1-twinport+vodka.0.7.6`, with the independent views and the NVENC encoder of TwinPort Remote), `shvi_core.dll`, the in-game plugin and the launcher (TwinPort.exe). The NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
@@ -38,7 +38,7 @@ subst Z: $root
 $env:DXC = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe'
 $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
 $env:CARGO_TARGET_DIR = 'Z:\rust-release-076'
-$env:VODKA_BUILD_ID = '0.8.0-alpha3-twinport+vodka.0.7.6'
+$env:VODKA_BUILD_ID = '0.8.0-beta1-twinport+vodka.0.7.6'
 # The release read the crates from Cargo's cache: the third remap gives vendor/ the same path in the binary.
 $env:CARGO_ENCODED_RUSTFLAGS = @('--remap-path-prefix=Z:\=/build/vodka-coop/', '--remap-path-prefix=Z:/=/build/vodka-coop/',
   '--remap-path-prefix=Z:\vodka-076\..\vendor=/build/vodka-coop/cargo-home\registry\src\index.crates.io-1949cf8c6b5b557f',
@@ -69,7 +69,7 @@ The Remote client (not shipped in 0.8.0): in a Python 3.14 virtual environment, 
 powershell -ExecutionPolicy Bypass -File labs\remote\build.ps1 -Destination out\remote -SitePackages <venv>\Lib\site-packages
 ```
 
-Outputs: `rust-release-076\…\release\vodka.exe` (VODKA 0.7.6 core), `out\core\shvi_core.dll`, `out\plugin\story_probe.asi`, `build\launcher\TwinPort.exe` (and `out\remote\TwinPortClient.exe`, not shipped).
+Outputs: `rust-release-076\…\release\vodka.exe` (VODKA 0.7.6 core), `out\core\shvi_core.dll`, `out\plugin\story_probe.asi`, `build\launcher\TwinPort.exe` and `out\remote\TwinPortClient.exe`.
 
 ## Comparing with the release
 
@@ -87,7 +87,7 @@ Checked for 0.6.0 by rebuilding everything from `TwinPort-0.6.0-source.zip` with
 package\stage.ps1 -Destination dist\stage\TwinPort -UpstreamZip <official VODKA 0.7.6 vodka-win64.zip> `
   -HostExe rust-release-076\x86_64-pc-windows-msvc\release\vodka.exe -CoreDll out\core\shvi_core.dll `
   -PluginAsi out\plugin\story_probe.asi -NativeTable <native_table_full.json from ScriptHook VI 78032d49> `
-  -LauncherExe build\launcher\TwinPort.exe
+  -LauncherExe build\launcher\TwinPort.exe -RemoteExe out\remote\TwinPortClient.exe
 ```
 
 Never swap a file in a staged folder by hand: stage again. Before publishing, check the ZIP itself; it fails when a shipped payload file does not match `hashes.json` (the 0.5.0 download did not start for that reason):
