@@ -209,6 +209,8 @@ Ray Reconstruction n'est pas utilisée (`ray_reconstruction=false`).
 
 #### Outils ajoutés pour isoler les causes [compilé, non testé en jeu]
 
+Depuis la 0.8.0 Alpha 1, F11 et ses variantes ne sont compilés qu'avec `/DTWINPORT_LABS_KEYS` (builds Labs) : la version publique n'a que la caméra partagée et le haut/bas.
+
 - **F11** inverse haut/bas et gauche/droite. F9 était pris par le panneau de performance de VODKA (`gameinput.rs`,
   `perf_key`) : conflit. Aucun appui sur F9 n'apparaît dans les journaux des deux essais.
 - **Maj+F11** : historique DLSS gardé par vue ou recommencé (lu à chaque image par le runner, sans redémarrage).

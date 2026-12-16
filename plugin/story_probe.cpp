@@ -6400,7 +6400,10 @@ void run(void*) {
         }
 
         if (secondView.on()) {
+#ifdef TWINPORT_LABS_KEYS
+            // Labs only: F11 and its variants switch to layouts kept out of the public alpha (side by side).
             secondView.poll_layout_key();
+#endif
             if (!clones[0].isDowned && valid(clones[0].actor)) {
                 secondView.update(clonePositions[0], hasGetHeading ? A::GET_ENTITY_HEADING(clones[0].actor) : 0.0f,
                                   hasGetHeading, dt);

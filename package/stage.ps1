@@ -38,6 +38,8 @@ foreach ($file in @('THIRD_PARTY_NOTICES.md', 'licenses', 'lang')) {
     Copy-Item -LiteralPath (Join-Path $project $file) -Destination $root -Recurse
 }
 Copy-Item -LiteralPath (Join-Path $project 'LICENSE') -Destination (Join-Path $root 'licenses\TwinPort-MIT.txt')
+# The Remote client's bundled licenses ship only with the client.
+if (!$RemoteExe) { Remove-Item -LiteralPath (Join-Path $root 'licenses\remote') -Recurse }
 $payload = Join-Path $root "payload\$VodkaVersion"
 [void][IO.Directory]::CreateDirectory($payload)
 
