@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 Alpha 3 "VODKA 0.7.6 Compatibility"
+
+A compatibility alpha: TwinPort moves to VODKA 0.7.6, with no new feature. Update VODKA to 0.7.6 first: Alpha 3 refuses VODKA 0.7.5 and older, and Alpha 2 refuses 0.7.6.
+
+- `vodka-coop.exe` is rebuilt from VODKA 0.7.6 with the same TwinPort changes as Alpha 2 (build ID `0.8.0-alpha3-twinport+vodka.0.7.6`). It keeps VODKA 0.7.6's own improvements; TwinPort adds no optimisation of its own.
+- One compatibility fix: when DLSS ray reconstruction takes over, VODKA 0.7.6 frees the unused DLSS upscaler; the second view's upscaler is freed the same way.
+- TwinPort.exe, its README and the install scripts now target VODKA 0.7.6. `shvi_core.dll`, the plugin and the NativeDB table are the Alpha 1 files.
+- The three modes (Solo, Co-op - shared camera, Co-op - split screen), the in-game menu, the HUD and markers of each view and the separate DLSS history of each view are unchanged.
+- Side by side and TwinPort Remote stay out of the download.
+
 ## 0.8.0 Alpha 2
 
 A corrective alpha: the split screen was only in the Options menu, and hard to find. Only TwinPort.exe, its README and its language files change; `vodka-coop.exe`, `shvi_core.dll`, the plugin and the NativeDB table are the Alpha 1 files.

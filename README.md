@@ -2,11 +2,11 @@
 
 <h3 align="center">Bring couch co-op back. Up to four players, one screen.</h3>
 
-<p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.5</b></p>
+<p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.6</b></p>
 
 <p align="center">
-  <a href="https://github.com/tadikwa/twinport/releases/download/v0.8.0-alpha2/TwinPort-0.8.0-alpha2-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.8.0 Alpha 2 (Windows x64, 9.7 MB)" width="420"></a><br>
-  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.8.0-alpha2">Release notes, sources and SHA-256</a></sub>
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.8.0-alpha3/TwinPort-0.8.0-alpha3-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.8.0 Alpha 3 (Windows x64, 9.7 MB)" width="420"></a><br>
+  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.8.0-alpha3">Release notes, sources and SHA-256</a></sub>
 </p>
 
 ## Install
@@ -15,11 +15,11 @@
 2. Open `TwinPort\TwinPort.exe`, choose the mode (**Solo**, **Co-op - shared camera** or **Co-op - split screen (2 players)**), click **Play**, then **Play** in VODKA. TwinPort remembers the mode.
 3. Players 2, 3 and 4 press **START** in game.
 
-New in 0.8.0, Independent Views: two players, two cameras. In TwinPort's main window, choose **Co-op - split screen (2 players)**: as soon as player 2 presses START, player 1 is on top and player 2 below, on one screen. Each player gets their own HUD and markers. It is an alpha: about 15 to 20 images per second in each view, tested on one PC only. Alpha 2 puts the three modes in the main window and remembers the choice. Side by side and TwinPort Remote (player 2 on another PC) come in a later version. The shared camera stays the default, with Smart Combat (0.7.0) unchanged. Full list: [CHANGELOG.md](CHANGELOG.md).
+New in 0.8.0, Independent Views: two players, two cameras. In TwinPort's main window, choose **Co-op - split screen (2 players)**: as soon as player 2 presses START, player 1 is on top and player 2 below, on one screen. Each player gets their own HUD and markers. It is an alpha: about 15 to 20 images per second in each view, tested on one PC only. Alpha 2 puts the three modes in the main window and remembers the choice. Alpha 3 moves TwinPort to VODKA 0.7.6, with no new feature. Side by side and TwinPort Remote (player 2 on another PC) come in a later version. The shared camera stays the default, with Smart Combat (0.7.0) unchanged. Full list: [CHANGELOG.md](CHANGELOG.md).
 
-You need VODKA 0.7.5 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
+You need VODKA 0.7.6 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
-**Updating from 0.4.x, 0.5.x or 0.6.0:** update VODKA to 0.7.5 first (TwinPort refuses 0.7.3), close TwinPort and VODKA, extract the new `TwinPort` folder over the old one and replace the files. Your saves, settings, caches and mods are not touched. Tick **Load external mods** again if you used it.
+**Updating from an older TwinPort:** update VODKA to 0.7.6 first (TwinPort 0.8.0 Alpha 3 refuses 0.7.5 and older), close TwinPort and VODKA, extract the new `TwinPort` folder over the old one and replace the files. Your saves, settings, caches and mods are not touched. Tick **Load external mods** again if you used it.
 
 <p align="center"><img src="assets/screenshots/controllers.png" alt="TwinPort controller manager with four player slots" width="60%"></p>
 
@@ -40,18 +40,18 @@ You need VODKA 0.7.5 and one controller per player. TwinPort is not code-signed:
 
 | | |
 |--|--|
-| Two players on VODKA 0.7.5 | Tested with virtual Xbox controllers (automated runs); physical controllers confirmed on VODKA 0.7.3 |
+| Two players on VODKA 0.7.6 | Tested with virtual Xbox controllers (automated runs); physical controllers confirmed on VODKA 0.7.3 |
 | Four players | Tested with four virtual Xbox controllers (automated runs); not yet with four physical controllers |
 | Co-op rules and the new menu | Tested in game (automated runs) |
 | Friendly fire, down and teammate revive | Tested in game (automated runs) |
 | Player 1 aim | Tested in game at 3 m and 14 m (automated runs), checked again with 0.7.0 |
 | Free aim and reticle of players 2 to 4, passenger seats | Tested in game (automated runs) |
 | Aim modes of players 2 to 4, target switch, colour frame | Tested in game against up to twelve test enemies in a street (automated runs), played by the author; not yet in a mission |
-| A real install on VODKA 0.7.5 | 0.7.0 played with physical controllers and confirmed by the author before release |
+| A real install | 0.7.0 played with physical controllers and confirmed by the author on VODKA 0.7.5; 0.8.0 Alpha 3 started on VODKA 0.7.6 from the release ZIP (automated runs), physical controllers not tried yet |
 | Other VODKA versions | Refused |
-| Kerosene (**Load external mods**) | Loads once the game is on screen when the box is ticked; not fully verified yet |
+| Kerosene (**Load external mods**) | Loads once the game is on screen when the box is ticked; Kerosene checked again on VODKA 0.7.6 (automated run), not every mod verified |
 | Split top and bottom (two players, one screen) | Tested in game on one PC (automated runs): picture stability, HUD and markers of each player |
-| Split side by side, TwinPort Remote | Not in 0.8.0 Alpha 2: later version |
+| Split side by side, TwinPort Remote | Not in 0.8.0 Alpha 3: later version |
 | Parsec | Not tested yet |
 
 Known limitations:
