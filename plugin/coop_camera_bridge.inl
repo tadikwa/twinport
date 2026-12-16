@@ -84,6 +84,12 @@ bool hasSecondView = false;
 std::uint64_t secondOnFrame = 0;
 std::uint32_t secondPeriod = 3;
 std::atomic<bool> observedSecondView{false};
+// The update side's scene camera also takes the second pose on the ticks that render it: hair strands
+// and other camera-dependent work are prepared from it, so without it view 2 shows view 1's hair LOD.
+// TWINPORT_SCENE_CAMERA=first restores the Alpha 3 behaviour for comparison.
+bool sceneCameraSecond = true;
+std::uint64_t sceneSecondFrame = 0;
+std::atomic<bool> observedSceneMatch{false}, observedSceneMiss{false};
 
 struct FrameView {
     CoopCameraView view;
@@ -205,7 +211,19 @@ void PublishGameplaySceneCamera(const EngineCameraInput* input) {
     const bool haveView = hasRequestedView;
     const auto requestGeneration = generation;
     if (haveView) view = requestedView;
+    const bool secondNext = !haveView && sceneCameraSecond && hasSecondView && tickView &&
+                            (gameplayFrame + 1) % secondPeriod == 0;
+    if (secondNext) view = secondView;
+    const auto nextFrame = gameplayFrame + 1;
     ReleaseSRWLockShared(&viewLock);
+    if (secondNext) {
+        EngineCameraInput adjusted = *input;
+        SetPose(adjusted.pose, view);
+        adjusted.fovDegrees = view.fovDegrees;
+        originalPublishSceneCamera(&adjusted);
+        sceneSecondFrame = nextFrame;
+        return;
+    }
     if (!haveView) {
         originalPublishSceneCamera(input);
         return;
@@ -276,6 +294,15 @@ void BuildGameplayFrame() {
     const bool secondOn = hasSecondView && !haveView && tickView;
     const bool second = secondOn && gameplayFrame % secondPeriod == 0;
     if (second) frame = {secondView, generation, gameplayFrame, true};
+    if (second && sceneCameraSecond) {
+        if (sceneSecondFrame == gameplayFrame) {
+            if (!observedSceneMatch.exchange(true, std::memory_order_relaxed)) {
+                SHVI_LOG("coop camera: scene camera of the second view published before its frame");
+            }
+        } else if (!observedSceneMiss.exchange(true, std::memory_order_relaxed)) {
+            SHVI_LOG("coop camera: a second view frame was built without its scene camera");
+        }
+    }
     ReleaseSRWLockExclusive(&viewLock);
 
     if (secondOn) tickView(second ? 1u : 0u);
@@ -439,6 +466,10 @@ void Bind(EngineTable& table, std::uintptr_t base, std::size_t size) {
     }
 
     imageBase = base;
+    char sceneMode[16]{};
+    const auto sceneModeLength = GetEnvironmentVariableA("TWINPORT_SCENE_CAMERA", sceneMode, sizeof(sceneMode));
+    sceneCameraSecond = !(sceneModeLength > 0 && sceneModeLength < sizeof(sceneMode) && std::strcmp(sceneMode, "first") == 0);
+    if (!sceneCameraSecond) SHVI_LOG("coop camera: TWINPORT_SCENE_CAMERA=first, the scene camera stays the first view's");
     // ApplyView's reads of the last camera: lea r15,[rsi+830h] and test byte [rsi+8A0h],8.
     constexpr std::uint8_t lastPoseLoad[]{0x4C, 0x8D, 0xBE, 0x30, 0x08, 0x00, 0x00};
     constexpr std::uint8_t lastValidTest[]{0xF6, 0x86, 0xA0, 0x08, 0x00, 0x00, 0x08};
