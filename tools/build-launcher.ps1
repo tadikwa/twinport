@@ -21,7 +21,7 @@ try {
         "cl /nologo /std:c++17 /O2 /MT /W4 /EHsc /DUNICODE /D_UNICODE /GS /guard:cf main.cpp " +
         "/Fo$Drive\build\launcher\ /Fe$Drive\build\launcher\TwinPort.exe " +
         "$Drive\build\launcher\launcher.res /link /SUBSYSTEM:WINDOWS /DEBUG:NONE /GUARD:CF /DYNAMICBASE /NXCOMPAT " +
-        "user32.lib gdi32.lib shell32.lib ole32.lib dwmapi.lib"
+        "user32.lib gdi32.lib shell32.lib ole32.lib dwmapi.lib iphlpapi.lib"
     cmd /c $cmd
     if ($LASTEXITCODE) { throw "build failed ($LASTEXITCODE)" }
 } finally { subst $Drive /D }

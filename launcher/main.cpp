@@ -3,7 +3,9 @@
 // so the Windows 95 look stays exact on any display. The scripts keep all the logic.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <winsock2.h>  // before windows.h, for iphlpapi.h
 #include <windows.h>
+#include <iphlpapi.h>
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -79,6 +81,7 @@ static bool g_gameRunning = false, g_launcherRunning = false, g_playRequested = 
 static int g_view = 0;
 static std::wstring ViewName(int view);
 static HANDLE g_remoteHost = nullptr, g_remoteJob = nullptr;
+static ULONGLONG g_remoteSince = 0;  // when the host started, until it listens (then 0)
 static int g_pads = -1, g_scroll = 0, g_hot = 0, g_pressed = 0, g_focus = 0, g_menuOpen = -1;
 static bool g_cursorOn = true;
 static std::vector<Line> g_console;
@@ -90,8 +93,10 @@ enum {
 };
 // The four modes, the radio buttons ID_SOLO to ID_SPLIT_SIDE: 0 Solo, 1 co-op with the shared camera,
 // 2 co-op split top and bottom, 3 co-op split left and right (experimental: each view shows half the width). Solo or co-op is kept in launcher-mode.txt, the co-op view in twinport-second-view.cfg.
-static int Mode() { return !g_coop ? 0 : g_view == 1 || g_view == 2 ? g_view + 1 : 1; }
+// 4 co-op Remote (experimental, player 2 on another PC): in the Options menu only, the main window has no room for a fifth line.
+static int Mode() { return !g_coop ? 0 : g_view >= 1 && g_view <= 3 ? g_view + 1 : 1; }
 static std::wstring ModeName(int mode);
+static bool HasRemote();
 enum {
     CMD_PLAY = 100, CMD_OPEN_MODS, CMD_SETUP, CMD_EXIT, CMD_OPEN_VODKA, CMD_OPEN_COOP, CMD_OPEN_LOGS,
     CMD_SOLO, CMD_COOP, CMD_TOGGLE_MODS, CMD_VERIFY, CMD_REFRESH, CMD_UNINSTALL, CMD_README, CMD_ABOUT, CMD_CONTROLLERS,
@@ -449,7 +454,7 @@ static void PaintMain(HDC dc) {
     Etched(dc, RECT{5, 60, 671, 438});
     // Mode group
     Etched(dc, RECT{17, 82, 286, 157});
-    const std::wstring modeTitle = T("launcher.mode", "Mode");
+    const std::wstring modeTitle = Mode() == 4 ? ModeName(4) : T("launcher.mode", "Mode");
     SIZE ms; SelectObject(dc, fUiBold); GetTextExtentPoint32W(dc, modeTitle.c_str(), (int)modeTitle.size(), &ms);
     Fill(dc, 24, 72, std::min(270, std::max(70, 30 + (int)ms.cx)), 92, C_FACE);
     Text(dc, modeTitle, RECT{27, 72, 270, 92}, fUiBold, C_BLACK, DT_VCENTER | DT_SINGLELINE);
@@ -627,12 +632,14 @@ static void OpenMenu(int i) {
         break;
     case 1:
         {
-            // The same four modes as the main window. Remote stays in Labs.
+            // The four modes of the main window, then Remote (only here) and its invitation.
             bool fixed = !Enabled(ID_SOLO);
             items = {{ModeName(0), CMD_SOLO, Mode() == 0, fixed, false},
                      {ModeName(1), CMD_VIEW_FIRST, Mode() == 1, fixed, false},
                      {ModeName(2), CMD_VIEW_FIRST + 1, Mode() == 2, fixed, false},
                      {ModeName(3), CMD_VIEW_FIRST + 2, Mode() == 3, fixed, false},
+                     {ModeName(4), CMD_VIEW_FIRST + 3, Mode() == 4, fixed || !HasRemote(), false},
+                     {T("launcher.view.invite", "Copy the Remote invitation"), CMD_INVITE, false, !g_remoteHost || g_remoteSince, false},
                      {L"", 0, false, false, true},
                      {T("launcher.external_mods", "Load external mods"), CMD_TOGGLE_MODS, g_mods, g_busy || !g_coop, false},
                      {L"", 0, false, false, true}};
@@ -1438,6 +1445,7 @@ static std::wstring ModeName(int mode) {
     case 1: return T("launcher.mode.shared", "Co-op - shared camera");
     case 2: return T("launcher.mode.split", "Co-op - split top/bottom (2 players)");
     case 3: return T("launcher.mode.split_side", "Co-op - split left/right (experimental)");
+    case 4: return T("launcher.mode.remote", "Co-op - Remote (experimental)");
     default: return T("launcher.solo", "Solo");
     }
 }
@@ -1466,7 +1474,6 @@ static bool SaveView(int view) {
 static void ReadMode() {
     std::string text = ReadSmall(ViewFile());
     g_view = text.empty() ? 0 : text.find("viewer") != std::string::npos ? 3 : text.find("side-by-side") != std::string::npos ? 2 : 1;
-    if (g_view > 2) SaveView(1);  // Remote, kept from an earlier build that this one no longer offers
     g_coop = ReadSmall(ModeFile()).compare(0, 4, "solo") != 0;
 }
 static void SetMode(int mode) {
@@ -1477,12 +1484,41 @@ static void SetMode(int mode) {
     if (!mode) Log(L"[OK] " + ModeName(0));
 }
 static std::wstring RemoteState() { return g_pkg + L"\\remote-host"; }
+static std::wstring RemoteExe() { return g_pkg + L"\\payload\\" + St(L"version") + L"\\remote\\TwinPortClient.exe"; }
+static bool HasRemote() { return GetFileAttributesW(RemoteExe().c_str()) != INVALID_FILE_ATTRIBUTES; }
+// The host's ports, HTTPS 8776 and pairing 8777: one already listened to by another program is named, and the host not started.
+static bool RemotePortsFree() {
+    ULONG size = 0;
+    GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+    std::vector<char> buf(size + 4096);
+    size = (ULONG)buf.size();
+    if (GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR) return true;  // unknown: the host says it
+    auto *table = (MIB_TCPTABLE_OWNER_PID *)buf.data();
+    for (DWORD i = 0; i < table->dwNumEntries; i++) {
+        DWORD port = table->table[i].dwLocalPort, pid = table->table[i].dwOwningPid;
+        port = ((port & 0xff) << 8) | ((port >> 8) & 0xff);  // network byte order
+        if (port != 8776 && port != 8777) continue;
+        std::wstring name = L"?";
+        if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+            wchar_t path[MAX_PATH]; DWORD n = MAX_PATH;
+            if (QueryFullProcessImageNameW(p, 0, path, &n)) { name = path; name = name.substr(name.find_last_of(L'\\') + 1); }
+            CloseHandle(p);
+        }
+        // Short lines: the console cuts them at about 40 characters.
+        Log(L"[!!] " + TF("launcher.log.remote_port_busy", "{1} already uses port {0}", {std::to_wstring(port), name}), C_TERM_ERR);
+        Log(L"[..] " + TF("launcher.log.remote_port_close", "Close it ({0}), then Play", {std::to_wstring(pid)}), C_TERM_WARN);
+        return false;
+    }
+    return true;
+}
 // The host runs only while the game does, in a job closed with this launcher: no process is left behind.
 static void StartRemoteHost() {
     if (g_remoteHost) return;
-    std::wstring exe = g_pkg + L"\\payload\\" + St(L"version") + L"\\remote\\TwinPortClient.exe";
-    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) { Log(L"[!!] " + TF("launcher.log.not_found", "Not found: {0}", {exe}), C_TERM_ERR); return; }
+    std::wstring exe = RemoteExe();
+    if (!HasRemote()) { Log(L"[!!] " + TF("launcher.log.not_found", "Not found: {0}", {exe}), C_TERM_ERR); return; }
+    if (!RemotePortsFree()) return;
     CreateDirectoryW(RemoteState().c_str(), nullptr);
+    DeleteFileW((RemoteState() + L"\\seats.json").c_str());  // written by the host once it listens: the sign it is ready
     std::wstring cmd = L"\"" + exe + L"\" --host --state \"" + RemoteState() + L"\"";
     STARTUPINFOW si{sizeof si};
     PROCESS_INFORMATION pi{};
@@ -1501,7 +1537,34 @@ static void StartRemoteHost() {
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     g_remoteHost = pi.hProcess;
-    Log(L"[OK] " + T("launcher.log.remote_started", "TwinPort Remote ready: Options > Copy the Remote invitation"));
+    g_remoteSince = GetTickCount64();
+    Log(L"[..] " + T("launcher.log.remote_starting", "TwinPort Remote is starting"));
+}
+// Ready only once the host listens (it then writes seats.json); a host that ends is said, with where to look.
+static void CheckRemoteHost() {
+    if (!g_remoteHost) return;
+    DWORD code = STILL_ACTIVE;
+    if (WaitForSingleObject(g_remoteHost, 0) == WAIT_OBJECT_0) {
+        GetExitCodeProcess(g_remoteHost, &code);
+        CloseHandle(g_remoteHost);
+        g_remoteHost = nullptr;
+        std::wstring c = std::to_wstring(code);
+        Log(L"[!!] " + (g_remoteSince ? TF("launcher.log.remote_failed_code", "TwinPort Remote did not start (code {0})", {c})
+                                      : TF("launcher.log.remote_ended", "TwinPort Remote stopped (code {0})", {c})), C_TERM_ERR);
+        if (!g_remoteSince) Log(L"[..] " + T("launcher.log.remote_restart", "Restart the game to use Remote again"), C_TERM_WARN);
+        Log(L"[..] remote-host\\host.log", C_TERM_WARN);
+        g_remoteSince = 0;
+        return;
+    }
+    if (!g_remoteSince) return;
+    if (GetFileAttributesW((RemoteState() + L"\\seats.json").c_str()) != INVALID_FILE_ATTRIBUTES) {
+        g_remoteSince = 0;
+        Log(L"[OK] " + T("launcher.log.remote_started", "TwinPort Remote ready: Options > Copy the Remote invitation"));
+    } else if (GetTickCount64() - g_remoteSince > 30000) {
+        g_remoteSince = GetTickCount64();  // said again every 30 s while it is still not listening
+        Log(L"[!!] " + T("launcher.log.remote_slow", "TwinPort Remote is not listening yet"), C_TERM_WARN);
+        Log(L"[..] remote-host\\host.log", C_TERM_WARN);
+    }
 }
 static void StopRemoteHost() {
     if (!g_remoteHost) return;
@@ -1512,11 +1575,12 @@ static void StopRemoteHost() {
     if (WaitForSingleObject(g_remoteHost, 4000) != WAIT_OBJECT_0) TerminateProcess(g_remoteHost, 1);
     CloseHandle(g_remoteHost);
     g_remoteHost = nullptr;
+    g_remoteSince = 0;
     Log(L"[OK] " + T("launcher.log.remote_stopped", "TwinPort Remote stopped"));
 }
 // Opens pairing for 3 minutes and puts the new invitation on the clipboard, to paste in TwinPort Client.
 static void CopyInvitation() {
-    if (!g_remoteHost) return;
+    if (!g_remoteHost || g_remoteSince) return;
     std::wstring file = RemoteState() + L"\\invitation.txt";
     std::string before = ReadSmall(file);
     std::wstring open = RemoteState() + L"\\open-pairing";
@@ -1572,6 +1636,7 @@ static void PollProcesses() {
         if (game && g_coop && g_view == 3) StartRemoteHost();
         if (!game) StopRemoteHost();
     }
+    CheckRemoteHost();
     // After Play, a VODKA launcher whose window never appears (seen once after a WebView2 update) is said, not hidden.
     static int hiddenPolls = 0;
     if (g_playRequested && launcher && !game && !LauncherWindowShown(launcherPid)) {
@@ -1615,6 +1680,7 @@ static void Command(int cmd) {
         if (g_coop && g_mods) Log(L"> " + T("launcher.log.coop_mods", "Co-op with external mods"));
         // The view file is written again right before the game starts, where the plugin reads it.
         if (g_coop && !SaveView(g_view)) return;
+        if (Mode() == 4 && !RemotePortsFree()) return;
         if (g_coop && g_pads >= 0 && g_pads < 2)
             Log(L"[!!] " + TF("launcher.log.one_pad", "{0} controller: players 2 to 4 can join later (Parsec too)", {std::to_wstring(g_pads)}), C_TERM_WARN);
         g_task = TASK_PLAY;
@@ -1628,7 +1694,7 @@ static void Command(int cmd) {
     case CMD_OPEN_COOP: OpenPath(g_pkg); break;
     case CMD_OPEN_LOGS: OpenPath(St(L"logsDir")); break;
     case CMD_SOLO: SetMode(0); break;
-    case CMD_COOP: SetMode(g_view == 1 || g_view == 2 ? g_view + 1 : 1); break;  // co-op with the view chosen last
+    case CMD_COOP: SetMode(g_view >= 1 && g_view <= 3 ? g_view + 1 : 1); break;  // co-op with the view chosen last
     case CMD_TOGGLE_MODS: if (g_coop) g_mods = !g_mods; break;
     case CMD_INVITE: CopyInvitation(); break;
     case CMD_REFRESH: if (!g_busy) Refresh(); break;
@@ -1650,7 +1716,7 @@ static void Command(int cmd) {
     case CMD_ABOUT: ShowAbout(); break;
     case CMD_CONTROLLERS: ShowControllers(); break;
     default:
-        if (cmd >= CMD_VIEW_FIRST && cmd <= CMD_VIEW_FIRST + 2) SetMode(cmd - CMD_VIEW_FIRST + 1);
+        if (cmd >= CMD_VIEW_FIRST && cmd <= CMD_VIEW_LAST && (cmd < CMD_VIEW_LAST || HasRemote())) SetMode(cmd - CMD_VIEW_FIRST + 1);
         if (cmd >= CMD_LANG_AUTO && cmd <= CMD_LANG_LAST)
             SaveLanguage(cmd == CMD_LANG_AUTO ? "auto" : twinport_i18n::kLanguages[cmd - CMD_LANG_FIRST].code);
         break;
