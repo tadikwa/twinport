@@ -5,17 +5,17 @@
 <p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.5</b></p>
 
 <p align="center">
-  <a href="https://github.com/tadikwa/twinport/releases/download/v0.8.0-alpha1/TwinPort-0.8.0-alpha1-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.8.0 Alpha 1 (Windows x64, 9.7 MB)" width="420"></a><br>
-  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.8.0-alpha1">Release notes, sources and SHA-256</a></sub>
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.8.0-alpha2/TwinPort-0.8.0-alpha2-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.8.0 Alpha 2 (Windows x64, 9.7 MB)" width="420"></a><br>
+  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.8.0-alpha2">Release notes, sources and SHA-256</a></sub>
 </p>
 
 ## Install
 
 1. Extract the `TwinPort` folder next to `vodka.exe`.
-2. Open `TwinPort\TwinPort.exe`, click **Play**, then **Play** in VODKA.
+2. Open `TwinPort\TwinPort.exe`, choose the mode (**Solo**, **Co-op - shared camera** or **Co-op - split screen (2 players)**), click **Play**, then **Play** in VODKA. TwinPort remembers the mode.
 3. Players 2, 3 and 4 press **START** in game.
 
-New in 0.8.0 Alpha 1, Independent Views: two players, two cameras. In TwinPort's Options menu, choose **split top and bottom**: player 1 on top, player 2 below, on one screen. Each player gets their own HUD and markers. It is an alpha: about 15 to 20 images per second in each view, tested on one PC only. Side by side and TwinPort Remote (player 2 on another PC) wait for Alpha 2. The shared camera stays the default, with Smart Combat (0.7.0) unchanged. Full list: [CHANGELOG.md](CHANGELOG.md).
+New in 0.8.0, Independent Views: two players, two cameras. In TwinPort's main window, choose **Co-op - split screen (2 players)**: as soon as player 2 presses START, player 1 is on top and player 2 below, on one screen. Each player gets their own HUD and markers. It is an alpha: about 15 to 20 images per second in each view, tested on one PC only. Alpha 2 puts the three modes in the main window and remembers the choice. Side by side and TwinPort Remote (player 2 on another PC) come in a later version. The shared camera stays the default, with Smart Combat (0.7.0) unchanged. Full list: [CHANGELOG.md](CHANGELOG.md).
 
 You need VODKA 0.7.5 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
@@ -51,7 +51,7 @@ You need VODKA 0.7.5 and one controller per player. TwinPort is not code-signed:
 | Other VODKA versions | Refused |
 | Kerosene (**Load external mods**) | Loads once the game is on screen when the box is ticked; not fully verified yet |
 | Split top and bottom (two players, one screen) | Tested in game on one PC (automated runs): picture stability, HUD and markers of each player |
-| Split side by side, TwinPort Remote | Not in Alpha 1: waiting for Alpha 2 |
+| Split side by side, TwinPort Remote | Not in 0.8.0 Alpha 2: later version |
 | Parsec | Not tested yet |
 
 Known limitations:

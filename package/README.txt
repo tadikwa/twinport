@@ -1,4 +1,4 @@
-TwinPort 0.8.0 Alpha 1 - Independent Views - local co-op for GTA VI on VODKA
+TwinPort 0.8.0 Alpha 2 - Independent Views - local co-op for GTA VI on VODKA
 ===========================================================================
 
 ALPHA: the split view (two players, two cameras on one screen) is new and
@@ -6,8 +6,14 @@ tested on one PC only. Classic co-op (one shared camera, up to four
 players) is unchanged.
 
 1. Unzip this TwinPort folder into your VODKA folder (the one with vodka.exe).
-2. Open TwinPort\TwinPort.exe and click Play, then click Play in VODKA.
+2. Open TwinPort\TwinPort.exe, choose the mode, click Play, then click
+   Play in VODKA:
+     Solo                                the original VODKA, no co-op
+     Co-op - shared camera               classic co-op, up to four players
+     Co-op - split screen (2 players)    player 1 on top, player 2 below
+   TwinPort remembers the mode for the next time.
 3. In game, players 2, 3 and 4 press START on their controller to join.
+   In split screen, the screen splits as soon as player 2 presses START.
 
 TwinPort is not code-signed: if Windows SmartScreen warns, click
 "More info" then "Run anyway".
@@ -25,18 +31,17 @@ THIRD_PARTY_NOTICES.md. SHA-256:
 4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7
 
 Split view (alpha, two players)
-- Before Play, in Co-op mode, choose the view in TwinPort's Options menu:
-    View: shared camera        classic co-op, one camera (default)
-    View: split top and bottom player 1 on top, player 2 below
+- Before Play, choose Co-op - split screen (2 players) in TwinPort's main
+  window. In game, player 2 presses START: the screen splits at once.
 - Each player has their own HUD: player 1 keeps the game's minimap;
   player 2 gets their own badge, weapon and marker arrows, computed from
   their own camera (a marker is hidden rather than drawn at a wrong place).
 - The two views render one after the other: expect about 15 to 20 images
   per second in each view, less with ray tracing on. Ray tracing stays as
   you set it in VODKA.
-- Choose View: shared camera again to go back to classic co-op.
+- Choose Co-op - shared camera again to go back to classic co-op.
 - Side by side and TwinPort Remote (player 2 on another PC) are not in this
-  alpha: they come with Alpha 2.
+  alpha: they come with a later version.
 
 Controllers
 - One controller per player, up to four. Player 1 plays with the first

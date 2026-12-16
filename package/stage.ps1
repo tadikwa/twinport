@@ -10,7 +10,7 @@ param(
     [Parameter(Mandatory = $true)][string]$NativeTable,
     [Parameter(Mandatory = $true)][string]$LauncherExe,
     # TwinPortClient.exe (labs\remote\build.ps1): the Remote client, started with --host by TwinPort.exe.
-    # Left out of 0.8.0 Alpha 1 (Remote waits for Alpha 2): omit it and no remote folder is shipped.
+    # Left out of 0.8.0 (Remote waits for a later version): omit it and no remote folder is shipped.
     [string]$RemoteExe
 )
 . "$PSScriptRoot\common.ps1"

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 Alpha 2
+
+A corrective alpha: the split screen was only in the Options menu, and hard to find. Only TwinPort.exe, its README and its language files change; `vodka-coop.exe`, `shvi_core.dll`, the plugin and the NativeDB table are the Alpha 1 files.
+
+- The three modes are in TwinPort's main window: **Solo**, **Co-op - shared camera** and **Co-op - split screen (2 players)**. Choose one, click Play, and that is all. In split screen, the screen splits as soon as player 2 presses START.
+- TwinPort remembers the mode between launches, Solo included (before, it always opened in Co-op).
+- The Options menu lists the same three modes.
+
 ## 0.8.0 Alpha 1 "Independent Views"
 
 An alpha: the split view is tested on one PC. It runs on VODKA 0.7.5 only. Classic co-op and Smart Combat (0.7.0) are unchanged. `vodka-coop.exe` is rebuilt with the views (build ID `0.8.0-alpha1-twinport+vodka.0.7.5`), and `shvi_core.dll`, the plugin and TwinPort.exe change.

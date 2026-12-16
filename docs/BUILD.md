@@ -1,8 +1,8 @@
-# Building TwinPort 0.8.0 Alpha 1 from source
+# Building TwinPort 0.8.0 Alpha 2 from source
 
-`TwinPort-0.8.0-alpha1-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.8.0-alpha1-win64.zip`:
+`TwinPort-0.8.0-alpha2-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.8.0-alpha2-win64.zip`:
 
-TwinPort 0.8.0 Alpha 1 rebuilds the VODKA core for VODKA 0.7.5 (build ID `0.8.0-alpha1-twinport+vodka.0.7.5`, with the independent views and the NVENC encoder of TwinPort Remote), `shvi_core.dll` (camera bridge of the views), the in-game plugin and the launcher. The Remote sources (`labs/remote/`) are included, but TwinPort Remote and its client are not part of the Alpha 1 download.
+TwinPort 0.8.0 Alpha 1 rebuilt the VODKA core for VODKA 0.7.5 (build ID `0.8.0-alpha1-twinport+vodka.0.7.5`, with the independent views and the NVENC encoder of TwinPort Remote), `shvi_core.dll` (camera bridge of the views), the in-game plugin and the launcher. The Remote sources (`labs/remote/`) are included, but TwinPort Remote and its client are not part of the download. Alpha 2 rebuilds only the launcher (TwinPort.exe); the other binaries are the Alpha 1 ones, built from the same sources.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
@@ -64,7 +64,7 @@ ctest --test-dir "$root/out/plugin" --output-on-failure --no-tests=error
 powershell -ExecutionPolicy Bypass -File tools\build-launcher.ps1
 ```
 
-The Remote client (not shipped in Alpha 1): in a Python 3.14 virtual environment, `pip install aiortc==1.17.2 av==19.1.0 aiohttp==3.14.5 zeroconf==0.154.1 cryptography==51.0.1 spake2==0.9` (their pinned dependencies are listed in THIRD_PARTY_NOTICES.md), then, with PyInstaller 6.22.0 in the Python that runs it:
+The Remote client (not shipped in 0.8.0): in a Python 3.14 virtual environment, `pip install aiortc==1.17.2 av==19.1.0 aiohttp==3.14.5 zeroconf==0.154.1 cryptography==51.0.1 spake2==0.9` (their pinned dependencies are listed in THIRD_PARTY_NOTICES.md), then, with PyInstaller 6.22.0 in the Python that runs it:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File labs\remote\build.ps1 -Destination out\remote -SitePackages <venv>\Lib\site-packages

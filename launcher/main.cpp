@@ -20,7 +20,7 @@
 #include "art.h"
 #include "../plugin/twinport_i18n.h"
 
-#define VERSION_TEXT L"0.8.0 Alpha 1"
+#define VERSION_TEXT L"0.8.0 Alpha 2"
 static const int W = 676, H = 470;
 
 // ---------------------------------------------------------------- colors and fonts
@@ -86,8 +86,12 @@ static unsigned g_seed = 0x5EED1234;
 
 enum {
     ID_NONE, ID_MIN, ID_MAX, ID_CLOSE, ID_MENU0, ID_MENU1, ID_MENU2, ID_MENU3,
-    ID_SOLO, ID_COOP, ID_MODS_CHECK, ID_RUNTIME, ID_PROFILE, ID_PLAY, ID_MODS, ID_SETUP, ID_EXIT, ID_CONSOLE, ID_PADS,
+    ID_SOLO, ID_COOP, ID_SPLIT, ID_MODS_CHECK, ID_RUNTIME, ID_PROFILE, ID_PLAY, ID_MODS, ID_SETUP, ID_EXIT, ID_CONSOLE, ID_PADS,
 };
+// The three modes, the radio buttons ID_SOLO, ID_COOP and ID_SPLIT: 0 Solo, 1 co-op with the shared camera,
+// 2 co-op split top and bottom. Solo or co-op is kept in launcher-mode.txt, the co-op view in twinport-second-view.cfg.
+static int Mode() { return !g_coop ? 0 : g_view == 1 ? 2 : 1; }
+static std::wstring ModeName(int mode);
 enum {
     CMD_PLAY = 100, CMD_OPEN_MODS, CMD_SETUP, CMD_EXIT, CMD_OPEN_VODKA, CMD_OPEN_COOP, CMD_OPEN_LOGS,
     CMD_SOLO, CMD_COOP, CMD_TOGGLE_MODS, CMD_VERIFY, CMD_REFRESH, CMD_UNINSTALL, CMD_README, CMD_ABOUT, CMD_CONTROLLERS,
@@ -101,12 +105,12 @@ struct Ctl { int id; RECT rc; };
 static const Ctl CTLS[] = {
     {ID_MIN, {586, 6, 610, 26}}, {ID_MAX, {612, 6, 636, 26}}, {ID_CLOSE, {642, 6, 666, 26}},
     {ID_MENU0, {8, 34, 50, 54}}, {ID_MENU1, {54, 34, 122, 54}}, {ID_MENU2, {126, 34, 178, 54}}, {ID_MENU3, {182, 34, 228, 54}},
-    {ID_SOLO, {36, 94, 140, 112}}, {ID_COOP, {36, 119, 140, 137}}, {ID_MODS_CHECK, {24, 160, 220, 178}},
+    {ID_SOLO, {36, 89, 282, 107}}, {ID_COOP, {36, 108, 282, 126}}, {ID_SPLIT, {36, 127, 282, 145}}, {ID_MODS_CHECK, {24, 160, 220, 178}},
     {ID_RUNTIME, {130, 190, 285, 212}}, {ID_PROFILE, {130, 216, 285, 238}}, {ID_PADS, {102, 316, 285, 338}},
     {ID_PLAY, {21, 362, 176, 415}}, {ID_MODS, {192, 362, 337, 415}}, {ID_SETUP, {352, 362, 499, 415}}, {ID_EXIT, {514, 362, 657, 415}},
     {ID_CONSOLE, {302, 199, 659, 335}},
 };
-static const int FOCUS_ORDER[] = {ID_SOLO, ID_COOP, ID_MODS_CHECK, ID_RUNTIME, ID_PROFILE, ID_PADS, ID_PLAY, ID_MODS, ID_SETUP, ID_EXIT};
+static const int FOCUS_ORDER[] = {ID_SOLO, ID_COOP, ID_SPLIT, ID_MODS_CHECK, ID_RUNTIME, ID_PROFILE, ID_PADS, ID_PLAY, ID_MODS, ID_SETUP, ID_EXIT};
 static std::wstring MenuName(int i);
 static RECT g_menuRects[4];  // sized to the translated names by LoadLanguage
 static const RECT BANNER = {300, 71, 660, 190};
@@ -126,7 +130,9 @@ static std::wstring St(const wchar_t *key) {
 }
 static bool Enabled(int id) {
     if (id == ID_MAX) return false;
-    if (g_busy && (id == ID_PLAY || id == ID_SETUP || id == ID_SOLO || id == ID_COOP || id == ID_MODS_CHECK)) return false;
+    if (g_busy && (id == ID_PLAY || id == ID_SETUP || id == ID_MODS_CHECK)) return false;
+    // The plugin reads the view when the game starts: the mode changes only while the game is closed.
+    if (id >= ID_SOLO && id <= ID_SPLIT) return !g_busy && !g_gameRunning;
     if (id == ID_MODS_CHECK) return g_coop;
     if (id == ID_PLAY) return g_statusLoaded && !g_gameRunning && St(L"vodkaDir").size() &&
                               (!g_coop || St(L"coopReady") == L"yes");
@@ -446,15 +452,15 @@ static void PaintMain(HDC dc) {
     SIZE ms; SelectObject(dc, fUiBold); GetTextExtentPoint32W(dc, modeTitle.c_str(), (int)modeTitle.size(), &ms);
     Fill(dc, 24, 72, std::min(270, std::max(70, 30 + (int)ms.cx)), 92, C_FACE);
     Text(dc, modeTitle, RECT{27, 72, 270, 92}, fUiBold, C_BLACK, DT_VCENTER | DT_SINGLELINE);
-    for (int id : {ID_SOLO, ID_COOP}) {
+    for (int id : {ID_SOLO, ID_COOP, ID_SPLIT}) {
         RECT r = CtlRect(id);
-        bool on = (id == ID_COOP) == g_coop, en = Enabled(id);
+        bool on = id - ID_SOLO == Mode(), en = Enabled(id);
         int y = (r.top + r.bottom) / 2 - 6;
         Art(dc, RADIO, 12, r.left + 2, y, 1);
         if (on) Art(dc, RADIO_DOT, 4, r.left + 6, y + 4, 1);
         RECT t{r.left + 24, r.top, r.right, r.bottom};
-        const std::wstring label = id == ID_SOLO ? T("launcher.solo", "Solo") : T("launcher.coop", "Co-op");
-        if (en) Text(dc, label, t, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE); else GrayText(dc, label, t, fUi, DT_VCENTER | DT_SINGLELINE);
+        const std::wstring label = ModeName(id - ID_SOLO);
+        if (en) Text(dc, label, t, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS); else GrayText(dc, label, t, fUi, DT_VCENTER | DT_SINGLELINE);
         if (g_focus == id) { SIZE s; SelectObject(dc, fUi); GetTextExtentPoint32W(dc, label.c_str(), (int)label.size(), &s); FocusRect(dc, RECT{t.left - 2, t.top, t.left + s.cx + 3, t.bottom}); }
     }
     // external mods check box
@@ -619,17 +625,15 @@ static void OpenMenu(int i) {
                  {T("launcher.exit", "Exit"), CMD_EXIT, false, false, false}};
         break;
     case 1:
-        items = {{T("launcher.solo", "Solo"), CMD_SOLO, !g_coop, g_busy, false},
-                 {T("launcher.coop", "Co-op"), CMD_COOP, g_coop, g_busy, false},
-                 {L"", 0, false, false, true},
-                 {T("launcher.external_mods", "Load external mods"), CMD_TOGGLE_MODS, g_mods, g_busy || !g_coop, false},
-                 {L"", 0, false, false, true}};
         {
-            // The plugin reads the view at start: it changes only while the game is closed.
-            bool fixed = g_busy || !g_coop || g_gameRunning;
-            // Alpha 1 ships the shared camera and the top and bottom split; side by side and Remote wait for Alpha 2.
-            for (int k = 0; k < 2; k++) items.push_back({ViewName(k), CMD_VIEW_FIRST + k, g_view == k, fixed, false});
-            items.push_back({L"", 0, false, false, true});
+            // The same three modes as the main window. Side by side and Remote stay in Labs.
+            bool fixed = !Enabled(ID_SOLO);
+            items = {{ModeName(0), CMD_SOLO, Mode() == 0, fixed, false},
+                     {ModeName(1), CMD_VIEW_FIRST, Mode() == 1, fixed, false},
+                     {ModeName(2), CMD_VIEW_FIRST + 1, Mode() == 2, fixed, false},
+                     {L"", 0, false, false, true},
+                     {T("launcher.external_mods", "Load external mods"), CMD_TOGGLE_MODS, g_mods, g_busy || !g_coop, false},
+                     {L"", 0, false, false, true}};
             items.push_back({T("launcher.menu.language_auto", "Language: automatic"), CMD_LANG_AUTO, g_langChoice == "auto", false, false});
         }
         for (int k = 0; k < 8; k++)  // each language in its own name, so anyone can find theirs
@@ -1427,29 +1431,47 @@ static std::wstring ViewName(int view) {
     default: return T("launcher.view.shared", "View: shared camera");
     }
 }
+static std::wstring ModeName(int mode) {
+    switch (mode) {
+    case 1: return T("launcher.mode.shared", "Co-op - shared camera");
+    case 2: return T("launcher.mode.split", "Co-op - split screen (2 players)");
+    default: return T("launcher.solo", "Solo");
+    }
+}
 static std::wstring ViewFile() { return g_pkg + L"\\twinport-second-view.cfg"; }
-static void SaveView(int view);
-static void ReadView() {
+static std::wstring ModeFile() { return g_pkg + L"\\launcher-mode.txt"; }
+// Written whole or not at all: a temporary file renamed over the old one.
+static bool WriteSmall(const std::wstring &path, const char *text) {
+    std::wstring tmp = path + L".tmp";
+    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD n = 0, size = (DWORD)strlen(text);
+    bool ok = f != INVALID_HANDLE_VALUE && WriteFile(f, text, size, &n, nullptr) && n == size;
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    ok = ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (!ok) DeleteFileW(tmp.c_str());
+    return ok;
+}
+static bool SaveView(int view) {
+    bool ok = VIEW_CFG[view] ? WriteSmall(ViewFile(), VIEW_CFG[view])
+                             : DeleteFileW(ViewFile().c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
+    if (!ok) { Log(L"[!!] " + T("launcher.log.view_failed", "Could not save the view"), C_TERM_ERR); return false; }
+    g_view = view;
+    Log(L"[OK] " + ViewName(view));
+    return true;
+}
+// The mode chosen last, read when TwinPort opens. Without launcher-mode.txt (TwinPort 0.8.0 Alpha 1 and older): co-op.
+static void ReadMode() {
     std::string text = ReadSmall(ViewFile());
     g_view = text.empty() ? 0 : text.find("viewer") != std::string::npos ? 3 : text.find("side-by-side") != std::string::npos ? 2 : 1;
     if (g_view > 1) SaveView(1);  // a view kept from an earlier build that this one no longer offers
+    g_coop = ReadSmall(ModeFile()).compare(0, 4, "solo") != 0;
 }
-static void SaveView(int view) {
-    bool ok;
-    if (!VIEW_CFG[view]) {
-        ok = DeleteFileW(ViewFile().c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
-    } else {
-        std::wstring tmp = ViewFile() + L".tmp";
-        HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-        DWORD n = 0, size = (DWORD)strlen(VIEW_CFG[view]);
-        ok = f != INVALID_HANDLE_VALUE && WriteFile(f, VIEW_CFG[view], size, &n, nullptr) && n == size;
-        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-        ok = ok && MoveFileExW(tmp.c_str(), ViewFile().c_str(), MOVEFILE_REPLACE_EXISTING);
-        if (!ok) DeleteFileW(tmp.c_str());
-    }
-    if (!ok) { Log(L"[!!] " + T("launcher.log.view_failed", "Could not save the view"), C_TERM_ERR); return; }
-    g_view = view;
-    Log(L"[OK] " + ViewName(view));
+static void SetMode(int mode) {
+    if (!Enabled(ID_SOLO) || mode == Mode()) return;
+    if (mode > 0 && !SaveView(mode - 1)) return;
+    if (!WriteSmall(ModeFile(), mode ? "coop\n" : "solo\n")) { Log(L"[!!] " + T("launcher.log.mode_failed", "Could not save the mode"), C_TERM_ERR); return; }
+    g_coop = mode > 0;
+    if (!mode) Log(L"[OK] " + ModeName(0));
 }
 static std::wstring RemoteState() { return g_pkg + L"\\remote-host"; }
 // The host runs only while the game does, in a job closed with this launcher: no process is left behind.
@@ -1586,7 +1608,10 @@ static void Command(int cmd) {
     switch (cmd) {
     case CMD_PLAY:
         if (!Enabled(ID_PLAY)) return;
-        Log(g_coop ? (g_mods ? L"> " + T("launcher.log.coop_mods", "Co-op with external mods") : L"> " + T("launcher.coop", "Co-op")) : L"> " + T("launcher.solo", "Solo"));
+        Log(L"> " + ModeName(Mode()));
+        if (g_coop && g_mods) Log(L"> " + T("launcher.log.coop_mods", "Co-op with external mods"));
+        // The view file is written again right before the game starts, where the plugin reads it.
+        if (g_coop && !SaveView(g_view)) return;
         if (g_coop && g_pads >= 0 && g_pads < 2)
             Log(L"[!!] " + TF("launcher.log.one_pad", "{0} controller: players 2 to 4 can join later (Parsec too)", {std::to_wstring(g_pads)}), C_TERM_WARN);
         g_task = TASK_PLAY;
@@ -1599,8 +1624,8 @@ static void Command(int cmd) {
     case CMD_OPEN_VODKA: OpenPath(St(L"vodkaDir")); break;
     case CMD_OPEN_COOP: OpenPath(g_pkg); break;
     case CMD_OPEN_LOGS: OpenPath(St(L"logsDir")); break;
-    case CMD_SOLO: g_coop = false; break;
-    case CMD_COOP: g_coop = true; break;
+    case CMD_SOLO: SetMode(0); break;
+    case CMD_COOP: SetMode(g_view == 1 ? 2 : 1); break;  // co-op with the view chosen last
     case CMD_TOGGLE_MODS: if (g_coop) g_mods = !g_mods; break;
     case CMD_INVITE: CopyInvitation(); break;
     case CMD_REFRESH: if (!g_busy) Refresh(); break;
@@ -1622,7 +1647,7 @@ static void Command(int cmd) {
     case CMD_ABOUT: ShowAbout(); break;
     case CMD_CONTROLLERS: ShowControllers(); break;
     default:
-        if (cmd >= CMD_VIEW_FIRST && cmd <= CMD_VIEW_FIRST + 1 && g_coop && !g_busy && !g_gameRunning) SaveView(cmd - CMD_VIEW_FIRST);
+        if (cmd >= CMD_VIEW_FIRST && cmd <= CMD_VIEW_FIRST + 1) SetMode(cmd - CMD_VIEW_FIRST + 1);
         if (cmd >= CMD_LANG_AUTO && cmd <= CMD_LANG_LAST)
             SaveLanguage(cmd == CMD_LANG_AUTO ? "auto" : twinport_i18n::kLanguages[cmd - CMD_LANG_FIRST].code);
         break;
@@ -1633,8 +1658,7 @@ static void Activate(int id) {
     switch (id) {
     case ID_MIN: ShowWindow(g_main, SW_MINIMIZE); break;
     case ID_CLOSE: case ID_EXIT: Command(CMD_EXIT); break;
-    case ID_SOLO: if (Enabled(id)) g_coop = false; break;
-    case ID_COOP: if (Enabled(id)) g_coop = true; break;
+    case ID_SOLO: case ID_COOP: case ID_SPLIT: SetMode(id - ID_SOLO); break;
     case ID_MODS_CHECK: if (Enabled(id)) g_mods = !g_mods; break;
     case ID_RUNTIME: case ID_PROFILE: OpenCombo(id); break;
     case ID_PLAY: Command(CMD_PLAY); break;
@@ -1665,7 +1689,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetTimer(h, 2, 530, nullptr);  // console cursor
         SetTimer(h, 3, 500, nullptr);  // controllers
         SetTimer(h, 4, 1500, nullptr); // game and launcher processes
-        ReadView();
+        ReadMode();
         PollPads();
         PollProcesses();
         Refresh();
@@ -1740,8 +1764,9 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (w == VK_TAB) MoveFocus(GetKeyState(VK_SHIFT) < 0 ? -1 : 1);
         else if (w == VK_ESCAPE) Command(CMD_EXIT);
-        else if ((w == VK_DOWN || w == VK_UP) && (g_focus == ID_SOLO || g_focus == ID_COOP) && !g_busy) {
-            g_coop = !g_coop; g_focus = g_coop ? ID_COOP : ID_SOLO;
+        else if ((w == VK_DOWN || w == VK_UP) && g_focus >= ID_SOLO && g_focus <= ID_SPLIT && Enabled(ID_SOLO)) {
+            g_focus = ID_SOLO + (g_focus - ID_SOLO + (w == VK_DOWN ? 1 : 2)) % 3;
+            SetMode(g_focus - ID_SOLO);
         } else if (w == VK_DOWN && (g_focus == ID_RUNTIME || g_focus == ID_PROFILE)) OpenCombo(g_focus);
         else if (w == VK_SPACE) Activate(g_focus);
         else if (w == VK_RETURN) Activate(g_focus == ID_MODS || g_focus == ID_SETUP || g_focus == ID_EXIT ? g_focus : ID_PLAY);
