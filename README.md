@@ -5,8 +5,8 @@
 <p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.5</b></p>
 
 <p align="center">
-  <a href="https://github.com/tadikwa/twinport/releases/download/v0.8.0-alpha1/TwinPort-0.8.0-alpha1-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.8.0 Alpha 1 (Windows x64, 62.2 MB)" width="420"></a><br>
-  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.8.0-alpha1">Release notes, portable Remote client, sources and SHA-256</a></sub>
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.8.0-alpha1/TwinPort-0.8.0-alpha1-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.8.0 Alpha 1 (Windows x64, 9.8 MB)" width="420"></a><br>
+  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.8.0-alpha1">Release notes, sources and SHA-256</a></sub>
 </p>
 
 ## Install
@@ -15,7 +15,7 @@
 2. Open `TwinPort\TwinPort.exe`, click **Play**, then **Play** in VODKA.
 3. Players 2, 3 and 4 press **START** in game.
 
-New in 0.8.0 Alpha 1, Independent Views: two players, two cameras. In TwinPort's Options menu, choose **split top and bottom** or **split side by side** on one screen, or **Remote** to put player 2 on another Windows PC of the same network with the portable `TwinPortClient.exe` (no install, no account; an invitation pairs the PC once). Each player gets their own HUD and markers. It is an alpha: about 15 to 20 images per second in each view, tested on one PC only. The shared camera stays the default, with Smart Combat (0.7.0) unchanged. Full list: [CHANGELOG.md](CHANGELOG.md).
+New in 0.8.0 Alpha 1, Independent Views: two players, two cameras. In TwinPort's Options menu, choose **split top and bottom**: player 1 on top, player 2 below, on one screen. Each player gets their own HUD and markers. It is an alpha: about 15 to 20 images per second in each view, tested on one PC only. Side by side and TwinPort Remote (player 2 on another PC) wait for Alpha 2. The shared camera stays the default, with Smart Combat (0.7.0) unchanged. Full list: [CHANGELOG.md](CHANGELOG.md).
 
 You need VODKA 0.7.5 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
@@ -50,8 +50,8 @@ You need VODKA 0.7.5 and one controller per player. TwinPort is not code-signed:
 | A real install on VODKA 0.7.5 | 0.7.0 played with physical controllers and confirmed by the author before release |
 | Other VODKA versions | Refused |
 | Kerosene (**Load external mods**) | Loads once the game is on screen when the box is ticked; not fully verified yet |
-| Split views (two players, one screen) | Tested in game on one PC (automated runs): picture stability, HUD and markers of each player |
-| TwinPort Remote | Tested in game with the client on the same PC (automated runs), including disconnect and reconnect; not yet on two PCs |
+| Split top and bottom (two players, one screen) | Tested in game on one PC (automated runs): picture stability, HUD and markers of each player |
+| Split side by side, TwinPort Remote | Not in Alpha 1: waiting for Alpha 2 |
 | Parsec | Not tested yet |
 
 Known limitations:

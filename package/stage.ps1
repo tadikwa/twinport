@@ -10,7 +10,8 @@ param(
     [Parameter(Mandatory = $true)][string]$NativeTable,
     [Parameter(Mandatory = $true)][string]$LauncherExe,
     # TwinPortClient.exe (labs\remote\build.ps1): the Remote client, started with --host by TwinPort.exe.
-    [Parameter(Mandatory = $true)][string]$RemoteExe
+    # Left out of 0.8.0 Alpha 1 (Remote waits for Alpha 2): omit it and no remote folder is shipped.
+    [string]$RemoteExe
 )
 . "$PSScriptRoot\common.ps1"
 
@@ -44,8 +45,8 @@ $files = [ordered]@{
     'vodka-coop.exe' = $HostExe
     'shvi/shvi_core.dll' = $CoreDll
     'shvi/plugins/story_probe.asi' = $PluginAsi
-    'remote/TwinPortClient.exe' = $RemoteExe
 }
+if ($RemoteExe) { $files['remote/TwinPortClient.exe'] = $RemoteExe }
 # The unmodified NativeDB table of ScriptHook VI (CC BY 4.0, see THIRD_PARTY_NOTICES.md).
 Assert-Digest $NativeTable '4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7'
 $files['shvi/natives/1794606036.json'] = $NativeTable

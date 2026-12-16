@@ -500,7 +500,7 @@ static void PaintMain(HDC dc) {
     Frame(dc, RECT{496, 442, 671, 465}, C_SHADOW, C_WHITE);
     Text(dc, TF("launcher.statusbar", "Build {0}     Portable mode supported", {VERSION_TEXT}), RECT{12, 442, 490, 465}, fSmall, C_BLACK, DT_VCENTER | DT_SINGLELINE);
     std::wstring core = St(L"mode");
-    core = core == L"Coop" ? T("launcher.core.coop", "Core: Co-op") : core == L"Solo" ? T("launcher.core.solo", "Core: Solo") : core.empty() ? L"" : T("launcher.core.other", "Core: other");
+    core = core == L"Coop" ? T("launcher.core.coop", "Active mode: Co-op") : core == L"Solo" ? T("launcher.core.solo", "Active mode: Solo") : core.empty() ? L"" : T("launcher.core.other", "Active mode: other");
     Text(dc, core, RECT{503, 442, 650, 465}, fSmall, C_BLACK, DT_VCENTER | DT_SINGLELINE);
     for (int i = 0; i < 3; i++)  // size grip: three white/gray diagonal pairs, as in Windows 95
         for (int k = 0; k < 12 - i * 4; k++) {
@@ -627,8 +627,8 @@ static void OpenMenu(int i) {
         {
             // The plugin reads the view at start: it changes only while the game is closed.
             bool fixed = g_busy || !g_coop || g_gameRunning;
-            for (int k = 0; k < 4; k++) items.push_back({ViewName(k), CMD_VIEW_FIRST + k, g_view == k, fixed, false});
-            items.push_back({T("launcher.view.invite", "Copy the Remote invitation"), CMD_INVITE, false, !g_remoteHost, false});
+            // Alpha 1 ships the shared camera and the top and bottom split; side by side and Remote wait for Alpha 2.
+            for (int k = 0; k < 2; k++) items.push_back({ViewName(k), CMD_VIEW_FIRST + k, g_view == k, fixed, false});
             items.push_back({L"", 0, false, false, true});
             items.push_back({T("launcher.menu.language_auto", "Language: automatic"), CMD_LANG_AUTO, g_langChoice == "auto", false, false});
         }
@@ -650,8 +650,9 @@ static void OpenMenu(int i) {
         break;
     }
     RECT r = CtlRect(ID_MENU0 + i);
-    g_menuOpen = i;
     OpenPopup(items, r.left, r.bottom, i == 1 ? 230 : 150, ID_MENU0 + i);
+    g_menuOpen = i;  // after OpenPopup: closing the previous menu resets it (slides past the first one were lost)
+    InvalidateRect(g_main, nullptr, FALSE);
 }
 static void OpenCombo(int id) {
     std::vector<Item> items;
@@ -676,6 +677,12 @@ static LRESULT CALLBACK PopupProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_PAINT: Present(h, g_popupW, g_popupH, PaintPopup); return 0;
     case WM_MOUSEMOVE: {
+        // Windows also sends WM_MOUSEMOVE when a popup appears under a still cursor: only a real
+        // move may change the menu or the item, or the arrow keys get undone (as in Windows menus).
+        static DWORD lastPos = 0xFFFFFFFF;
+        DWORD pos = GetMessagePos();
+        if (pos == lastPos) return 0;
+        lastPos = pos;
         POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
         int s = ItemAt(p);
         if (s != g_sel && (s < 0 || !g_items[s].disabled)) { g_sel = s; InvalidateRect(h, nullptr, FALSE); }
@@ -696,7 +703,15 @@ static LRESULT CALLBACK PopupProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: {
         POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
-        if (p.x < 0 || p.y < 0 || p.x >= g_popupW || p.y >= g_popupH) ClosePopup();
+        if (p.x < 0 || p.y < 0 || p.x >= g_popupW || p.y >= g_popupH) {
+            // As in Windows menus: a click on another menu title opens it, anywhere else closes.
+            POINT q{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            MapWindowPoints(h, g_main, &q, 1);
+            q.x /= g_scale; q.y /= g_scale;
+            int hit = HitTest(q);
+            if (m == WM_LBUTTONDOWN && g_menuOpen >= 0 && hit >= ID_MENU0 && hit <= ID_MENU3 && hit - ID_MENU0 != g_menuOpen) OpenMenu(hit - ID_MENU0);
+            else ClosePopup();
+        }
         return 0;
     }
     case WM_CAPTURECHANGED:
@@ -1413,9 +1428,11 @@ static std::wstring ViewName(int view) {
     }
 }
 static std::wstring ViewFile() { return g_pkg + L"\\twinport-second-view.cfg"; }
+static void SaveView(int view);
 static void ReadView() {
     std::string text = ReadSmall(ViewFile());
     g_view = text.empty() ? 0 : text.find("viewer") != std::string::npos ? 3 : text.find("side-by-side") != std::string::npos ? 2 : 1;
+    if (g_view > 1) SaveView(1);  // a view kept from an earlier build that this one no longer offers
 }
 static void SaveView(int view) {
     bool ok;
@@ -1496,14 +1513,27 @@ static void CopyInvitation() {
            : L"[!!] " + T("launcher.log.invite_failed", "No invitation from TwinPort Remote"), ok ? C_TERM : C_TERM_ERR);
 }
 
+// A visible window of the VODKA launcher bigger than its 6x6 single-instance helper: it shows only once its page loaded.
+static bool LauncherWindowShown(DWORD pid) {
+    struct Find { DWORD pid; bool shown; } f{pid, false};
+    EnumWindows([](HWND w, LPARAM l) -> BOOL {
+        auto *f = (Find *)l;
+        DWORD p = 0; RECT r{};
+        GetWindowThreadProcessId(w, &p);
+        if (p == f->pid && IsWindowVisible(w) && GetWindowRect(w, &r) && r.right - r.left > 100) f->shown = true;
+        return !f->shown;
+    }, (LPARAM)&f);
+    return f.shown;
+}
 static void PollProcesses() {
     bool game = false, launcher = false;
+    DWORD launcherPid = 0;
     std::wstring which;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     PROCESSENTRY32W e{sizeof e};
     for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
         if (!_wcsicmp(e.szExeFile, L"vodka-coop.exe") || !_wcsicmp(e.szExeFile, L"vodka.exe")) { game = true; which = e.szExeFile; }
-        if (!_wcsicmp(e.szExeFile, L"vodka-launcher.exe")) launcher = true;
+        if (!_wcsicmp(e.szExeFile, L"vodka-launcher.exe")) { launcher = true; launcherPid = e.th32ProcessID; }
     }
     CloseHandle(snap);
     // The VODKA launcher starts the core briefly to check it: only a process seen twice in a row is the game.
@@ -1517,6 +1547,12 @@ static void PollProcesses() {
         if (game && g_coop && g_view == 3) StartRemoteHost();
         if (!game) StopRemoteHost();
     }
+    // After Play, a VODKA launcher whose window never appears (seen once after a WebView2 update) is said, not hidden.
+    static int hiddenPolls = 0;
+    if (g_playRequested && launcher && !game && !LauncherWindowShown(launcherPid)) {
+        if (++hiddenPolls == 14)  // about 20 s
+            Log(L"[!!] " + T("launcher.log.launcher_hidden", "The VODKA launcher window did not appear: end vodka-launcher.exe in the Task Manager, then click Play again"), C_TERM_ERR);
+    } else hiddenPolls = 0;
     if (game != g_gameRunning || launcher != g_launcherRunning) InvalidateRect(g_main, nullptr, FALSE);
     g_gameRunning = game;
     g_launcherRunning = launcher;
@@ -1586,7 +1622,7 @@ static void Command(int cmd) {
     case CMD_ABOUT: ShowAbout(); break;
     case CMD_CONTROLLERS: ShowControllers(); break;
     default:
-        if (cmd >= CMD_VIEW_FIRST && cmd <= CMD_VIEW_LAST && g_coop && !g_busy && !g_gameRunning) SaveView(cmd - CMD_VIEW_FIRST);
+        if (cmd >= CMD_VIEW_FIRST && cmd <= CMD_VIEW_FIRST + 1 && g_coop && !g_busy && !g_gameRunning) SaveView(cmd - CMD_VIEW_FIRST);
         if (cmd >= CMD_LANG_AUTO && cmd <= CMD_LANG_LAST)
             SaveLanguage(cmd == CMD_LANG_AUTO ? "auto" : twinport_i18n::kLanguages[cmd - CMD_LANG_FIRST].code);
         break;

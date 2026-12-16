@@ -1,8 +1,8 @@
 # Building TwinPort 0.8.0 Alpha 1 from source
 
-`TwinPort-0.8.0-alpha1-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.8.0-alpha1-win64.zip` and `TwinPortClient-0.8.0-alpha1-win64.zip`:
+`TwinPort-0.8.0-alpha1-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.8.0-alpha1-win64.zip`:
 
-TwinPort 0.8.0 Alpha 1 rebuilds the VODKA core for VODKA 0.7.5 (build ID `0.8.0-alpha1-twinport+vodka.0.7.5`, with the independent views and the NVENC encoder of TwinPort Remote), `shvi_core.dll` (camera bridge of the views), the in-game plugin, the launcher and the Remote client.
+TwinPort 0.8.0 Alpha 1 rebuilds the VODKA core for VODKA 0.7.5 (build ID `0.8.0-alpha1-twinport+vodka.0.7.5`, with the independent views and the NVENC encoder of TwinPort Remote), `shvi_core.dll` (camera bridge of the views), the in-game plugin and the launcher. The Remote sources (`labs/remote/`) are included, but TwinPort Remote and its client are not part of the Alpha 1 download.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
@@ -64,13 +64,13 @@ ctest --test-dir "$root/out/plugin" --output-on-failure --no-tests=error
 powershell -ExecutionPolicy Bypass -File tools\build-launcher.ps1
 ```
 
-The Remote client: in a Python 3.14 virtual environment, `pip install aiortc==1.17.2 av==19.1.0 aiohttp==3.14.5 zeroconf==0.154.1 cryptography==51.0.1 spake2==0.9` (their pinned dependencies are listed in THIRD_PARTY_NOTICES.md), then, with PyInstaller 6.22.0 in the Python that runs it:
+The Remote client (not shipped in Alpha 1): in a Python 3.14 virtual environment, `pip install aiortc==1.17.2 av==19.1.0 aiohttp==3.14.5 zeroconf==0.154.1 cryptography==51.0.1 spake2==0.9` (their pinned dependencies are listed in THIRD_PARTY_NOTICES.md), then, with PyInstaller 6.22.0 in the Python that runs it:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File labs\remote\build.ps1 -Destination out\remote -SitePackages <venv>\Lib\site-packages
 ```
 
-Outputs: `rust-release-075\…\release\vodka.exe` (VODKA 0.7.5 core), `out\core\shvi_core.dll`, `out\plugin\story_probe.asi`, `build\launcher\TwinPort.exe`, `out\remote\TwinPortClient.exe`.
+Outputs: `rust-release-075\…\release\vodka.exe` (VODKA 0.7.5 core), `out\core\shvi_core.dll`, `out\plugin\story_probe.asi`, `build\launcher\TwinPort.exe` (and `out\remote\TwinPortClient.exe`, not shipped).
 
 ## Comparing with the release
 
@@ -88,7 +88,7 @@ Checked for 0.6.0 by rebuilding everything from `TwinPort-0.6.0-source.zip` with
 package\stage.ps1 -Destination dist\stage\TwinPort -UpstreamZip <official VODKA 0.7.5 vodka-win64.zip> `
   -HostExe rust-release-075\x86_64-pc-windows-msvc\release\vodka.exe -CoreDll out\core\shvi_core.dll `
   -PluginAsi out\plugin\story_probe.asi -NativeTable <native_table_full.json from ScriptHook VI 78032d49> `
-  -LauncherExe build\launcher\TwinPort.exe -RemoteExe out\remote\TwinPortClient.exe
+  -LauncherExe build\launcher\TwinPort.exe
 ```
 
 Never swap a file in a staged folder by hand: stage again. Before publishing, check the ZIP itself; it fails when a shipped payload file does not match `hashes.json` (the 0.5.0 download did not start for that reason):
