@@ -421,8 +421,17 @@ contre solo-a/solo-b.
   de celle de son corps.
 - **HUD natif du jeu** [limite connue] : le risque 1 ci-dessus est confirmé. Les invites et notifications du jeu
   appartiennent à un plan 2D plein écran posé après le découpage, donc elles tombent dans la moitié basse ou droite. Le
-  HUD de TwinPort (barres, marqueurs, réticules) est dessiné par vue.
-- **Côte à côte** [expérimental] : chaque moitié montre la bande centrale de l'image, soit la moitié du champ horizontal.
+  HUD de TwinPort (barres, marqueurs, réticules) est dessiné par vue. Relevé en jeu : en haut/bas, radar et nom du
+  véhicule dans la moitié de P2, jauge en haut à droite dans celle de P1 ; en gauche/droite, radar dans la moitié de
+  P1, notifications du téléphone et jauge dans celle de P2.
+- **Côte à côte** [expérimental, essai en jeu] : chaque moitié montre la bande centrale de l'image, soit la moitié du
+  champ horizontal. C'est exactement un rendu 8:9 au même champ vertical : proportions justes, pas d'étirement. Un champ
+  horizontal plus large demanderait un rendu par vue à la taille de la moitié (non fait).
+- **Personnage de l'histoire pour P2** [essai en jeu, limite] : Lucia, tôt dans l'histoire, est recachée par le jeu à
+  chaque tick ; `SET_ENTITY_VISIBLE` ne tient pas, P2 devient invisible. Pas une régression de la Beta 1.
+- **Changer le découpage en jeu** [essai en jeu] : menu Caméra et affichage > Écran partagé, A. Le runner bascule à chaud
+  (`vodka_coop_split_layout`), le plugin réécrit `twinport-second-view.cfg`, TwinPort relit le choix quand le jeu est
+  fermé.
 
 ## 8. Reporté : LAN streaming
 

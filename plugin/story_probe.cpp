@@ -1165,6 +1165,38 @@ struct SecondView {
 
     bool on() const { return period != 0 && supported; }
 
+    // Menu: top and bottom <-> side by side during the game, and the word in twinport-second-view.cfg,
+    // which the launcher reads, so the next game starts the same way.
+    void swap_layout() {
+        if (!on() || !setLayout || layout == 0) return;
+        layout = layout == 1 ? 2 : 1;
+        setLayout(runner_layout(), runner_flags(keepHistory));
+        const auto root = coop_input::PackageRoot();
+        bool saved = false;
+        if (!root.empty()) {
+            const auto path = root / "twinport-second-view.cfg";
+            std::string text;
+            if (std::ifstream in{path}; in) text.assign(std::istreambuf_iterator<char>(in), {});
+            const char* from = layout == 2 ? "top-bottom" : "side-by-side";
+            const char* to = layout == 2 ? "side-by-side" : "top-bottom";
+            if (const auto at = text.find(from); at != std::string::npos) {
+                text.replace(at, std::strlen(from), to);
+                auto tmp = path;
+                tmp += ".tmp";
+                if (std::ofstream out{tmp, std::ios::binary | std::ios::trunc}; out << text) {
+                    out.close();
+                    std::error_code error;
+                    std::filesystem::rename(tmp, path, error);  // replaces the old file
+                    saved = !error;
+                }
+            }
+        }
+        char line[128];
+        std::snprintf(line, sizeof(line), "story_probe: TwinPort split %s (menu)%s",
+                      layout == 1 ? "top and bottom" : "side by side", saved ? ", kept for the next game" : ", not saved");
+        shvi::api()->log(line);
+    }
+
     // F11 swaps the split between top and bottom and side by side (F9 is
     // VODKA's performance panel). For the image tests: Shift+F11 keeps or
     // restarts each view's DLSS history, Ctrl+F11 cycles the title's last
@@ -3608,6 +3640,7 @@ void run(void*) {
     const bool hasSetRelBetween = has("SET_RELATIONSHIP_BETWEEN_GROUPS");
     const bool hasNoFriendlyDmg = has("SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP");
     const bool hasSetVisible    = has("SET_ENTITY_VISIBLE");
+    const bool hasIsVisible     = has("IS_ENTITY_VISIBLE");
     const bool hasAimedEntity   = has("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT") && has("IS_ENTITY_A_PED");
     const bool hasHumanPed      = has("IS_PED_HUMAN");
     const bool hasMissionCheck  = has("IS_ENTITY_A_MISSION_ENTITY");
@@ -4392,6 +4425,9 @@ void run(void*) {
                         rules.aimMode = coop_aim::next(rules.aimMode);
                         save_rules();
                         break;
+                    case coop_menu::Operation::SwapSplit:
+                        secondView.swap_layout();
+                        break;
                     case coop_menu::Operation::Assign: {
                         const bool automatic = command->device == -1;
                         const auto device = automatic ? InputDevice::None : static_cast<InputDevice>(command->device);
@@ -4590,6 +4626,13 @@ void run(void*) {
                         lock_clone_ai(ped, player, true);
                         clear_npc_behavior(ped);
                         A::SET_ENTITY_COORDS(ped, pos, false, false, false, false, -1.0f);
+                        // Lucia early in the story: the game hides her every tick, SET_ENTITY_VISIBLE does not hold (beta1-hair-lucia3).
+                        if (hasIsVisible) {
+                            char vis[96];
+                            std::snprintf(vis, sizeof(vis), "story_probe: story character visible before swap %d",
+                                          A::IS_ENTITY_VISIBLE(ped) ? 1 : 0);
+                            api->log(vis);
+                        }
                         if (hasStand) A::TASK_STAND_STILL(ped, -1);
                         arm_clone(replacement, hasGiveWpnCol);
                         release_actor(*actor, true);

@@ -20,7 +20,7 @@ enum class Operation {
     ToggleAppearance, BorrowNearby, BorrowAimed, BorrowQuickNearest, SetCloneCharacter,
     CopyWeaponsToClone, CopyWeaponsToAll, CycleCloneWeapon, SetCloneWeapon,
     ToggleClonePickups, ToggleSharePickups, CameraStyle, ToggleMarkers,
-    ToggleFriendlyFire, ToggleAmmo, ToggleRevive, CycleHealthBars, CycleAimMode
+    ToggleFriendlyFire, ToggleAmmo, ToggleRevive, CycleHealthBars, CycleAimMode, SwapSplit
 };
 enum class SlotState { Empty, Creating, Active, Failed };
 
@@ -175,10 +175,11 @@ public:
         AddRoot(root.Submenu(tr("menu.display", "Camera & display"), camera)
             .Tag(view.splitLayout ? split : view.cameraSelected ? view.cameraStyle : tr("common.off", "Off"),
                  onTag(view.splitLayout || view.cameraSelected)), Icon::Camera);
-        // Split screen: each player has a camera, so no dynamic camera; the direction is chosen in TwinPort.
+        // Split screen: each player has a camera, so no dynamic camera; A swaps the direction, kept for the next game.
         if (view.splitLayout) {
-            camera.Section(trf("menu.display.split", "Split screen: {0}", {split}));
-            camera.Section(tr("menu.display.split_change", "To change it: quit, then choose the mode in TwinPort"));
+            Button(camera, tr("menu.display.split_button", "Split screen"), {Operation::SwapSplit})
+                .Tag(split, kStatus)
+                .Hint(tr("menu.display.split_hint", "A: top/bottom or left/right. TwinPort keeps the choice"));
         } else if (view.cameraAvailable) {
             Button(camera, tr("menu.camera.dynamic", "Dynamic camera"), {Operation::Camera})
                 .Tag(onOff(view.cameraSelected), onTag(view.cameraSelected))

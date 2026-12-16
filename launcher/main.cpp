@@ -22,7 +22,7 @@
 #include "art.h"
 #include "../plugin/twinport_i18n.h"
 
-#define VERSION_TEXT L"0.8.0 Alpha 3"
+#define VERSION_TEXT L"0.8.0 Beta 1"
 static const int W = 676, H = 470;
 
 // ---------------------------------------------------------------- colors and fonts
@@ -1635,6 +1635,12 @@ static void PollProcesses() {
         if (!game) g_playRequested = false;
         if (game && g_coop && g_view == 3) StartRemoteHost();
         if (!game) StopRemoteHost();
+        if (!game) {  // the split direction may have been changed in the game's menu
+            int before = g_view;
+            ReadMode();
+            if (g_view != before) Log(L"[OK] " + ViewName(g_view));
+            InvalidateRect(g_main, nullptr, FALSE);
+        }
     }
     CheckRemoteHost();
     // After Play, a VODKA launcher whose window never appears (seen once after a WebView2 update) is said, not hidden.
