@@ -95,12 +95,14 @@ struct View {
     bool autoRevive = false;
     int healthBars = 3;  // coop_health::Mode: off, HUD, above heads, both
     int aimMode = 2;     // coop_aim::Mode: free, assisted, auto
+    int splitLayout = 0; // 0 one picture, 1 top and bottom, 2 side by side
     std::string language;
     int languageGeneration = 0;
     bool operator==(const View& other) const {
         return languageGeneration == other.languageGeneration && language == other.language &&
             friendlyFire == other.friendlyFire && unlimitedAmmo == other.unlimitedAmmo &&
             autoRevive == other.autoRevive && healthBars == other.healthBars && aimMode == other.aimMode &&
+            splitLayout == other.splitLayout &&
             protagonist == other.protagonist && protagonistDevices == other.protagonistDevices &&
             clones == other.clones && hasClones == other.hasClones &&
             cameraAvailable == other.cameraAvailable && cameraSelected == other.cameraSelected &&
@@ -168,9 +170,16 @@ public:
 
         // 3. Camera and display.
         auto& camera = menu_->AddPage(tr("menu.display", "Camera & display"));
+        const std::string split = view.splitLayout == 2 ? tr("split.side", "Left/right (experimental)")
+                                                         : tr("split.top_bottom", "Top/bottom");
         AddRoot(root.Submenu(tr("menu.display", "Camera & display"), camera)
-            .Tag(view.cameraSelected ? view.cameraStyle : tr("common.off", "Off"), onTag(view.cameraSelected)), Icon::Camera);
-        if (view.cameraAvailable) {
+            .Tag(view.splitLayout ? split : view.cameraSelected ? view.cameraStyle : tr("common.off", "Off"),
+                 onTag(view.splitLayout || view.cameraSelected)), Icon::Camera);
+        // Split screen: each player has a camera, so no dynamic camera; the direction is chosen in TwinPort.
+        if (view.splitLayout) {
+            camera.Section(trf("menu.display.split", "Split screen: {0}", {split}));
+            camera.Section(tr("menu.display.split_change", "To change it: quit, then choose the mode in TwinPort"));
+        } else if (view.cameraAvailable) {
             Button(camera, tr("menu.camera.dynamic", "Dynamic camera"), {Operation::Camera})
                 .Tag(onOff(view.cameraSelected), onTag(view.cameraSelected))
                 .Hint(tr("menu.camera.dynamic_hint2", "Keeps every player in view. Shortcut: Ctrl+6"));

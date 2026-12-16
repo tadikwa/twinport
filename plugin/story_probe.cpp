@@ -1080,6 +1080,9 @@ constexpr auto kViewHistory = shvi::sdk::EngineHash("VI_COOP_VIEW_HISTORY");
 // wide or as tall: "2 side-by-side whole" with the game at 2560x1440 fills
 // a 5120x1440 screen with two 16:9 views) and keep-history (each view keeps
 // its DLSS history instead of starting it again), e.g. "2 side-by-side".
+// options 7 looks through glass and see-through things (aim, sight); 4 stops on them (camera).
+bool probe_line(Vec3 from, Vec3 to, Ref ignore, Vec3& at, Ref* what = nullptr, int options = 7);
+
 struct SecondView {
     int period = 0;
     bool supported = false;
@@ -1108,6 +1111,10 @@ struct SecondView {
     int testCamera = 0;
     // The camera last given to the runner: the second player's HUD is projected with it.
     view_hud::Camera shown;
+    // Set by the caller, as for the shared camera: the shape test exists, and the player it ignores.
+    bool canProbe = false;
+    Ref probeIgnore{};
+    float radius = 4.6f;
     unsigned runner_flags(bool keep) const { return (keep ? 1u : 0u) | (swapState ? 2u : 0u); }
 
     // The runner's layout: 3 and 4 are side by side and top and bottom with whole views.
@@ -1224,9 +1231,18 @@ struct SecondView {
         const Vec3 desired{target.x, target.y, target.z + 0.65f};
         lookAt = lerp_vec3(lookAt, desired, 1.0f - std::exp(-12.0f * dt));
         constexpr float kRadius = 4.6f;
-        const float horiz = kRadius * std::cos(pitch);
-        const float vert = kRadius * std::sin(pitch);
-        camPos = Vec3{lookAt.x + std::sin(yawRad) * horiz, lookAt.y - std::cos(yawRad) * horiz, lookAt.z + vert};
+        const float sx = std::sin(yawRad) * std::cos(pitch), sy = -std::cos(yawRad) * std::cos(pitch), sz = std::sin(pitch);
+        // Pulled in front of walls (fast), back out slowly, as the shared camera does; passers-by do not count.
+        float want = kRadius;
+        Vec3 at{};
+        Ref what{};
+        if (canProbe && probe_line(lookAt, Vec3{lookAt.x + sx * kRadius, lookAt.y + sy * kRadius, lookAt.z + sz * kRadius},
+                                   probeIgnore, at, &what, 4) &&
+            !(valid(what) && A::IS_ENTITY_A_PED(what))) {
+            want = clampf(std::sqrt(dist_sq(lookAt, at)) - 0.4f, 1.0f, kRadius);
+        }
+        radius += (want - radius) * (1.0f - std::exp((want < radius ? -30.0f : -4.0f) * dt));
+        camPos = Vec3{lookAt.x + sx * radius, lookAt.y + sy * radius, lookAt.z + sz * radius};
         Vec3 forward, right, up;
         if (!build_cam_basis_3d(camPos, lookAt, forward, right, up)) return;
         publish(camPos, forward, right, up, 60.0f);
@@ -2726,8 +2742,8 @@ Ref find_assist_target(Ref self, Vec3 eye, float yaw, float cone, float maxRange
 }
 
 // First solid thing between two points, or nothing (false).
-bool probe_line(Vec3 from, Vec3 to, Ref ignore, Vec3& at, Ref* what = nullptr) {
-    const std::int32_t handle = A::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, ignore, 7);
+bool probe_line(Vec3 from, Vec3 to, Ref ignore, Vec3& at, Ref* what, int options) {
+    const std::int32_t handle = A::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, ignore, options);
     // 16-byte cells as Kerosene reads them (status 2 = done; hit flag in the low byte), as for the camera
     alignas(16) std::uint64_t hit[2] = {}, end[2] = {}, normal[2] = {}, entity[2] = {};
     if (A::GET_SHAPE_TEST_RESULT(handle, shvi_p2u(hit), shvi_p2u(end), shvi_p2u(normal), shvi_p2u(entity), false) != 2 ||
@@ -4252,6 +4268,7 @@ void run(void*) {
                 view.autoRevive = rules.autoRevive;
                 view.healthBars = static_cast<int>(rules.healthBars);
                 view.aimMode = static_cast<int>(rules.aimMode);
+                view.splitLayout = secondView.on() ? static_cast<int>(secondView.layout) : 0;
                 for (const auto& language : twinport_i18n::kLanguages)
                     if (twinport_i18n::catalog().code() == language.code) view.language = language.name;
                 view.borrowingEnabled = borrowingEnabled;
@@ -5871,11 +5888,14 @@ void run(void*) {
             // TwinPort second view: the first clone moves and aims relative to its
             // player's own camera. These shadow the shared basis for this clone only.
             float ownFx = camFx, ownFy = camFy, ownRx = camRx, ownRy = camRy;
+            NativeAimFlags ownAim = aimFlags;
             if (secondView.on() && i == 0) {
                 secondView.take_input(in.aimRight, in.aimUp, in.aim);
                 secondView.basis(ownFx, ownFy, ownRx, ownRy);
+                ownAim.forward = false;  // a fresh aim starts where this player's camera looks, not along the body
             }
             const float camFx = ownFx, camFy = ownFy, camRx = ownRx, camRy = ownRy;
+            const NativeAimFlags aimFlags = ownAim;
             // Never let native AI start autonomous combat or fleeing on a clone when its player isn't aiming/firing
             if (!inVeh && !in.aim && !in.fire && !valid(c.targetVeh) &&
                 ((hasInCombat && A::IS_PED_IN_COMBAT(c.actor, Ref{})) ||
@@ -6405,6 +6425,9 @@ void run(void*) {
             secondView.poll_layout_key();
 #endif
             if (!clones[0].isDowned && valid(clones[0].actor)) {
+                // shortcut: no wall test in a vehicle (the line would hit the car itself); ignore the car if it matters.
+                secondView.canProbe = hasShapeTest && !cloneInVehList[0];
+                secondView.probeIgnore = clones[0].actor;
                 secondView.update(clonePositions[0], hasGetHeading ? A::GET_ENTITY_HEADING(clones[0].actor) : 0.0f,
                                   hasGetHeading, dt);
             } else {
