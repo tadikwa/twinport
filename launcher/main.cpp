@@ -86,11 +86,11 @@ static unsigned g_seed = 0x5EED1234;
 
 enum {
     ID_NONE, ID_MIN, ID_MAX, ID_CLOSE, ID_MENU0, ID_MENU1, ID_MENU2, ID_MENU3,
-    ID_SOLO, ID_COOP, ID_SPLIT, ID_MODS_CHECK, ID_RUNTIME, ID_PROFILE, ID_PLAY, ID_MODS, ID_SETUP, ID_EXIT, ID_CONSOLE, ID_PADS,
+    ID_SOLO, ID_COOP, ID_SPLIT, ID_SPLIT_SIDE, ID_MODS_CHECK, ID_RUNTIME, ID_PROFILE, ID_PLAY, ID_MODS, ID_SETUP, ID_EXIT, ID_CONSOLE, ID_PADS,
 };
-// The three modes, the radio buttons ID_SOLO, ID_COOP and ID_SPLIT: 0 Solo, 1 co-op with the shared camera,
-// 2 co-op split top and bottom. Solo or co-op is kept in launcher-mode.txt, the co-op view in twinport-second-view.cfg.
-static int Mode() { return !g_coop ? 0 : g_view == 1 ? 2 : 1; }
+// The four modes, the radio buttons ID_SOLO to ID_SPLIT_SIDE: 0 Solo, 1 co-op with the shared camera,
+// 2 co-op split top and bottom, 3 co-op split left and right (experimental: each view shows half the width). Solo or co-op is kept in launcher-mode.txt, the co-op view in twinport-second-view.cfg.
+static int Mode() { return !g_coop ? 0 : g_view == 1 || g_view == 2 ? g_view + 1 : 1; }
 static std::wstring ModeName(int mode);
 enum {
     CMD_PLAY = 100, CMD_OPEN_MODS, CMD_SETUP, CMD_EXIT, CMD_OPEN_VODKA, CMD_OPEN_COOP, CMD_OPEN_LOGS,
@@ -105,12 +105,13 @@ struct Ctl { int id; RECT rc; };
 static const Ctl CTLS[] = {
     {ID_MIN, {586, 6, 610, 26}}, {ID_MAX, {612, 6, 636, 26}}, {ID_CLOSE, {642, 6, 666, 26}},
     {ID_MENU0, {8, 34, 50, 54}}, {ID_MENU1, {54, 34, 122, 54}}, {ID_MENU2, {126, 34, 178, 54}}, {ID_MENU3, {182, 34, 228, 54}},
-    {ID_SOLO, {36, 89, 282, 107}}, {ID_COOP, {36, 108, 282, 126}}, {ID_SPLIT, {36, 127, 282, 145}}, {ID_MODS_CHECK, {24, 160, 220, 178}},
+    {ID_SOLO, {36, 88, 282, 104}}, {ID_COOP, {36, 104, 282, 120}}, {ID_SPLIT, {36, 120, 282, 136}}, {ID_SPLIT_SIDE, {36, 136, 282, 152}},
+    {ID_MODS_CHECK, {24, 162, 220, 180}},
     {ID_RUNTIME, {130, 190, 285, 212}}, {ID_PROFILE, {130, 216, 285, 238}}, {ID_PADS, {102, 316, 285, 338}},
     {ID_PLAY, {21, 362, 176, 415}}, {ID_MODS, {192, 362, 337, 415}}, {ID_SETUP, {352, 362, 499, 415}}, {ID_EXIT, {514, 362, 657, 415}},
     {ID_CONSOLE, {302, 199, 659, 335}},
 };
-static const int FOCUS_ORDER[] = {ID_SOLO, ID_COOP, ID_SPLIT, ID_MODS_CHECK, ID_RUNTIME, ID_PROFILE, ID_PADS, ID_PLAY, ID_MODS, ID_SETUP, ID_EXIT};
+static const int FOCUS_ORDER[] = {ID_SOLO, ID_COOP, ID_SPLIT, ID_SPLIT_SIDE, ID_MODS_CHECK, ID_RUNTIME, ID_PROFILE, ID_PADS, ID_PLAY, ID_MODS, ID_SETUP, ID_EXIT};
 static std::wstring MenuName(int i);
 static RECT g_menuRects[4];  // sized to the translated names by LoadLanguage
 static const RECT BANNER = {300, 71, 660, 190};
@@ -132,7 +133,7 @@ static bool Enabled(int id) {
     if (id == ID_MAX) return false;
     if (g_busy && (id == ID_PLAY || id == ID_SETUP || id == ID_MODS_CHECK)) return false;
     // The plugin reads the view when the game starts: the mode changes only while the game is closed.
-    if (id >= ID_SOLO && id <= ID_SPLIT) return !g_busy && !g_gameRunning;
+    if (id >= ID_SOLO && id <= ID_SPLIT_SIDE) return !g_busy && !g_gameRunning;
     if (id == ID_MODS_CHECK) return g_coop;
     if (id == ID_PLAY) return g_statusLoaded && !g_gameRunning && St(L"vodkaDir").size() &&
                               (!g_coop || St(L"coopReady") == L"yes");
@@ -447,12 +448,12 @@ static void PaintMain(HDC dc) {
     }
     Etched(dc, RECT{5, 60, 671, 438});
     // Mode group
-    Etched(dc, RECT{17, 82, 286, 151});
+    Etched(dc, RECT{17, 82, 286, 157});
     const std::wstring modeTitle = T("launcher.mode", "Mode");
     SIZE ms; SelectObject(dc, fUiBold); GetTextExtentPoint32W(dc, modeTitle.c_str(), (int)modeTitle.size(), &ms);
     Fill(dc, 24, 72, std::min(270, std::max(70, 30 + (int)ms.cx)), 92, C_FACE);
     Text(dc, modeTitle, RECT{27, 72, 270, 92}, fUiBold, C_BLACK, DT_VCENTER | DT_SINGLELINE);
-    for (int id : {ID_SOLO, ID_COOP, ID_SPLIT}) {
+    for (int id : {ID_SOLO, ID_COOP, ID_SPLIT, ID_SPLIT_SIDE}) {
         RECT r = CtlRect(id);
         bool on = id - ID_SOLO == Mode(), en = Enabled(id);
         int y = (r.top + r.bottom) / 2 - 6;
@@ -626,11 +627,12 @@ static void OpenMenu(int i) {
         break;
     case 1:
         {
-            // The same three modes as the main window. Side by side and Remote stay in Labs.
+            // The same four modes as the main window. Remote stays in Labs.
             bool fixed = !Enabled(ID_SOLO);
             items = {{ModeName(0), CMD_SOLO, Mode() == 0, fixed, false},
                      {ModeName(1), CMD_VIEW_FIRST, Mode() == 1, fixed, false},
                      {ModeName(2), CMD_VIEW_FIRST + 1, Mode() == 2, fixed, false},
+                     {ModeName(3), CMD_VIEW_FIRST + 2, Mode() == 3, fixed, false},
                      {L"", 0, false, false, true},
                      {T("launcher.external_mods", "Load external mods"), CMD_TOGGLE_MODS, g_mods, g_busy || !g_coop, false},
                      {L"", 0, false, false, true}};
@@ -1434,7 +1436,8 @@ static std::wstring ViewName(int view) {
 static std::wstring ModeName(int mode) {
     switch (mode) {
     case 1: return T("launcher.mode.shared", "Co-op - shared camera");
-    case 2: return T("launcher.mode.split", "Co-op - split screen (2 players)");
+    case 2: return T("launcher.mode.split", "Co-op - split top/bottom (2 players)");
+    case 3: return T("launcher.mode.split_side", "Co-op - split left/right (experimental)");
     default: return T("launcher.solo", "Solo");
     }
 }
@@ -1463,7 +1466,7 @@ static bool SaveView(int view) {
 static void ReadMode() {
     std::string text = ReadSmall(ViewFile());
     g_view = text.empty() ? 0 : text.find("viewer") != std::string::npos ? 3 : text.find("side-by-side") != std::string::npos ? 2 : 1;
-    if (g_view > 1) SaveView(1);  // a view kept from an earlier build that this one no longer offers
+    if (g_view > 2) SaveView(1);  // Remote, kept from an earlier build that this one no longer offers
     g_coop = ReadSmall(ModeFile()).compare(0, 4, "solo") != 0;
 }
 static void SetMode(int mode) {
@@ -1625,7 +1628,7 @@ static void Command(int cmd) {
     case CMD_OPEN_COOP: OpenPath(g_pkg); break;
     case CMD_OPEN_LOGS: OpenPath(St(L"logsDir")); break;
     case CMD_SOLO: SetMode(0); break;
-    case CMD_COOP: SetMode(g_view == 1 ? 2 : 1); break;  // co-op with the view chosen last
+    case CMD_COOP: SetMode(g_view == 1 || g_view == 2 ? g_view + 1 : 1); break;  // co-op with the view chosen last
     case CMD_TOGGLE_MODS: if (g_coop) g_mods = !g_mods; break;
     case CMD_INVITE: CopyInvitation(); break;
     case CMD_REFRESH: if (!g_busy) Refresh(); break;
@@ -1647,7 +1650,7 @@ static void Command(int cmd) {
     case CMD_ABOUT: ShowAbout(); break;
     case CMD_CONTROLLERS: ShowControllers(); break;
     default:
-        if (cmd >= CMD_VIEW_FIRST && cmd <= CMD_VIEW_FIRST + 1) SetMode(cmd - CMD_VIEW_FIRST + 1);
+        if (cmd >= CMD_VIEW_FIRST && cmd <= CMD_VIEW_FIRST + 2) SetMode(cmd - CMD_VIEW_FIRST + 1);
         if (cmd >= CMD_LANG_AUTO && cmd <= CMD_LANG_LAST)
             SaveLanguage(cmd == CMD_LANG_AUTO ? "auto" : twinport_i18n::kLanguages[cmd - CMD_LANG_FIRST].code);
         break;
@@ -1658,7 +1661,7 @@ static void Activate(int id) {
     switch (id) {
     case ID_MIN: ShowWindow(g_main, SW_MINIMIZE); break;
     case ID_CLOSE: case ID_EXIT: Command(CMD_EXIT); break;
-    case ID_SOLO: case ID_COOP: case ID_SPLIT: SetMode(id - ID_SOLO); break;
+    case ID_SOLO: case ID_COOP: case ID_SPLIT: case ID_SPLIT_SIDE: SetMode(id - ID_SOLO); break;
     case ID_MODS_CHECK: if (Enabled(id)) g_mods = !g_mods; break;
     case ID_RUNTIME: case ID_PROFILE: OpenCombo(id); break;
     case ID_PLAY: Command(CMD_PLAY); break;
@@ -1764,8 +1767,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (w == VK_TAB) MoveFocus(GetKeyState(VK_SHIFT) < 0 ? -1 : 1);
         else if (w == VK_ESCAPE) Command(CMD_EXIT);
-        else if ((w == VK_DOWN || w == VK_UP) && g_focus >= ID_SOLO && g_focus <= ID_SPLIT && Enabled(ID_SOLO)) {
-            g_focus = ID_SOLO + (g_focus - ID_SOLO + (w == VK_DOWN ? 1 : 2)) % 3;
+        else if ((w == VK_DOWN || w == VK_UP) && g_focus >= ID_SOLO && g_focus <= ID_SPLIT_SIDE && Enabled(ID_SOLO)) {
+            g_focus = ID_SOLO + (g_focus - ID_SOLO + (w == VK_DOWN ? 1 : 3)) % 4;
             SetMode(g_focus - ID_SOLO);
         } else if (w == VK_DOWN && (g_focus == ID_RUNTIME || g_focus == ID_PROFILE)) OpenCombo(g_focus);
         else if (w == VK_SPACE) Activate(g_focus);
