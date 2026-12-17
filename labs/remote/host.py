@@ -276,6 +276,9 @@ class Host:
                 if type(msg.get("generation")) is not int or msg["generation"] != generation:
                     continue
                 if kind == "leave":
+                    seat.neutral("départ")
+                    if self.remote_pad and seat.number == 2:
+                        self.remote_pad.write(ZERO)  # before release() drops the seat's connection
                     seat.release()
                     await seat.close_media()
                     LOG.info("P%s libéré", seat.number)
@@ -352,7 +355,26 @@ class Host:
         # aiortc picks the codecs when the offer is set: the transceiver and its preference come first,
         # or the answer keeps VP8 and the H.264 packets go out through the VP8 packetiser.
         codecs = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType.lower() == mime]
-        peer.addTransceiver(video, direction="sendonly").setCodecPreferences(codecs)
+        transceiver = peer.addTransceiver(video, direction="sendonly")
+        transceiver.setCodecPreferences(codecs)
+        if real:
+            # aiortc answers PLI/FIR only for frames it encodes itself; ours are already H.264.
+            asked, picture_lost = [0.0], transceiver.sender._send_keyframe
+
+            def key_on_loss():
+                picture_lost()
+                if time_now() - asked[0] > .5:
+                    asked[0] = time_now()
+                    self.game_video.key_frame()
+            transceiver.sender._send_keyframe = key_on_loss
+
+        @peer.on("connectionstatechange")
+        async def media_state():
+            # The pictures are gone while the commands may still pass: P2 is not driven blind.
+            if peer.connectionState == "failed" and seat.peer is peer and seat.ws is ws:
+                LOG.info("P%s, liaison vidéo perdue", seat.number)
+                seat.neutral("vidéo perdue")
+                await ws.close(code=4002, message=b"media failed")
         await peer.setRemoteDescription(RTCSessionDescription(type="offer", sdp=sdp))
         await peer.setLocalDescription(await peer.createAnswer())
         if seat.ws is ws and seat.peer is peer:

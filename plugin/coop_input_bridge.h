@@ -34,6 +34,9 @@ struct RemoteGamepad {
 };
 // False when the page is missing or its state is older than 250 ms.
 bool ReadRemotePad(RemoteGamepad& pad);
+// Motor levels (0..255) for the network player's pad, read by the host streamer and sent to its client.
+// Written every tick while that pad plays: the host drops levels older than 300 ms.
+void WriteRemoteRumble(std::uint8_t low, std::uint8_t high);
 
 // Folder of the co-op package (it holds versions.json) above this plugin; empty outside one.
 std::filesystem::path PackageRoot();

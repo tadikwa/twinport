@@ -59,24 +59,30 @@ void Bridge::SetRoute(Route route) const {
     if (page_) static_cast<Page*>(page_)->route.store(static_cast<std::uint32_t>(route), std::memory_order_release);
 }
 
+namespace {
+struct RemotePage {
+    std::atomic<std::uint32_t> magic, sequence;  // sequence is odd while the host writes
+    std::atomic<std::uint64_t> tick;             // GetTickCount64 of the last state
+    RemoteGamepad pad;
+    std::atomic<std::uint32_t> rumble;           // written here: low | high << 8 | (GetTickCount64 & 0xFFFF) << 16
+};
+static_assert(sizeof(RemotePage) == 32, "the host maps 32 bytes");
+RemotePage* remotePage = nullptr;
+}  // namespace
+
 bool ReadRemotePad(RemoteGamepad& pad) {
-    struct RemotePage {
-        std::atomic<std::uint32_t> magic, sequence;  // sequence is odd while the host writes
-        std::atomic<std::uint64_t> tick;             // GetTickCount64 of the last state
-        RemoteGamepad pad;
-    };
-    static const RemotePage* page = nullptr;
     static ULONGLONG nextOpen = 0;
     const ULONGLONG now = GetTickCount64();
-    if (!page) {
+    if (!remotePage) {
         if (now < nextOpen) return false;
         nextOpen = now + 2000;
-        HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Local\\TwinPortRemotePad");
+        HANDLE mapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, L"Local\\TwinPortRemotePad");
         if (!mapping) return false;
-        page = static_cast<const RemotePage*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(RemotePage)));
+        remotePage = static_cast<RemotePage*>(MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(RemotePage)));
         CloseHandle(mapping);  // the view keeps the mapping alive
-        if (!page) return false;
+        if (!remotePage) return false;
     }
+    const RemotePage* page = remotePage;
     if (page->magic.load(std::memory_order_acquire) != 0x31525054) return false;  // "TPR1"
     for (int attempt = 0; attempt < 3; ++attempt) {
         const auto seq = page->sequence.load(std::memory_order_acquire);
@@ -89,6 +95,12 @@ bool ReadRemotePad(RemoteGamepad& pad) {
         return true;
     }
     return false;
+}
+
+void WriteRemoteRumble(std::uint8_t low, std::uint8_t high) {
+    if (!remotePage) return;
+    const auto stamp = static_cast<std::uint32_t>(GetTickCount64() & 0xFFFF);
+    remotePage->rumble.store(low | (static_cast<std::uint32_t>(high) << 8) | (stamp << 16), std::memory_order_release);
 }
 
 std::filesystem::path PackageRoot() {

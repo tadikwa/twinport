@@ -393,6 +393,7 @@ class Window:
                         self.events.put(("hint", f"P{joined['seat']} · connecté"))
                         consumer = None
                         got_video = False
+                        last_picture = None
                         hud, painter = [], Painter()
 
                         def hud_received(text):
@@ -400,12 +401,13 @@ class Window:
                             hud = parse_hud(text)
 
                         async def frames(track):
-                            nonlocal got_video
+                            nonlocal got_video, last_picture
                             mark = time.perf_counter()
                             try:
                                 while not self.stopped.is_set():
                                     frame = await track.recv()
                                     draw(self.hwnd, frame, hud, painter)
+                                    last_picture = time.monotonic()
                                     self.shown += 1
                                     if self.shown % 150 == 0:  # received video rate, for the measures
                                         now = time.perf_counter()
@@ -438,7 +440,8 @@ class Window:
                             background = self.options.background_input
                             await play_session(ws, joined,
                                                lambda: xinput.read() if background or self.focused.is_set() else None,
-                                               echoed, track_started, lambda: not self.stopped.is_set(), hud_received)
+                                               echoed, track_started, lambda: not self.stopped.is_set(), hud_received,
+                                               lambda: None if last_picture is None else time.monotonic() - last_picture)
                         finally:
                             if consumer:
                                 consumer.cancel()

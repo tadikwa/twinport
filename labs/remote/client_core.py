@@ -101,7 +101,12 @@ def restrict_ice(address):
     aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: [source] if use_ipv4 else []
 
 
-async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=None):
+VIDEO_BLIND, VIDEO_DEAD, VIDEO_FIRST = 1.0, 5.0, 12.0  # seconds
+
+
+async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=None, video_age=lambda: None):
+    """video_age(): seconds since the last picture shown, None before the first. Without pictures the pad
+    rests (VIDEO_BLIND), then the session ends for a new connection and a new stream (VIDEO_DEAD)."""
     generation = joined["generation"]
     lease = joined["lease"]
     seq = 0
@@ -113,6 +118,9 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
         cycle = 0
         while active():
             state = read_pad()
+            age = video_age()
+            if state is not None and age is not None and age > VIDEO_BLIND:
+                state = None
             if state is not None or previous:
                 seq += 1
                 msg = {"generation": generation, "lease": lease, "seq": seq}
@@ -135,7 +143,11 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
         peer.addTransceiver("video", direction="recvonly")
         await peer.setLocalDescription(await peer.createOffer())
         await ws.send_json({"type": "offer", "generation": generation, "sdp": peer.localDescription.sdp})
+        offered = time.monotonic()
         while active():
+            age = video_age()
+            if (age is None and time.monotonic() - offered > VIDEO_FIRST) or (age is not None and age > VIDEO_DEAD):
+                raise ConnectionError("vidéo interrompue")
             message = await ws.receive_json(timeout=3)
             if message["type"] == "answer":
                 await peer.setRemoteDescription(RTCSessionDescription(type="answer", sdp=message["sdp"]))

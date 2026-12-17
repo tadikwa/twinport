@@ -5886,6 +5886,29 @@ void run(void*) {
                     (padStates[k].Gamepad.wButtons & kXInputBack) != 0 && hasSetHealth)
                     A::SET_ENTITY_HEALTH(c.actor, 0, Ref{}, false, false);
 #endif
+            // TwinPort Remote: motor levels for the network player's own pad, sent by the host to its client.
+            if (remoteSlot >= 0 && kControllerSlots[remoteSlot] == c.device) {
+                static int lastHp = -1;
+                static std::uint64_t seenShot = 0, until = 0;
+                static std::uint8_t low = 0, high = 0;
+                const int hp = hasHealthRead ? A::GET_ENTITY_HEALTH(c.actor) : -1;
+                if (lastHp >= 0 && hp >= 0 && hp < lastHp) {  // hit: strong, longer when it hurts more
+                    low = 120;
+                    high = static_cast<std::uint8_t>(std::min(255, 80 + (lastHp - hp) * 4));
+                    until = tNow + 220;
+                }
+                if (c.lastShotMs != seenShot) {  // own shot: short kick, never over a hit
+                    if (seenShot != 0 && tNow >= until) {
+                        low = 110;
+                        high = 40;
+                        until = tNow + 90;
+                    }
+                    seenShot = c.lastShotMs;
+                }
+                lastHp = hp;
+                const bool on = tNow < until;
+                coop_input::WriteRemoteRumble(on ? low : 0, on ? high : 0);
+            }
             bool isDead = (hasIsDead && A::IS_ENTITY_DEAD(c.actor)) ||
                           (hasPedDead && A::IS_PED_DEAD_OR_DYING(c.actor, true));
             if (isDead) {

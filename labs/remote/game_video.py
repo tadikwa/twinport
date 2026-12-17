@@ -45,10 +45,18 @@ class H264Ring:
     def __init__(self, view):
         self.view = view
         self.expected = 0
+        self.seen, self.seen_at = 0, 0.0
 
     def live(self):
+        """Units still arriving. False after 1 s without one: the runner's encoder halted or fell back
+        to the shared frame (R4), which is then read instead of waiting on a ring that no longer moves."""
         magic, version, written = struct.unpack_from("<IIQ", self.view, 0)
-        return magic == RING_MAGIC and version == 1 and written > 0
+        if magic != RING_MAGIC or version != 1 or not written:
+            return False
+        now = time.monotonic()
+        if written != self.seen:
+            self.seen, self.seen_at = written, now
+        return now - self.seen_at < 1.0
 
     def ask_key(self):
         asked = struct.unpack_from("<I", self.view, 16)[0]
@@ -127,10 +135,12 @@ class SecondViewEncoder(threading.Thread):
         self.start_us = None
         self.ring = None
         self.need_key = True  # passthrough: drop units until a key frame
+        self.waiting = set()  # queues that take nothing before a key frame (new, or emptied when late)
 
     def subscribe(self):
         queue = asyncio.Queue(maxsize=4)
         entry = (asyncio.get_running_loop(), queue)
+        self.waiting.add(queue)
         with self.lock:
             self.listeners.add(entry)
             self.restart()  # a new viewer needs a key frame
@@ -139,6 +149,7 @@ class SecondViewEncoder(threading.Thread):
     def unsubscribe(self, entry):
         with self.lock:
             self.listeners.discard(entry)
+        self.waiting.discard(entry[1])
 
     def open_codec(self):
         codec = av.CodecContext.create("h264_nvenc", "w")
@@ -150,6 +161,11 @@ class SecondViewEncoder(threading.Thread):
         codec.max_b_frames = 0
         codec.options = {"preset": "p1", "tune": "ull", "zerolatency": "1", "rc": "cbr", "profile": "baseline"}
         return codec
+
+    def key_frame(self):
+        """The viewer lost a picture (RTCP PLI/FIR): the stream starts again on a key frame."""
+        with self.lock:
+            self.restart()
 
     def restart(self):
         """Start the stream again on a key frame (called with the lock held)."""
@@ -188,7 +204,7 @@ class SecondViewEncoder(threading.Thread):
         packet.pts = int(time.monotonic() * CLOCK)
         packet.time_base = Fraction(1, CLOCK)
         for loop, queue in listeners:
-            loop.call_soon_threadsafe(self.offer, queue, packet)
+            loop.call_soon_threadsafe(self.offer, queue, packet, bool(key))
         s = self.stats
         s["frames"] += 1
         s["bytes"] += len(data)
@@ -200,10 +216,17 @@ class SecondViewEncoder(threading.Thread):
         self.ring = H264Ring(mmap.mmap(-1, RING_HEADER + RING_UNITS * UNIT_BYTES, tagname=RING_NAME))
         last = 0
         report = time.monotonic() + 5
+        r5 = None
         while not self.stopped.is_set():
             with self.lock:
                 listeners = tuple(self.listeners)
-            if listeners and self.ring.live():
+            now_r5 = bool(listeners) and self.ring.live()
+            if listeners and now_r5 != r5:
+                LOG.info("vue P2 : %s", "H.264 du runner (R5)" if now_r5 else "image partagée, encodage ici (R4)")
+                with self.lock:
+                    self.restart()  # the other producer's stream starts on its own key frame
+                r5 = now_r5
+            if now_r5:
                 if not self.pass_unit(listeners):
                     time.sleep(.001)
                 if time.monotonic() >= report:
@@ -236,7 +259,7 @@ class SecondViewEncoder(threading.Thread):
             for packet in packets:
                 packet.time_base = Fraction(1, CLOCK)
                 for loop, queue in listeners:
-                    loop.call_soon_threadsafe(self.offer, queue, packet)
+                    loop.call_soon_threadsafe(self.offer, queue, packet, packet.is_keyframe)
             s = self.stats
             s["frames"] += 1
             s["bytes"] += sum(p.size for p in packets)
@@ -252,10 +275,16 @@ class SecondViewEncoder(threading.Thread):
                 report = time.monotonic() + 5
         view.close()
 
-    def offer(self, queue, packet):
+    def offer(self, queue, packet, key):
+        # Event loop thread. Packets planned before a restart may still come: none until a key frame.
+        if queue in self.waiting:
+            if not key:
+                return
+            self.waiting.discard(queue)
         if queue.full():  # the viewer is late: drop what waits and restart on a key frame
             while not queue.empty():
                 queue.get_nowait()
+            self.waiting.add(queue)
             with self.lock:
                 self.restart()
             return
