@@ -33,11 +33,12 @@ class RemotePad:
         self.view = mmap.mmap(-1, 32, tagname=NAME)
         self.sequence = struct.unpack_from("<I", self.view, 4)[0] & ~1
 
-    def write(self, state):
+    def write(self, state, age=0.0):
+        """age: seconds since the state was received; the plugin drops states older than 250 ms."""
         fields = gamepad(state)
         self.sequence = (self.sequence + 2) & 0xFFFFFFFE
         struct.pack_into("<II", self.view, 0, MAGIC, self.sequence | 1)
-        struct.pack_into("<QHBBhhhh", self.view, 8, _ticks(), *fields)
+        struct.pack_into("<QHBBhhhh", self.view, 8, _ticks() - min(int(age * 1000), 60_000), *fields)
         struct.pack_into("<I", self.view, 4, self.sequence)
 
     def close(self):
@@ -53,4 +54,6 @@ if __name__ == "__main__":
     pad.write(start_up)
     magic, sequence, tick, buttons = struct.unpack_from("<IIQH", pad.view, 0)
     assert magic == MAGIC and sequence % 2 == 0 and tick > 0 and buttons == 0x1010
+    pad.write(zero, .3)
+    assert _ticks() - struct.unpack_from("<Q", pad.view, 8)[0] >= 300
     print("remote_pad ok")

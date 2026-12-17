@@ -57,4 +57,5 @@ class SeatVideo(VideoStreamTrack):
             chroma.update(bytes([value]) * chroma.buffer_size)
         frame.pts = index * (CLOCK // FPS)
         frame.time_base = Fraction(1, CLOCK)
+        self.sent_at = time.monotonic()
         return frame

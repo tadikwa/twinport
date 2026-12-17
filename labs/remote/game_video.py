@@ -307,7 +307,9 @@ class GameVideo(MediaStreamTrack):
             raise MediaStreamError
         if self.entry is None:
             self.entry = self.encoder.subscribe()
-        return await self.entry[1].get()
+        packet = await self.entry[1].get()
+        self.sent_at = time.monotonic()  # the host's lease on P2's commands follows it
+        return packet
 
     def stop(self):
         if self.entry:

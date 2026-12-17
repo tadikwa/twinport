@@ -119,15 +119,15 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
         while active():
             state = read_pad()
             age = video_age()
-            if state is not None and age is not None and age > VIDEO_BLIND:
-                state = None
+            if state is not None and (age is None or age > VIDEO_BLIND):
+                state = None  # no picture yet, or none for a while: the pad rests
             if state is not None or previous:
                 seq += 1
                 msg = {"generation": generation, "lease": lease, "seq": seq}
                 if state is None:
                     msg["type"] = "neutral"
                 else:
-                    msg.update(type="input", **state)
+                    msg.update(type="input", video=round(age * 1000), **state)
                 sent[seq] = time.perf_counter()
                 await ws.send_json(msg)
             previous = state is not None
@@ -149,9 +149,11 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
             if (age is None and time.monotonic() - offered > VIDEO_FIRST) or (age is not None and age > VIDEO_DEAD):
                 raise ConnectionError("vidéo interrompue")
             message = await ws.receive_json(timeout=3)
-            if message["type"] == "answer":
+            if not isinstance(message, dict):
+                continue
+            if message.get("type") == "answer":
                 await peer.setRemoteDescription(RTCSessionDescription(type="answer", sdp=message["sdp"]))
-            elif message["type"] == "echo":
+            elif message.get("type") == "echo":
                 lease = message["lease"]
                 if (start := sent.pop(message.get("seq"), None)) is not None:
                     rtts.append((time.perf_counter() - start) * 1000)
@@ -163,9 +165,9 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
                     if len(sent) > 300:
                         sent.clear()
                 on_state(message)
-            elif message["type"] == "video_error":
+            elif message.get("type") == "video_error":
                 on_state({"video_error": True})
-            elif message["type"] == "hud" and on_hud:
+            elif message.get("type") == "hud" and on_hud:
                 on_hud(str(message.get("text", "")))
     finally:
         inputs.cancel()

@@ -23,6 +23,8 @@ from video import SeatVideo
 ROOT = Path(__file__).resolve().parent
 ZERO = {"axes": [0.0] * 4, "buttons": [0.0] * 17}
 STALE_SECONDS = 0.250
+# Commands drive P2 only while P2's pictures flow: sent by this host and shown by the client this recently.
+VIDEO_STALE_SECONDS = 1.0
 RESERVE_SECONDS = 10
 MAX_SEQUENCE = 2 ** 32 - 1
 SUBNETS = tuple(map(IPv4Network, ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
@@ -61,6 +63,10 @@ class Seat:
     pad: dict = field(default_factory=lambda: ZERO)
     active: bool = False
     count: int = 0
+
+    def video_fresh(self, now):
+        """A picture of this seat left for its client within VIDEO_STALE_SECONDS (the tracks stamp sent_at)."""
+        return self.video is not None and now - getattr(self.video, "sent_at", -1e9) < VIDEO_STALE_SECONDS
 
     def neutral(self, reason):
         if self.active:
@@ -151,6 +157,8 @@ class Host:
             for seat in self.seats:
                 if seat.active and now - seat.last_input >= STALE_SECONDS:
                     seat.neutral("silence ≥250 ms")
+                elif seat.active and not seat.video_fresh(now):
+                    seat.neutral("vidéo périmée")
                 self.pad_out(seat)
                 if not seat.ws and seat.token and now >= seat.reserve_until:
                     LOG.info("P%s, réservation expirée", seat.number)
@@ -284,14 +292,21 @@ class Host:
                     LOG.info("P%s libéré", seat.number)
                     break
                 if kind == "neutral":
-                    if self.next_sequence(seat, msg):
+                    if msg.get("lease") == seat.lease and self.next_sequence(seat, msg):
                         seat.neutral("manette absente ou page masquée")
                         await self.ack(ws, seat)
                 elif kind == "input":
                     state = pad_state(msg)
                     now = time_now()
+                    shown = msg.get("video")  # ms since the client showed its last picture
                     if (state is None or type(msg.get("lease")) is not int or msg["lease"] != seat.lease
                             or now - seat.last_input < .008 or not self.next_sequence(seat, msg)):
+                        continue
+                    if type(shown) is not int or shown > VIDEO_STALE_SECONDS * 1000 or not seat.video_fresh(now):
+                        # The lease ends with the pictures: P2 is never driven blind, nor by an old stick.
+                        if seat.active:
+                            seat.neutral("vidéo périmée")
+                            await self.ack(ws, seat)
                         continue
                     seat.pad, seat.last_input = state, now
                     self.pad_out(seat)
@@ -326,7 +341,8 @@ class Host:
     def pad_out(self, seat):
         # A connected seat keeps its controller slot in the game, at rest when it is neutral.
         if self.remote_pad and seat.number == 2 and seat.ws:
-            self.remote_pad.write(seat.pad)
+            # Stamped with the state's own reception: the plugin's 250 ms limit counts from there.
+            self.remote_pad.write(seat.pad, time_now() - seat.last_input if seat.active else 0.0)
 
     @staticmethod
     def next_sequence(seat, msg):
@@ -338,8 +354,8 @@ class Host:
 
     @staticmethod
     async def ack(ws, seat):
-        await ws.send_json({"type": "echo", "seq": seat.sequence, "count": seat.count,
-                            "active": seat.active, "lease": seat.lease, **seat.pad})
+        await ws.send_json({"type": "echo", "seq": seat.sequence, "count": seat.count, "active": seat.active,
+                            "lease": seat.lease, "video": seat.video_fresh(time_now()), **seat.pad})
 
     async def answer(self, ws, seat, msg):
         if seat.ws is not ws:
