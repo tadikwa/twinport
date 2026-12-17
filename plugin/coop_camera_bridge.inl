@@ -1460,7 +1460,7 @@ void BindEntityLod(std::uintptr_t base, std::size_t size) {
     if (entityLodInstalled && lodTraceEnabled) BindLodChainTrace();
     char coneOption[4]{};
     if (entityLodInstalled && entityLodEnabled &&
-        GetEnvironmentVariableA("TWINPORT_LOD_P1_VIS", coneOption, sizeof(coneOption)) == 1 && coneOption[0] == '1') {
+        !(GetEnvironmentVariableA("TWINPORT_LOD_P1_VIS", coneOption, sizeof(coneOption)) == 1 && coneOption[0] == '0')) {
         constexpr std::uint8_t prefix[]{0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xB0, 0, 0, 0};
         constexpr std::uint8_t firstCall[]{0xE8, 0x4F, 0x9E, 0x5C, 0x01};
         constexpr std::uint8_t secondCall[]{0xE8, 0xCF, 0x9D, 0x5C, 0x01};
@@ -1486,8 +1486,8 @@ void BindEntityLod(std::uintptr_t base, std::size_t size) {
 
 void BindLodTrace(std::uintptr_t base, std::size_t size) {
     char minText[4]{};
-    lodMinEnabled = !(GetEnvironmentVariableA("TWINPORT_LOD_MIN", minText, sizeof(minText)) &&
-                      std::strcmp(minText, "0") == 0);
+    lodMinEnabled = GetEnvironmentVariableA("TWINPORT_LOD_MIN", minText, sizeof(minText)) &&
+                    std::strcmp(minText, "1") == 0;  // objects only, not validated: opt-in
     char idText[9]{};
     const auto length = GetEnvironmentVariableA("TWINPORT_LOD_TRACE_ECS", idText, sizeof(idText));
     unsigned id = 0;
