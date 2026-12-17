@@ -15,7 +15,7 @@ from aiohttp import web
 from zeroconf import IPVersion, Zeroconf
 
 from game_video import SecondViewEncoder
-from host import Host, server_tls, setup_ice
+from host import ZERO, Host, server_tls, setup_ice
 from identity import issue, save
 from lan import Endpoint, advertisement, auto_bind, invite_text, private
 from remote_hud import RemoteHud
@@ -75,6 +75,7 @@ class NativeHost(Host):
         app.router.add_get("/connect", self.connect)
         app.router.add_post("/pair/claim", self.claim)
         app.cleanup_ctx.append(self.lifecycle)
+        app.on_shutdown.append(self.close_connections)
         return app
 
     @web.middleware
@@ -173,14 +174,28 @@ async def run(args):
                 host.begin_window()
         stop.unlink(missing_ok=True)
     finally:
-        if zc:
-            if service:
-                await asyncio.to_thread(zc.unregister_service, service)
-            zc.close()
+        # Most needed first: TwinPort ends the host 4 s after asking. A failing step (network gone, mDNS stuck)
+        # never leaves P2's pad held or the ports taken.
+        if host.remote_pad:
+            host.remote_pad.write(ZERO, 60)  # at rest and already too old: the plugin gives the slot back at once
+        await secure.cleanup()  # closes the clients' connections and their video
         await pair.cleanup()
-        await secure.cleanup()
+        if host.remote_pad:
+            host.remote_pad.write(ZERO, 60)  # again: the seats' watchdog may have written until cleanup stopped it
+            host.remote_pad.close()
+        (args.state / "seats.json").unlink(missing_ok=True)
         if host.game_video:
             host.game_video.stop()
+        if zc:
+            try:
+                if service:
+                    await asyncio.wait_for(asyncio.to_thread(zc.unregister_service, service), 2)
+                zc.close()
+            except Exception as error:
+                LOG.warning("mDNS non retiré proprement : %s", error)
+        if host.game_video:
+            await asyncio.to_thread(host.game_video.join, 1)
+        LOG.info("TwinPort Host arrêté.")
 
 
 def main():

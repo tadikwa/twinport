@@ -1539,8 +1539,15 @@ static void StartRemoteHost() {
         Log(L"[!!] " + T("launcher.log.remote_failed", "TwinPort Remote did not start"), C_TERM_ERR);
         return;
     }
-    if (g_remoteJob) AssignProcessToJobObject(g_remoteJob, pi.hProcess);
-    ResumeThread(pi.hThread);
+    if (!g_remoteJob || !AssignProcessToJobObject(g_remoteJob, pi.hProcess))
+        Log(L"[..] remote job " + std::to_wstring(GetLastError()) + L": stopped with the game only", C_TERM_WARN);
+    if (ResumeThread(pi.hThread) == (DWORD)-1) {  // a host left suspended would hold nothing but never listen
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        Log(L"[!!] " + T("launcher.log.remote_failed", "TwinPort Remote did not start"), C_TERM_ERR);
+        return;
+    }
     CloseHandle(pi.hThread);
     g_remoteHost = pi.hProcess;
     g_remoteSince = GetTickCount64();

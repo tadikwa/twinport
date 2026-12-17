@@ -26,6 +26,7 @@ from lan import Discovery, Endpoint, split_invite
 from windows_io import Credentials, XInput
 
 APP = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "TwinPort Labs"
+RETRY_SECONDS = 120  # without the game for that long, the client stops retrying and says so
 
 
 class BitmapHeader(ctypes.Structure):
@@ -376,6 +377,7 @@ class Window:
         xinput = XInput(self.options.pad)
         resume = None
         connected_once = False
+        delay, lost_at = .8, None  # retry pace, and when the game was lost (None while connected)
         while not self.stopped.is_set():
             seen = self.discovery.snapshot() if self.discovery else ()
             endpoint = next((e for e in seen if e.id == endpoint.id), endpoint)
@@ -390,6 +392,7 @@ class Window:
                         joined = await acquire(ws, trust, resume)
                         resume = joined["resume"]
                         connected_once = True
+                        delay, lost_at = .8, None
                         self.events.put(("hint", f"P{joined['seat']} · connecté"))
                         consumer = None
                         got_video = False
@@ -431,6 +434,8 @@ class Window:
                         def echoed(message):
                             if message.get("video_error"):
                                 self.events.put(("hint", "Impossible de négocier le flux. Vérifiez le réseau local."))
+                            elif message.get("video") is False:
+                                self.events.put(("status", "Image en attente · commandes au repos"))
                             elif message.get("active"):
                                 self.events.put(("status", f"P{joined['seat']} · manette reçue · {message['count']} états"))
                             else:
@@ -460,9 +465,13 @@ class Window:
                 if not connected_once:
                     raise PairError("Hôte inaccessible ou identité TLS refusée.")
             if not self.stopped.is_set():
+                lost_at = lost_at or time.monotonic()
+                if time.monotonic() - lost_at > RETRY_SECONDS:
+                    raise PairError("La partie ne répond plus depuis 2 minutes. Vérifiez que le jeu tourne, puis Rejoindre.")
                 self.events.put(("hint", "Reconnexion automatique…"))
                 self.events.put(("status", "Commandes au repos"))
-                await asyncio.sleep(.8)
+                await asyncio.to_thread(self.stopped.wait, delay)  # Quitter n'attend pas la fin du délai
+                delay = min(delay * 2, 5.0)
 
     def tick(self):
         found = self.discovery.snapshot() if self.discovery else ()

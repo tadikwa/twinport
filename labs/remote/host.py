@@ -13,7 +13,7 @@ import secrets
 import ssl
 import time
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
 import aioice.ice
 
@@ -136,6 +136,7 @@ class Host:
             app.router.add_get(url, partial(self.serve, file, content_type))
         app.router.add_get("/connect", self.connect)
         app.cleanup_ctx.append(self.lifecycle)
+        app.on_shutdown.append(self.close_connections)
         return app
 
     async def serve(self, file, content_type, _request):
@@ -146,10 +147,13 @@ class Host:
         yield
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
-        for ws in list(self.connections):
-            await ws.close()
         for seat in self.seats:
             await seat.close_media()
+
+    async def close_connections(self, _app):
+        # on_shutdown, before aiohttp waits for its handlers: an open WebSocket held the host's stop for ~3 s.
+        await asyncio.gather(*(ws.close(code=WSCloseCode.GOING_AWAY, message=b"host stopping")
+                               for ws in list(self.connections)), return_exceptions=True)
 
     async def watch_connections(self):
         while True:

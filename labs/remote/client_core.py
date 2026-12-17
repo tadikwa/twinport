@@ -7,7 +7,7 @@ import hmac
 import socket
 import ssl
 
-from aiohttp import ClientSession, ClientTimeout
+from aiohttp import ClientSession, ClientTimeout, WSMsgType
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 import aioice.ice
 
@@ -86,7 +86,7 @@ def connection(client, endpoint, trust):
 
 async def acquire(ws, trust, resume=None):
     await ws.send_json({"type": "join", "device": trust.device, "resume": resume})
-    response = await ws.receive_json(timeout=4)
+    response = await asyncio.wait_for(ws.receive_json(), 4)  # receive(timeout=) is restarted by each pong
     if response["type"] != "joined":
         raise SeatError(response.get("reason", "join_failed"))
     return response
@@ -137,18 +137,32 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
             await asyncio.sleep(.033)
 
     inputs = asyncio.create_task(push_input())
+    reading = None
     peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
     peer.on("track", on_track)
     try:
         peer.addTransceiver("video", direction="recvonly")
         await peer.setLocalDescription(await peer.createOffer())
         await ws.send_json({"type": "offer", "generation": generation, "sdp": peer.localDescription.sdp})
-        offered = time.monotonic()
+        offered = heard = time.monotonic()
         while active():
             age = video_age()
             if (age is None and time.monotonic() - offered > VIDEO_FIRST) or (age is not None and age > VIDEO_DEAD):
                 raise ConnectionError("vidéo interrompue")
-            message = await ws.receive_json(timeout=3)
+            # Not receive(timeout=…): each heartbeat pong restarts it, so a silent host would hold this loop
+            # forever (no leave on Quit, no dead-video check). The same read is awaited again until it ends.
+            if reading is None:
+                reading = asyncio.ensure_future(ws.receive())
+            done, _ = await asyncio.wait({reading}, timeout=.5)
+            if not done:
+                if time.monotonic() - heard > 3:
+                    raise ConnectionError("hôte silencieux")
+                continue
+            frame, reading = reading.result(), None
+            if frame.type != WSMsgType.TEXT:
+                raise ConnectionError("connexion fermée")
+            heard = time.monotonic()
+            message = frame.json()
             if not isinstance(message, dict):
                 continue
             if message.get("type") == "answer":
@@ -170,8 +184,10 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
             elif message.get("type") == "hud" and on_hud:
                 on_hud(str(message.get("text", "")))
     finally:
-        inputs.cancel()
-        await asyncio.gather(inputs, return_exceptions=True)
+        for task in (inputs, reading):
+            if task:
+                task.cancel()
+        await asyncio.gather(*(t for t in (inputs, reading) if t), return_exceptions=True)
         if not active() and not ws.closed:
             try:
                 await ws.send_json({"type": "leave", "generation": generation})
