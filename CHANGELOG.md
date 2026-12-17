@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0 Beta 3 "Cleaner Split Screen"
+
+Still on VODKA 0.7.7. `shvi_core.dll`, the plugin, TwinPort.exe and the Remote client change; `vodka-coop.exe` is the Beta 2 file (build ID `0.8.0-beta2-twinport+vodka.0.7.7`), the NativeDB table the Alpha 1 file.
+
+- Split screen: each view now asks the game for the detail level of the two players' characters with that view's own camera. Player 1 and player 2 keep their detailed models in the other player's view instead of dropping to the far, simplified model past about 35 m.
+- TwinPort Remote: clean stops (the host stops within about 2 s), reliable reconnection, and player 2 can press START before the first picture arrives.
+
+Known limitations
+
+- The two main characters are usually detailed, but can still switch to simplified geometry when they move farther apart. Nearby pedestrians show the same defect in split screen.
+- Sound can misbehave while both views run (seen by the author with physical controllers, not yet analysed).
+- Those of Beta 2 otherwise: about 17 to 21 images per second for each player in split screen, some prompts in player 2's half, vehicles with two physical controllers not confirmed, Remote tested on one PC only.
+
 ## 0.8.0 Beta 2 "VODKA 0.7.7 Compatibility"
 
 A compatibility beta: TwinPort moves to VODKA 0.7.7, with no new feature. Update VODKA to 0.7.7 first: Beta 2 refuses VODKA 0.7.6 and older, and Beta 1 refuses 0.7.7.

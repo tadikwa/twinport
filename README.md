@@ -5,8 +5,8 @@
 <p align="center"><b>GTA VI · <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.7.7</b></p>
 
 <p align="center">
-  <a href="https://github.com/tadikwa/twinport/releases/download/v0.8.0-beta2/TwinPort-0.8.0-beta2-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.8.0 Beta 2 (Windows x64, 64.8 MB)" width="420"></a><br>
-  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.8.0-beta2">Release notes, sources and SHA-256</a></sub>
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.8.0-beta3/TwinPort-0.8.0-beta3-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.8.0 Beta 3 (Windows x64, 64.8 MB)" width="420"></a><br>
+  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.8.0-beta3">Release notes, sources and SHA-256</a></sub>
 </p>
 
 ## Install
@@ -15,11 +15,11 @@
 2. Open `TwinPort\TwinPort.exe`, choose the mode (**Solo**, **Co-op - shared camera** or **Co-op - split top/bottom (2 players)**, **Co-op - split left/right (experimental)** or **Co-op - Remote (experimental)**), click **Play**, then **Play** in VODKA. TwinPort remembers the mode.
 3. Players 2, 3 and 4 press **START** in game.
 
-New in 0.8.0, Independent Views: two players, two cameras. In TwinPort's main window, choose **Co-op - split top/bottom (2 players)**: as soon as player 2 presses START, player 1 is on top and player 2 below, on one screen. Each player gets their own HUD and markers. Beta 1 fixes player 2's hair and camera, lets player 2 aim along their camera, adds left/right (whole 16:9 views on a 32:9 screen) and switches the split from the in-game menu. TwinPort Remote (player 2 on another PC) is back as an experimental mode. About 17 to 21 images per second for each player, tested on one PC. The shared camera stays the default, with Smart Combat (0.7.0) unchanged. Beta 2 brings this to VODKA 0.7.7, with no new feature. Full list: [CHANGELOG.md](CHANGELOG.md).
+New in 0.8.0, Independent Views: two players, two cameras. In TwinPort's main window, choose **Co-op - split top/bottom (2 players)**: as soon as player 2 presses START, player 1 is on top and player 2 below, on one screen. Each player gets their own HUD and markers. Beta 1 fixes player 2's hair and camera, lets player 2 aim along their camera, adds left/right (whole 16:9 views on a 32:9 screen) and switches the split from the in-game menu. TwinPort Remote (player 2 on another PC) is back as an experimental mode. About 17 to 21 images per second for each player, tested on one PC. The shared camera stays the default, with Smart Combat (0.7.0) unchanged. Beta 2 brings this to VODKA 0.7.7. Beta 3 keeps the two players' characters detailed in each other's view and makes Remote stop and reconnect cleanly. Full list: [CHANGELOG.md](CHANGELOG.md).
 
 You need VODKA 0.7.7 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
-**Updating from an older TwinPort:** update VODKA to 0.7.7 first (TwinPort 0.8.0 Beta 2 refuses 0.7.6 and older), close TwinPort and VODKA, extract the new `TwinPort` folder over the old one and replace the files. Your saves, settings, caches and mods are not touched. Tick **Load external mods** again if you used it.
+**Updating from an older TwinPort:** update VODKA to 0.7.7 first (TwinPort 0.8.0 Beta 2 and Beta 3 refuse 0.7.6 and older), close TwinPort and VODKA, extract the new `TwinPort` folder over the old one and replace the files. Your saves, settings, caches and mods are not touched. Tick **Load external mods** again if you used it.
 
 <p align="center"><img src="assets/screenshots/controllers.png" alt="TwinPort controller manager with four player slots" width="60%"></p>
 
@@ -47,7 +47,7 @@ You need VODKA 0.7.7 and one controller per player. TwinPort is not code-signed:
 | Player 1 aim | Tested in game at 3 m and 14 m (automated runs), checked again with 0.7.0 |
 | Free aim and reticle of players 2 to 4, passenger seats | Tested in game (automated runs) |
 | Aim modes of players 2 to 4, target switch, colour frame | Tested in game against up to twelve test enemies in a street (automated runs), played by the author; not yet in a mission |
-| A real install | 0.7.0 played with physical controllers and confirmed by the author on VODKA 0.7.5; 0.8.0 Beta 2 started on VODKA 0.7.7 from the release ZIP (automated run); Alpha 1 split screen played by the author with physical controllers, Beta 1 not yet |
+| A real install | 0.7.0 played with physical controllers and confirmed by the author on VODKA 0.7.5; 0.8.0 Beta 3 started on VODKA 0.7.7 from the release ZIP (automated run); Alpha 1 and the Beta 3 candidate split screen played by the author with physical controllers |
 | Other VODKA versions | Refused |
 | Kerosene (**Load external mods**) | Loads once the game is on screen when the box is ticked; Kerosene checked on VODKA 0.7.6 (automated run), not yet on 0.7.7, not every mod verified |
 | Split top and bottom (two players, one screen) | Tested in game on one PC (automated runs): picture stability, HUD and markers of each player |
@@ -58,6 +58,7 @@ You need VODKA 0.7.7 and one controller per player. TwinPort is not code-signed:
 
 Known limitations:
 
+- Split screen: the two main characters are usually detailed, but can still switch to simplified geometry when far apart, and so can nearby pedestrians. Sound can misbehave while both views run.
 - Unlimited ammo applies to players 2 to 4 only; player 1 keeps the game's own ammo.
 - Real ammo does not limit players 2 to 4 yet: their reserve does not go down when they fire.
 - Leave VODKA's experimental Frame Warp off with TwinPort (not tested with the co-op cameras).
