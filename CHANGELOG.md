@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0 Beta 2 "VODKA 0.7.7 Compatibility"
+
+A compatibility beta: TwinPort moves to VODKA 0.7.7, with no new feature. Update VODKA to 0.7.7 first: Beta 2 refuses VODKA 0.7.6 and older, and Beta 1 refuses 0.7.7.
+
+- `vodka-coop.exe` is rebuilt from VODKA 0.7.7 with the Beta 1 TwinPort changes (build ID `0.8.0-beta2-twinport+vodka.0.7.7`). It keeps VODKA 0.7.7's own changes (copy slabs, compacted ray-tracing structures, per-stick response curves). The official `vodka.exe` is also tuned with profile-guided optimisation, whose profile is not published: `vodka-coop.exe` has the same code without that extra step.
+- Two compatibility fixes in the TwinPort changes: the memory-pool lookup follows VODKA 0.7.7's new API, and a compacted ray-tracing structure is never kept as a rehydrate (that TwinPort option stays off by default).
+- VODKA 0.7.7's launcher profiles keep working: TwinPort only switches the core path (`paths.larpExe`), which stays outside the profiles.
+- TwinPort.exe, its README and the install scripts now target VODKA 0.7.7. `shvi_core.dll`, the plugin and the Remote client are the Beta 1 files, the NativeDB table is the Alpha 1 file.
+- The first start after the update rebuilds VODKA's shader and pipeline caches once: it takes longer and the first minutes are less smooth. That is a one-time cost.
+
+Known limitations: those of Beta 1, unchanged.
+
 ## 0.8.0 Beta 1
 
 The first beta of the split view, on VODKA 0.7.6. Classic co-op (one shared camera, up to four players) and Smart Combat are unchanged. `vodka-coop.exe` (build ID `0.8.0-beta1-twinport+vodka.0.7.6`), `shvi_core.dll`, the plugin and TwinPort.exe change; the NativeDB table is the Alpha 1 file.
