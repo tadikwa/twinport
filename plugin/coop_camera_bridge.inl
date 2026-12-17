@@ -1103,7 +1103,44 @@ std::atomic<std::uint32_t> localKey[2][6]{};    // L+0x68 of each record slot, 0
 std::atomic<std::uintptr_t> localL[2][6]{};
 CameraBlock derivedCamera[2]{};                 // under viewCameraLock
 std::uint64_t derivedFrame[2]{};
+constexpr std::uintptr_t kLodConeRva = 0x1644320;
+constexpr std::uintptr_t kFirstLodConeCallRva = 0x7A4CC, kSecondLodConeCallRva = 0x7A54C;
+std::atomic<bool> p1ConeReplayEnabled{false};
+struct P1ConeSample {
+    CameraBlock camera;
+    std::uint64_t frame;
+    std::uintptr_t persistent;
+    std::uint32_t key;
+};
+P1ConeSample p1ConeSample{};  // under viewCameraLock
+thread_local const std::uint8_t* p1ConeFlags = nullptr;
+
+using LodCone = std::uint64_t (*)(const void*, float, const void*, float, float, const void*,
+                                 float, std::uint8_t, const std::uint8_t*);
+LodCone originalLodCone = nullptr;
+
+struct ScopedP1ConeFlags {
+    explicit ScopedP1ConeFlags(const std::uint8_t* flags) : previous(p1ConeFlags) { p1ConeFlags = flags; }
+    ~ScopedP1ConeFlags() { p1ConeFlags = previous; }
+    const std::uint8_t* previous;
+};
+
+std::uint64_t ReplayP1LodCone(const void* derivedAxis, float lensCorrection, const void* poseAxis, float fov,
+                            float scale, const void* direction, float distance, std::uint8_t second,
+                            const std::uint8_t* flags) {
+    if (flags && flags == p1ConeFlags) {
+        const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+        if (caller == imageBase + kFirstLodConeCallRva + 5 || caller == imageBase + kSecondLodConeCallRva + 5) {
+            const auto nativeVisible = static_cast<std::uint8_t>(*flags | 1);
+            return originalLodCone(derivedAxis, lensCorrection, poseAxis, fov, scale, direction,
+                                   distance, second, &nativeVisible);
+        }
+    }
+    return originalLodCone(derivedAxis, lensCorrection, poseAxis, fov, scale, direction, distance, second, flags);
+}
+
 bool lodAb = false, lodRuleOn = true;
+bool p1VisAb = false, p1VisOn = true;  // TWINPORT_LOD_P1_VIS_AB: P1 replay ON/OFF every 10 s, P2 rule stays on
 std::atomic<std::uint64_t> traceWindowEnd{0}, traceNextWindow{0};
 std::atomic<std::uint32_t> lodLines{0};
 constexpr std::uint32_t kLodLineLimit = 15000;
@@ -1168,6 +1205,10 @@ void LodViewTick(int view) {
     if (on != lodRuleOn) SHVI_LOG("coop lod: rule %s (A/B) frame=%llu", on ? "ON" : "OFF",
                                   static_cast<unsigned long long>(latestBuiltFrame.load()));
     lodRuleOn = on;
+    const bool p1On = !p1VisAb || (GetTickCount64() / 10000) % 2 == 0;
+    if (p1On != p1VisOn) SHVI_LOG("coop lod: P1 replay %s (A/B) frame=%llu", p1On ? "ON" : "OFF",
+                                  static_cast<unsigned long long>(latestBuiltFrame.load()));
+    p1VisOn = p1On;
     if (!lodTraceEnabled) return;
     const auto frame = latestBuiltFrame.load(std::memory_order_relaxed);
     if (frame >= traceNextWindow.load()) {
@@ -1231,9 +1272,43 @@ void NearestEntityLod(const void* camera, void* settings, std::uint32_t kind, st
         }
         ReleaseSRWLockShared(&viewCameraLock);
     }
+    const auto coneFlags = entity[0xC8];
+    const auto frame = latestBuiltFrame.load(std::memory_order_relaxed);
+    bool replayP1Cone = false;
+    bool recordP1Cone = false;
+    P1ConeSample sample{};
+    if (ped == 0 && work && liveView >= 0 && p1VisOn && p1ConeReplayEnabled.load(std::memory_order_relaxed)) {
+        std::uintptr_t persistent = 0;
+        std::memcpy(&persistent, entity + 0xD0, sizeof(persistent));
+        if (persistent && localL[0][slot].load(std::memory_order_relaxed) + 0x20 == persistent) {
+            if (liveView == 0 && !use && (coneFlags & 1)) {
+                std::memcpy(sample.camera.bytes, camera, kCameraBlockSize);
+                sample.frame = frame;
+                sample.persistent = persistent;
+                sample.key = key;
+                recordP1Cone = true;
+            }
+            if (liveView == 1 && use && !(coneFlags & 1) && usedFrame && frame - usedFrame == 1) {
+                AcquireSRWLockShared(&viewCameraLock);
+                replayP1Cone = p1ConeSample.frame == usedFrame && p1ConeSample.key == key &&
+                               p1ConeSample.persistent == persistent &&
+                               Distance2(at, reinterpret_cast<const float*>(p1ConeSample.camera.bytes)) < liveDistance;
+                if (replayP1Cone) other = p1ConeSample.camera;
+                ReleaseSRWLockShared(&viewCameraLock);
+            }
+        }
+    }
     const auto* used = use ? other.bytes : static_cast<const std::uint8_t*>(camera);
     const std::uint8_t before84 = entity[0x84];
-    originalEntityLod(used, settings, kind, entity);
+    {
+        const ScopedP1ConeFlags coneScope(replayP1Cone ? entity + 0xC8 : nullptr);
+        originalEntityLod(used, settings, kind, entity);
+    }
+    if (recordP1Cone && entity[0x84] < 4) {
+        AcquireSRWLockExclusive(&viewCameraLock);
+        if (frame == latestBuiltFrame.load(std::memory_order_relaxed)) p1ConeSample = sample;
+        ReleaseSRWLockExclusive(&viewCameraLock);
+    }
     lastCalcPed = ped;
     lastUsed8A = used[0x8A];
     if (!InTraceWindow()) return;
@@ -1258,7 +1333,7 @@ void NearestEntityLod(const void* camera, void* settings, std::uint32_t kind, st
     SHVI_LOG("coop lod: calc f=%llu tid=%lu P%d char s=%d key=%08X %s ent=%p L=%p lmatch=%u live=P%d used=%s/f%llu "
              "d_live=%.1f d_other=%.1f raw=%.2f +60=%.3f eff=%.3f lvl %u->%u set9=%u kind=%u | cam pos=(%.1f %.1f %.1f) "
              "c0=(%.3f %.3f %.3f %.3f) d0=%.3f d4=%.3f 88=%02X 8a=%u d8=%02X da=%02X db=%02X | live c0w=%.3f d0=%.3f 8a=%u "
-             "| rec cb=%02X p40=%llX recLvl=%u",
+             "| rec cb=%02X p40=%llX recLvl=%u | cone c8=%02X workCB=%02X p1Replay=%u",
              static_cast<unsigned long long>(latestBuiltFrame.load()), GetCurrentThreadId(), ped + 1, slot, key,
              work ? "work" : "direct", entity, reinterpret_cast<void*>(object),
              object == localL[ped][slot].load() ? 1u : 0u, liveView + 1, use ? "OTHER" : "live",
@@ -1266,7 +1341,7 @@ void NearestEntityLod(const void* camera, void* settings, std::uint32_t kind, st
              effective, before84, entity[0x84], settings ? static_cast<const std::uint8_t*>(settings)[9] : 0xFFu, kind,
              c[0], c[1], c[2], c[0x30], c[0x31], c[0x32], c[0x33], c[0x34], c[0x35], used[0x88], used[0x8A], used[0xD8],
              used[0xDA], used[0xDB], l[0x33], l[0x34], static_cast<const std::uint8_t*>(camera)[0x8A], pubFlags,
-             static_cast<unsigned long long>(pub40), pubLevel);
+             static_cast<unsigned long long>(pub40), pubLevel, coneFlags, entity[0xCB], replayP1Cone ? 1u : 0u);
 }
 
 // 0x7A1A0(group, work, persistent) runs after 0x7A340 on the batched path. It reads the GLOBAL camera block
@@ -1383,6 +1458,23 @@ void BindEntityLod(std::uintptr_t base, std::size_t size) {
     keepViewCameras = entityLodInstalled;
     if (entityLodInstalled) pedLodProbe = &LodViewTick;  // local characters' keys, A/B phase, trace window
     if (entityLodInstalled && lodTraceEnabled) BindLodChainTrace();
+    char coneOption[4]{};
+    if (entityLodInstalled && entityLodEnabled &&
+        GetEnvironmentVariableA("TWINPORT_LOD_P1_VIS", coneOption, sizeof(coneOption)) == 1 && coneOption[0] == '1') {
+        constexpr std::uint8_t prefix[]{0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xB0, 0, 0, 0};
+        constexpr std::uint8_t firstCall[]{0xE8, 0x4F, 0x9E, 0x5C, 0x01};
+        constexpr std::uint8_t secondCall[]{0xE8, 0xCF, 0x9D, 0x5C, 0x01};
+        const bool installed = size >= kLodConeRva + sizeof(prefix) &&
+            std::memcmp(reinterpret_cast<const void*>(base + kFirstLodConeCallRva), firstCall, sizeof(firstCall)) == 0 &&
+            std::memcmp(reinterpret_cast<const void*>(base + kSecondLodConeCallRva), secondCall, sizeof(secondCall)) == 0 &&
+            HookAt(kLodConeRva, prefix, sizeof(prefix), reinterpret_cast<void*>(&ReplayP1LodCone),
+                   reinterpret_cast<void**>(&originalLodCone), "P1 native LOD cone");
+        p1ConeReplayEnabled.store(installed, std::memory_order_relaxed);
+        p1VisAb = GetEnvironmentVariableA("TWINPORT_LOD_P1_VIS_AB", coneOption, sizeof(coneOption)) == 1 &&
+                  coneOption[0] == '1';
+        SHVI_LOG("coop lod: P1 native visibility replay %s%s", installed ? "on" : "unavailable",
+                 p1VisAb ? ", A/B every 10 s" : "");
+    }
     lodAb = GetEnvironmentVariableA("TWINPORT_LOD_AB", text, sizeof(text)) && std::strcmp(text, "1") == 0;
     if (!entityLodInstalled) {
         MH_RemoveHook(entry);
