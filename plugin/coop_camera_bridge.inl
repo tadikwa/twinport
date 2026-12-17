@@ -534,6 +534,130 @@ void ApplyGameplayView(void* owner, const EngineCameraInput* input) {
     ReleaseSRWLockExclusive(&viewLock);
 }
 
+// Diagnostics only, for one ECS generation. The original LOD query still
+// computes and publishes all results. The latest camera tick is a timestamp
+// for correlation, not an attribution of a worker's job to P1 or P2.
+constexpr std::uintptr_t kLodQueryRva = 0x51ECDE0;
+constexpr std::uintptr_t kLodQueryPrimaryCallRva = 0x3D43D7B;
+constexpr std::uintptr_t kLodQueryExtraCallRva = 0x3D43E95;
+constexpr std::uintptr_t kLodOriginRva = 0xAB56F80;
+constexpr std::uintptr_t kLodOriginModeRva = 0xAB56F74;
+constexpr std::uintptr_t kLodFocusModeRva = 0xAB56F20;
+constexpr std::uintptr_t kLodExtraOriginsRva = 0xAB56FA4;
+using LodQuery = bool (*)(std::uintptr_t, const RenderVector*, float, float*, void*, std::uint32_t*, std::uint8_t);
+LodQuery originalLodQuery = nullptr;
+std::uint32_t lodTraceEntity = 0;
+std::atomic<std::uint32_t> lodTraceLines{0};
+bool lodTraceInstalled = false;
+// TWINPORT_LOD_TRACE_ECS=player follows the player's CPed (global set by the profile), whatever its ECS id.
+std::uintptr_t playerPedGlobal = 0;
+bool lodTracePlayer = false;
+// Bursts of 64 consecutive queries every 5 s, so 4096 lines cover the whole walk away and back (about 5 min).
+std::atomic<std::uint64_t> lodTraceNextBurst{0};
+std::atomic<std::uint32_t> lodTraceInBurst{0};
+constexpr std::uint32_t kLodTraceLimit = 4096;
+
+bool TraceLodQuery(std::uintptr_t taggedEntity, const RenderVector* point, float scale, float* best,
+                   void* candidates, std::uint32_t* source, std::uint8_t extraPoint) {
+    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - imageBase;
+    const auto entity = taggedEntity & ~std::uintptr_t{0xF};
+    if ((caller != kLodQueryPrimaryCallRva + 5 && caller != kLodQueryExtraCallRva + 5) ||
+        !entity || !point || !best || !source || lodTraceLines.load(std::memory_order_relaxed) >= kLodTraceLimit) {
+        return originalLodQuery(taggedEntity, point, scale, best, candidates, source, extraPoint);
+    }
+
+    std::uint32_t id = 0;
+    std::memcpy(&id, reinterpret_cast<const void*>(entity + 0x9C), sizeof(id));
+    std::uint32_t target = lodTraceEntity;
+    if (lodTracePlayer) {
+        std::uintptr_t ped = 0;
+        std::memcpy(&ped, reinterpret_cast<const void*>(playerPedGlobal), sizeof(ped));
+        target = 0;
+        if (ped) std::memcpy(&target, reinterpret_cast<const void*>(ped + 0x9C), sizeof(target));
+    }
+    const auto tick = GetTickCount64();
+    if (id != target || !target) return originalLodQuery(taggedEntity, point, scale, best, candidates, source, extraPoint);
+    if (lodTraceInBurst.load(std::memory_order_relaxed) >= 64) {
+        if (tick < lodTraceNextBurst.load(std::memory_order_relaxed))
+            return originalLodQuery(taggedEntity, point, scale, best, candidates, source, extraPoint);
+        lodTraceInBurst.store(0, std::memory_order_relaxed);
+    }
+    if (lodTraceInBurst.fetch_add(1, std::memory_order_relaxed) == 63)
+        lodTraceNextBurst.store(tick + 5000, std::memory_order_relaxed);
+    if (lodTraceLines.fetch_add(1, std::memory_order_relaxed) >= kLodTraceLimit) {
+        return originalLodQuery(taggedEntity, point, scale, best, candidates, source, extraPoint);
+    }
+
+    std::uint64_t lastBuild = 0;
+    AcquireSRWLockShared(&viewLock);
+    lastBuild = gameplayFrame;
+    ReleaseSRWLockShared(&viewLock);
+    RenderVector origin{};
+    std::uint32_t originMode = 0, focusMode = 0, extraOrigins = 0;
+    std::memcpy(&origin, reinterpret_cast<const void*>(imageBase + kLodOriginRva), sizeof(origin));
+    std::memcpy(&originMode, reinterpret_cast<const void*>(imageBase + kLodOriginModeRva), sizeof(originMode));
+    std::memcpy(&focusMode, reinterpret_cast<const void*>(imageBase + kLodFocusModeRva), sizeof(focusMode));
+    std::memcpy(&extraOrigins, reinterpret_cast<const void*>(imageBase + kLodExtraOriginsRva), sizeof(extraOrigins));
+    const auto before = *best;
+    const bool changed = originalLodQuery(taggedEntity, point, scale, best, candidates, source, extraPoint);
+    SHVI_LOG("coop lod: tick=%llu latest_build=%llu tid=%lu ecs=%08X call=%llX "
+             "mode=%u focus=%u extra_origins=%u extra_point=%u "
+             "origin=(%.3f %.3f %.3f) point=(%.3f %.3f %.3f) "
+             "scale=%.4f distance_before=%.4g distance_after=%.4g source=%u changed=%u",
+             static_cast<unsigned long long>(tick), static_cast<unsigned long long>(lastBuild),
+             GetCurrentThreadId(), id, static_cast<unsigned long long>(caller - 5),
+             originMode, focusMode, extraOrigins, static_cast<unsigned>(extraPoint),
+             origin.lane[0], origin.lane[1], origin.lane[2], point->lane[0], point->lane[1], point->lane[2],
+             scale, before, *best, *source, static_cast<unsigned>(changed));
+    return changed;
+}
+
+void BindLodTrace(std::uintptr_t base, std::size_t size) {
+    char idText[9]{};
+    const auto length = GetEnvironmentVariableA("TWINPORT_LOD_TRACE_ECS", idText, sizeof(idText));
+    if (!length) return;
+    unsigned id = 0;
+    lodTracePlayer = std::strcmp(idText, "player") == 0 && playerPedGlobal;
+    if (!lodTracePlayer && (length != 8 || std::strspn(idText, "0123456789abcdefABCDEF") != 8 ||
+        sscanf_s(idText, "%8x", &id) != 1)) {
+        SHVI_LOG("coop lod: TWINPORT_LOD_TRACE_ECS needs eight hexadecimal digits without a prefix");
+        return;
+    }
+
+    constexpr std::uint8_t query[]{0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x80, 0, 0, 0};
+    constexpr std::uint8_t primaryCall[]{0xE8, 0x60, 0x90, 0x4A, 0x01};
+    constexpr std::uint8_t extraCall[]{0xE8, 0x46, 0x8F, 0x4A, 0x01};
+    const auto matches = [base](std::uintptr_t rva, const auto& bytes) {
+        return std::memcmp(reinterpret_cast<const void*>(base + rva), bytes, sizeof(bytes)) == 0;
+    };
+    if (size < kLodExtraOriginsRva + sizeof(std::uint32_t) ||
+        !matches(kLodQueryRva, query) ||
+        !matches(kLodQueryPrimaryCallRva, primaryCall) ||
+        !matches(kLodQueryExtraCallRva, extraCall)) {
+        SHVI_LOG("coop lod: LOD query signature mismatch");
+        return;
+    }
+
+    auto* entry = reinterpret_cast<void*>(base + kLodQueryRva);
+    void* trampoline = nullptr;
+    const auto status = MH_CreateHook(entry, reinterpret_cast<void*>(&TraceLodQuery), &trampoline);
+    if (status != MH_OK) {
+        SHVI_LOG("coop lod: LOD trace could not create hook (%d)", static_cast<int>(status));
+        return;
+    }
+    originalLodQuery = reinterpret_cast<LodQuery>(trampoline);
+    lodTraceEntity = id;
+    lodTraceLines.store(0, std::memory_order_relaxed);
+    const auto enabled = MH_EnableHook(entry);
+    if (enabled != MH_OK) {
+        MH_RemoveHook(entry);
+        SHVI_LOG("coop lod: LOD trace could not enable hook (%d)", static_cast<int>(enabled));
+        return;
+    }
+    lodTraceInstalled = true;
+    SHVI_LOG("coop lod: trace enabled for ECS %08X, limit 2048 queries", id);
+}
+
 void Bind(EngineTable& table, std::uintptr_t base, std::size_t size) {
     constexpr std::uint8_t framePrefix[]{0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53,
                                          0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00};
@@ -614,6 +738,8 @@ void Bind(EngineTable& table, std::uintptr_t base, std::size_t size) {
         return;
     }
 
+    BindLodTrace(base, size);
+
     table.Bind<std::int32_t(const CoopCameraView*, CoopCameraView*)>(
         EngineHash("VI_COOP_SCENE_CAMERA"), &Publish);
     tickView = reinterpret_cast<TickView>(GetProcAddress(GetModuleHandleW(nullptr), "vodka_coop_tick_view"));
@@ -628,6 +754,7 @@ void Disable() {
     Publish(nullptr, nullptr);
     if (tickView) PublishSecond(nullptr, 0);
     if (!imageBase) return;
+    if (lodTraceInstalled) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kLodQueryRva));
     for (const auto rva : {kBuildFrameRva, kPrepareSceneRva, kBuildFrustumRva, kApplyViewRva,
                            kPublishSceneCameraRva, kUpdatePlayerControlCamRva}) {
         MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + rva));
