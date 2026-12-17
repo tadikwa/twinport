@@ -1,0 +1,243 @@
+// Beta 4 Labs. Observe native requests, or arbitrate geometry before native allocation.
+constexpr std::uintptr_t kLodAllocateRva = 0x10E4630;
+constexpr std::uintptr_t kLodBatchRva = 0x4EEBCB0;
+constexpr std::size_t kLodWorkStride = 0xE0;
+constexpr unsigned kLodMaxGroup = 16384;
+constexpr auto kLodCacheSlots = 16384u;
+constexpr std::uintptr_t kLodFirstGroup = 0x983BD10;
+bool sharedLodMerge = false;
+std::uint32_t sharedLodTraceKeys[8]{};
+std::atomic<unsigned> sharedLodLines{0};
+SRWLOCK sharedLodLock = SRWLOCK_INIT;
+
+struct SharedLodView {
+    std::uint64_t frame, ms, epoch;
+    int view;
+    std::uint32_t period;
+    std::uint8_t camera[0x38];
+};
+SharedLodView sharedLodCamera{}, sharedLodLastView[2]{};
+std::uint64_t sharedLodEpoch = 1;
+
+template <class T>
+T ReadLod(const std::uint8_t* record, std::size_t at) {
+    T value;
+    std::memcpy(&value, record + at, sizeof(value));
+    return value;
+}
+
+void ClearSharedLodView(bool reset) {
+    AcquireSRWLockExclusive(&sharedLodLock);
+    if (reset) {
+        ++sharedLodEpoch;
+        sharedLodLastView[0] = sharedLodLastView[1] = {};
+    }
+    sharedLodCamera = {};
+    ReleaseSRWLockExclusive(&sharedLodLock);
+}
+
+void SetSharedLodView(int view, std::uint64_t frame) {
+    AcquireSRWLockShared(&viewLock);
+    const auto period = secondPeriod;
+    const bool split = hasSecondView && !hasRequestedView && tickView;
+    if (view < 0 || !split) {
+        ReleaseSRWLockShared(&viewLock);
+        return;
+    }
+
+    SharedLodView token{frame, GetTickCount64(), 0, view, period, {}};
+    std::memcpy(token.camera, reinterpret_cast<const void*>(imageBase + kCameraBlockRva), sizeof(token.camera));
+    AcquireSRWLockExclusive(&sharedLodLock);
+    const auto& prior = sharedLodLastView[view];
+    if (prior.frame) {
+        float oldQuaternion[4], newQuaternion[4];
+        std::memcpy(oldQuaternion, prior.camera + 0x10, sizeof(oldQuaternion));
+        std::memcpy(newQuaternion, token.camera + 0x10, sizeof(newQuaternion));
+        float dot = 0;
+        for (int i = 0; i < 4; ++i) dot += oldQuaternion[i] * newQuaternion[i];
+        float moved = 0;
+        for (int i = 0; i < 3; ++i) {
+            const float dx = ReadLod<float>(prior.camera, 4 * i) - ReadLod<float>(token.camera, 4 * i);
+            moved += dx * dx;
+        }
+        // Discard cached requests on cuts, large moves, a break in cadence or a period change.
+        if (!(moved <= 64 && std::abs(dot) >= 0.9659f) || token.ms - prior.ms > 250 ||
+            token.frame <= prior.frame || token.frame - prior.frame > period || period != prior.period) {
+            ++sharedLodEpoch;
+            sharedLodLastView[0] = sharedLodLastView[1] = {};
+        }
+    }
+    token.epoch = sharedLodEpoch;
+    sharedLodLastView[view] = sharedLodCamera = token;
+    ReleaseSRWLockExclusive(&sharedLodLock);
+    ReleaseSRWLockShared(&viewLock);
+}
+
+bool SharedLodViewMatches() {
+    return sharedLodCamera.frame &&
+           std::memcmp(sharedLodCamera.camera, reinterpret_cast<const void*>(imageBase + kCameraBlockRva),
+                       sizeof(sharedLodCamera.camera)) == 0;
+}
+
+struct SharedLodRequest {
+    std::uint64_t frame, epoch;
+    float anchor[3], raw, effective;
+    std::uint8_t detail[5];
+    std::uint8_t c8, cb;
+};
+struct SharedLodEntry {
+    const std::uint8_t* persistent;
+    const std::uint8_t* settings;
+    std::uintptr_t owner;
+    std::uint32_t key;
+    SharedLodRequest requests[2];
+};
+SharedLodEntry sharedLodCache[kLodCacheSlots]{};
+
+SharedLodEntry& SharedLodEntryFor(const std::uint8_t* persistent, const std::uint8_t* settings, std::uint32_t key) {
+    const auto hash = (reinterpret_cast<std::uintptr_t>(persistent) >> 4) ^ (key * 0x9E3779B9u) ^
+                      (reinterpret_cast<std::uintptr_t>(settings) >> 3);
+    return sharedLodCache[hash & (kLodCacheSlots - 1)];
+}
+
+bool IsSharedLodGroup(const std::uint8_t* group) {
+    const auto address = reinterpret_cast<std::uintptr_t>(group);
+    const auto first = imageBase + kLodFirstGroup;
+    return address >= first && address - first <= 3 * 0xE8 && (address - first) % 0xE8 == 0;
+}
+
+bool TraceSharedLodKey(std::uint32_t key) {
+    for (const auto wanted : sharedLodTraceKeys) {
+        if (wanted && key == wanted)
+            return sharedLodLines.fetch_add(1, std::memory_order_relaxed) < 4096;
+    }
+    return false;
+}
+
+using LodBatch = void (*)(std::uint8_t*, unsigned, unsigned);
+LodBatch originalLodBatch = nullptr;
+thread_local std::uint64_t sharedLodBatchFrame = 0;
+
+void ObserveLodBatch(std::uint8_t* group, unsigned from, unsigned to) {
+    const auto previous = sharedLodBatchFrame;
+    AcquireSRWLockShared(&sharedLodLock);
+    sharedLodBatchFrame = IsSharedLodGroup(group) && SharedLodViewMatches() ? sharedLodCamera.frame : 0;
+    ReleaseSRWLockShared(&sharedLodLock);
+    originalLodBatch(group, from, to);
+    sharedLodBatchFrame = previous;
+}
+
+void ObserveLodAdjust(const void* setting, const std::uint8_t* work, const std::uint8_t* persistent) {
+    const auto* settings = static_cast<const std::uint8_t*>(setting);
+    if (!sharedLodBatchFrame || !settings || !work || !persistent || !IsSharedLodGroup(reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(settings) - 0x44)) || settings[9] != 1 ||
+        ReadLod<const std::uint8_t*>(work, 0xD0) != persistent) return;
+    const auto owner = ReadLod<std::uintptr_t>(work, 0x40);
+    const auto key = ReadLod<std::uint32_t>(work, 0x48);
+    if (!key || !owner || (persistent[0xCB] & 1)) return;
+
+    AcquireSRWLockExclusive(&sharedLodLock);
+    if (sharedLodBatchFrame == sharedLodCamera.frame && SharedLodViewMatches()) {
+        auto& entry = SharedLodEntryFor(persistent, settings, key);
+        if (entry.persistent != persistent || entry.settings != settings || entry.owner != owner || entry.key != key)
+            entry = {persistent, settings, owner, key, {}};
+        auto& request = entry.requests[sharedLodCamera.view];
+        request.frame = sharedLodCamera.frame;
+        request.epoch = sharedLodCamera.epoch;
+        std::memcpy(request.anchor, work + 0x10, sizeof(request.anchor));
+        request.raw = ReadLod<float>(work, 0x4C);
+        request.effective = ReadLod<float>(work, 0x68);
+        std::memcpy(request.detail, work + 0x84, sizeof(request.detail));
+        request.c8 = work[0xC8];
+        request.cb = work[0xCB];
+    }
+    ReleaseSRWLockExclusive(&sharedLodLock);
+}
+
+using LodAllocate = void (*)(std::uint8_t*);
+LodAllocate originalLodAllocate = nullptr;
+
+void AllocateSharedLod(std::uint8_t* group) {
+    if (!IsSharedLodGroup(group) || group[0x4D] != 1) {
+        originalLodAllocate(group);
+        return;
+    }
+    const auto count = ReadLod<unsigned>(group, 4);
+    auto* entries = ReadLod<std::uint8_t*>(group, 8);
+    if (!count || count > kLodMaxGroup || !entries) {
+        originalLodAllocate(group);
+        return;
+    }
+
+    SharedLodView token{};
+    const auto* settings = group + 0x44;
+    const auto now = GetTickCount64();
+    AcquireSRWLockShared(&sharedLodLock);
+    if (SharedLodViewMatches() && now - sharedLodCamera.ms <= 150) {
+        token = sharedLodCamera;
+        const auto otherToken = sharedLodLastView[1 - token.view];
+        const bool pair = otherToken.frame && otherToken.frame < token.frame && otherToken.epoch == token.epoch &&
+                          token.frame - otherToken.frame < token.period && now - otherToken.ms <= 150;
+        for (unsigned i = 0; i < count; ++i) {
+            auto* work = entries + i * kLodWorkStride;
+            const auto* persistent = ReadLod<const std::uint8_t*>(work, 0xD0);
+            if (!persistent || (persistent[0xCB] & 1) || !ReadLod<std::uintptr_t>(persistent, 0x40)) continue;
+            const auto key = ReadLod<std::uint32_t>(work, 0x48);
+            const auto& record = SharedLodEntryFor(persistent, settings, key);
+            if (record.persistent != persistent || record.settings != settings || record.key != key ||
+                record.owner != ReadLod<std::uintptr_t>(persistent, 0x40)) continue;
+            const auto& local = record.requests[token.view];
+            const auto& remote = record.requests[1 - token.view];
+            if (local.frame != token.frame || local.epoch != token.epoch ||
+                std::memcmp(work + 0x84, local.detail, sizeof(local.detail)) != 0 || work[0xC8] != local.c8) continue;
+            const bool fresh = pair && remote.frame == otherToken.frame && remote.epoch == token.epoch;
+            float anchorDelta = 0;
+            for (int axis = 0; axis < 3; ++axis) {
+                const auto dx = local.anchor[axis] - remote.anchor[axis];
+                anchorDelta += dx * dx;
+            }
+            // Only a freshly evaluated native visible/detail request can improve the live candidate.
+            // Special LODs, changed anchors, explicit entity overrides and dead owners stay native.
+            const bool takeRemote = fresh && (remote.c8 & 1) && (remote.cb & 1) == 0 &&
+                                    remote.detail[0] <= 4 && remote.detail[0] < local.detail[0] &&
+                                    local.detail[0] <= 4 &&
+                                    anchorDelta <= 9 && std::isfinite(remote.raw) && std::isfinite(remote.effective) &&
+                                    ReadLod<std::uint16_t>(work, 0xC2) == 0 &&
+                                    ((local.cb ^ remote.cb) & 0xA0) == 0;
+            // The allocator must already count geometry for this record in this view.
+            // Its visibility/override inputs remain native, including in the publication.
+            const bool quotaGate = (local.c8 & 0xFB) || (local.cb & 2);
+            if (TraceSharedLodKey(key)) {
+                SHVI_LOG("coop lod request f=%llu view=P%d key=%08X persistent=%p batch=%zu local=%u c8=%02X "
+                         "other=%u other_c8=%02X fresh=%u proposed=%u raw=%.2f effective=%.2f quota_gate=%u mode=%s",
+                         static_cast<unsigned long long>(token.frame), token.view + 1, key,
+                         static_cast<const void*>(persistent), static_cast<std::size_t>((reinterpret_cast<std::uintptr_t>(group) -
+                         imageBase - kLodFirstGroup) / 0xE8), local.detail[0], local.c8, remote.detail[0],
+                         remote.c8, static_cast<unsigned>(fresh), takeRemote ? remote.detail[0] : local.detail[0],
+                         takeRemote ? remote.raw : local.raw, takeRemote ? remote.effective : local.effective,
+                         static_cast<unsigned>(quotaGate), sharedLodMerge ? "merge" : "observe");
+            }
+            if (!takeRemote || !quotaGate || !sharedLodMerge) continue;
+            std::memcpy(work + 0x4C, &remote.raw, sizeof(remote.raw));
+            std::memcpy(work + 0x68, &remote.effective, sizeof(remote.effective));
+            // Keep the live previous level (+85) and the separate secondary
+            // selection (+87/+88), which the allocator counts independently.
+            work[0x84] = remote.detail[0];
+            work[0x86] = remote.detail[2];
+        }
+    }
+    ReleaseSRWLockShared(&sharedLodLock);
+    originalLodAllocate(group);
+    if (!token.frame || !sharedLodTraceKeys[0] || ReadLod<unsigned>(group, 4) != count ||
+        ReadLod<std::uint8_t*>(group, 8) != entries) return;
+    for (unsigned i = 0; i < count; ++i) {
+        auto* work = entries + i * kLodWorkStride;
+        const auto key = ReadLod<std::uint32_t>(work, 0x48);
+        if (!TraceSharedLodKey(key)) continue;
+        const auto* persistent = ReadLod<const std::uint8_t*>(work, 0xD0);
+        if (!persistent || (persistent[0xCB] & 1) || !ReadLod<std::uintptr_t>(persistent, 0x40)) continue;
+        SHVI_LOG("coop lod allocated f=%llu view=P%d key=%08X persistent=%p geom=%u secondary=%u tier=%u c8=%02X raw=%.2f",
+                 static_cast<unsigned long long>(token.frame), token.view + 1, key,
+                 static_cast<const void*>(persistent), persistent[0x84], persistent[0x87],
+                 persistent[0x78], persistent[0xC8], ReadLod<float>(persistent, 0x4C));
+    }
+}
