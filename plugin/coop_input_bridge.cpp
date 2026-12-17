@@ -79,8 +79,12 @@ bool ReadRemotePad(RemoteGamepad& pad) {
         HANDLE mapping = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, L"Local\\TwinPortRemotePad");
         if (!mapping) return false;
         remotePage = static_cast<RemotePage*>(MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(RemotePage)));
-        CloseHandle(mapping);  // the view keeps the mapping alive
-        if (!remotePage) return false;
+        // The handle stays open for the game's life: it keeps the page's name, so a host started again finds
+        // this same page. A view alone keeps the memory but not the name (the new host made a page of its own).
+        if (!remotePage) {
+            CloseHandle(mapping);
+            return false;
+        }
     }
     const RemotePage* page = remotePage;
     if (page->magic.load(std::memory_order_acquire) != 0x31525054) return false;  // "TPR1"
