@@ -142,7 +142,7 @@ async def run(args):
         host.game_video.start()
         host.remote_pad = RemotePad()
         host.remote_hud = RemoteHud()
-    secure = web.AppRunner(host.secure_app(), access_log=None)
+    secure = web.AppRunner(host.secure_app(), access_log=None, shutdown_timeout=3)  # TwinPort kills it at 4 s
     pair = web.AppRunner(host.pair_app(), access_log=None)
     await secure.setup()
     await pair.setup()

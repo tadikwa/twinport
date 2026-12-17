@@ -101,12 +101,13 @@ def restrict_ice(address):
     aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: [source] if use_ipv4 else []
 
 
-VIDEO_BLIND, VIDEO_DEAD, VIDEO_FIRST = 1.0, 5.0, 12.0  # seconds
+VIDEO_DEAD = 5.0  # seconds
 
 
 async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=None, video_age=lambda: None):
-    """video_age(): seconds since the last picture shown, None before the first. Without pictures the pad
-    rests (VIDEO_BLIND), then the session ends for a new connection and a new stream (VIDEO_DEAD)."""
+    """video_age(): seconds since the last picture shown, None before the first. Without a fresh picture the
+    host keeps only START and BACK (P2 has no view before joining). The session ends for a new connection
+    and a new stream when the host says it sends pictures that do not arrive (VIDEO_DEAD)."""
     generation = joined["generation"]
     lease = joined["lease"]
     seq = 0
@@ -119,15 +120,13 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
         while active():
             state = read_pad()
             age = video_age()
-            if state is not None and (age is None or age > VIDEO_BLIND):
-                state = None  # no picture yet, or none for a while: the pad rests
             if state is not None or previous:
                 seq += 1
                 msg = {"generation": generation, "lease": lease, "seq": seq}
                 if state is None:
                     msg["type"] = "neutral"
                 else:
-                    msg.update(type="input", video=round(age * 1000), **state)
+                    msg.update(type="input", video=60_000 if age is None else round(min(age, 60) * 1000), **state)
                 sent[seq] = time.perf_counter()
                 await ws.send_json(msg)
             previous = state is not None
@@ -144,10 +143,11 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
         peer.addTransceiver("video", direction="recvonly")
         await peer.setLocalDescription(await peer.createOffer())
         await ws.send_json({"type": "offer", "generation": generation, "sdp": peer.localDescription.sdp})
-        offered = heard = time.monotonic()
+        heard = time.monotonic()
+        sending = None  # since when the host says P2's pictures leave it (None: no pictures there either)
         while active():
             age = video_age()
-            if (age is None and time.monotonic() - offered > VIDEO_FIRST) or (age is not None and age > VIDEO_DEAD):
+            if sending and time.monotonic() - sending > VIDEO_DEAD and (age is None or age > VIDEO_DEAD):
                 raise ConnectionError("vidéo interrompue")
             # Not receive(timeout=…): each heartbeat pong restarts it, so a silent host would hold this loop
             # forever (no leave on Quit, no dead-video check). The same read is awaited again until it ends.
@@ -169,6 +169,7 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
                 await peer.setRemoteDescription(RTCSessionDescription(type="answer", sdp=message["sdp"]))
             elif message.get("type") == "echo":
                 lease = message["lease"]
+                sending = (sending or time.monotonic()) if message.get("video") else None
                 if (start := sent.pop(message.get("seq"), None)) is not None:
                     rtts.append((time.perf_counter() - start) * 1000)
                     if len(rtts) == 150:
@@ -181,6 +182,7 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
                 on_state(message)
             elif message.get("type") == "video_error":
                 on_state({"video_error": True})
+                raise ConnectionError("flux refusé")
             elif message.get("type") == "hud" and on_hud:
                 on_hud(str(message.get("text", "")))
     finally:

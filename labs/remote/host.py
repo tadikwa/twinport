@@ -24,7 +24,9 @@ ROOT = Path(__file__).resolve().parent
 ZERO = {"axes": [0.0] * 4, "buttons": [0.0] * 17}
 STALE_SECONDS = 0.250
 # Commands drive P2 only while P2's pictures flow: sent by this host and shown by the client this recently.
+# Without them only START and BACK pass: P2 has no view before joining, and must still be able to join.
 VIDEO_STALE_SECONDS = 1.0
+MENU_BUTTONS = (8, 9)  # BACK, START in the standard gamepad order
 RESERVE_SECONDS = 10
 MAX_SEQUENCE = 2 ** 32 - 1
 SUBNETS = tuple(map(IPv4Network, ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
@@ -87,7 +89,12 @@ class Seat:
         if video:
             video.stop()
         if peer:
-            await peer.close()
+            try:
+                # Measured in game: closing a live peer at host stop waited ~60 s (aiohttp's shutdown limit).
+                async with asyncio.timeout(2):
+                    await peer.close()
+            except TimeoutError:
+                LOG.warning("P%s : fermeture WebRTC abandonnée après 2 s", self.number)
 
 
 class Host:
@@ -159,7 +166,7 @@ class Host:
         while True:
             now = time_now()
             for seat in self.seats:
-                if seat.active and now - seat.last_input >= STALE_SECONDS:
+                if seat.pad is not ZERO and now - seat.last_input >= STALE_SECONDS:  # a blind START held, too
                     seat.neutral("silence ≥250 ms")
                 elif seat.active and not seat.video_fresh(now):
                     seat.neutral("vidéo périmée")
@@ -311,6 +318,13 @@ class Host:
                         if seat.active:
                             seat.neutral("vidéo périmée")
                             await self.ack(ws, seat)
+                        buttons = [v if i in MENU_BUTTONS else 0.0 for i, v in enumerate(state["buttons"])]
+                        seat.pad = {"axes": [0.0] * 4, "buttons": buttons} if any(buttons) else ZERO
+                        seat.last_input = now
+                        self.pad_out(seat)
+                        if now - last_ack >= .08:
+                            await self.ack(ws, seat)
+                            last_ack = now
                         continue
                     seat.pad, seat.last_input = state, now
                     self.pad_out(seat)
