@@ -135,6 +135,8 @@ class SecondViewEncoder(threading.Thread):
         self.start_us = None
         self.ring = None
         self.need_key = True  # passthrough: drop units until a key frame
+        self.encoder = "h264_nvenc"
+        self.failures = 0  # in a row; the stream starts again after each one
         self.waiting = set()  # queues that take nothing before a key frame (new, or emptied when late)
 
     def subscribe(self):
@@ -152,14 +154,17 @@ class SecondViewEncoder(threading.Thread):
         self.waiting.discard(entry[1])
 
     def open_codec(self):
-        codec = av.CodecContext.create("h264_nvenc", "w")
+        codec = av.CodecContext.create(self.encoder, "w")
         codec.width, codec.height = self.size
         codec.pix_fmt = "nv12"
         codec.time_base = Fraction(1, CLOCK)
         codec.bit_rate = self.bitrate
         codec.gop_size = self.gop
         codec.max_b_frames = 0
-        codec.options = {"preset": "p1", "tune": "ull", "zerolatency": "1", "rc": "cbr", "profile": "baseline"}
+        if self.encoder == "h264_nvenc":
+            codec.options = {"preset": "p1", "tune": "ull", "zerolatency": "1", "rc": "cbr", "profile": "baseline"}
+        else:
+            codec.options = {"preset": "ultrafast", "tune": "zerolatency", "profile": "baseline"}
         return codec
 
     def key_frame(self):
@@ -212,7 +217,32 @@ class SecondViewEncoder(threading.Thread):
         return True
 
     def run(self):
-        view = mmap.mmap(-1, HEADER_BYTES + PIXEL_BYTES, tagname=NAME)
+        """Keeps the video alive: a failure (NVENC lost, driver reset, bad frame) restarts the stream."""
+        while not self.stopped.is_set():
+            started = time.monotonic()
+            try:
+                self.pump()
+                return
+            except Exception as error:
+                with self.lock:  # nobody asks a key frame of a ring being closed
+                    ring, self.ring = self.ring, None
+                    self.restart()
+                for view in (getattr(self, "view", None), ring and ring.view):
+                    if view is not None and not view.closed:
+                        view.close()
+                if time.monotonic() - started > 30:
+                    self.failures = 0  # it had been working: a new failure, not the same one again
+                self.failures += 1
+                LOG.warning("vue P2 : échec %d de l'encodeur %s (%s: %s), reprise", self.failures, self.encoder,
+                            type(error).__name__, error)
+                if self.failures >= 3 and self.encoder == "h264_nvenc" and "libx264" in av.codecs_available:
+                    # shortcut: no way back to NVENC before the host restarts; retry it if drivers recover often
+                    self.encoder, self.size, self.bitrate = "libx264", (1280, 720), min(self.bitrate, 6_000_000)
+                    LOG.warning("vue P2 : NVENC indisponible, encodage processeur libx264 1280x720")
+                self.stopped.wait(min(2.0, 0.25 * 2 ** (self.failures - 1)))
+
+    def pump(self):
+        self.view = view = mmap.mmap(-1, HEADER_BYTES + PIXEL_BYTES, tagname=NAME)
         self.ring = H264Ring(mmap.mmap(-1, RING_HEADER + RING_UNITS * UNIT_BYTES, tagname=RING_NAME))
         last = 0
         report = time.monotonic() + 5
@@ -268,12 +298,14 @@ class SecondViewEncoder(threading.Thread):
             s["encode_ms"] += (t3 - t2) * 1000
             if time.monotonic() >= report:
                 n = max(1, s["frames"])
-                LOG.info("vue P2 %sx%s -> %sx%s, %.1f im/s, %.1f Mbit/s, copie %.1f ms, échelle %.1f ms, NVENC %.1f ms",
+                LOG.info("vue P2 %sx%s -> %sx%s, %.1f im/s, %.1f Mbit/s, copie %.1f ms, échelle %.1f ms, %s %.1f ms",
                          info[2], info[3], *self.size, n / 5, s["bytes"] * 8 / 5e6,
-                         s["copy_ms"] / n, s["scale_ms"] / n, s["encode_ms"] / n)
+                         s["copy_ms"] / n, s["scale_ms"] / n, self.encoder, s["encode_ms"] / n)
                 self.stats = {k: 0 for k in s}
                 report = time.monotonic() + 5
+                self.failures = 0
         view.close()
+        self.ring.view.close()
 
     def offer(self, queue, packet, key):
         # Event loop thread. Packets planned before a restart may still come: none until a key frame.
