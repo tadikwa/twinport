@@ -1086,45 +1086,274 @@ void ProbePedLod(int view) {
 }
 
 
+// Beta 3 labs (Codex R-20261217-01): coherent camera block for the two local characters only.
+// 0x7A340 reads the pose (+0x00/+0x20/+0x30) and the fields 0x10E5540 derives from it (+0xC0, +0xD0...).
+// The old rule swapped only the pose, so the angle test mixed two cameras (effective distance 500/1000).
+// Each view's whole block is now kept as 0x7A340 sees it during that view's own update (all fields of one
+// camera), and P1's and P2's characters, identified by the ECS key (+0x48) of their records' LOD objects,
+// are measured from the nearer view's block. Every other entity stays native.
+// TWINPORT_LOD_AB=1 alternates the rule on and off every 10 s, for a before/after in one run.
+// The trace (TWINPORT_LOD_TRACE_ECS=player) follows calculation, adjustment 0x7A1A0, record (L+0xA4),
+// copy 0x123D570 and draw mask 0x523B610 for those characters, 4 frames every 90.
+constexpr std::uintptr_t kRecordFindRva = 0x4D9FA40, kLodTypeRva = 0xABBE8D0;
+constexpr std::uintptr_t kWorkCallReturnRva = 0x4EEBCFA;  // 0x4EEBCF5: batched update, entity = work entry
+constexpr std::uintptr_t kLodAdjustRva = 0x7A1A0, kLodCopyRva = 0x123D570, kLodMaskRva = 0x523B610;
+std::atomic<std::uintptr_t> localPed[2]{};      // CPed objects: P1 (profile global), P2 (plugin)
+std::atomic<std::uint32_t> localKey[2][6]{};    // L+0x68 of each record slot, 0 = none
+std::atomic<std::uintptr_t> localL[2][6]{};
+CameraBlock derivedCamera[2]{};                 // under viewCameraLock
+std::uint64_t derivedFrame[2]{};
+bool lodAb = false, lodRuleOn = true;
+std::atomic<std::uint64_t> traceWindowEnd{0}, traceNextWindow{0};
+std::atomic<std::uint32_t> lodLines{0};
+constexpr std::uint32_t kLodLineLimit = 15000;
+thread_local int lastCalcPed = -1;
+thread_local std::uint8_t lastUsed8A = 0xFF;
+
+std::int32_t PublishLocalPed(std::uint64_t object) {
+    localPed[1].store(static_cast<std::uintptr_t>(object), std::memory_order_relaxed);
+    return 1;
+}
+
+bool InTraceWindow() {
+    return lodTraceEnabled && latestBuiltFrame.load(std::memory_order_relaxed) <= traceWindowEnd.load() &&
+           lodLines.fetch_add(1, std::memory_order_relaxed) < kLodLineLimit;
+}
+
+// SEH only: no C++ objects. P2's object can disappear between two ticks.
+void SehRefreshLocal(std::uintptr_t base, std::uintptr_t ped, int p) {
+    std::uint32_t keys[6]{};
+    std::uintptr_t objects[6]{};
+    __try {
+        if (ped) {
+            const auto id = *reinterpret_cast<const std::uint32_t*>(ped + 0x9C);
+            const auto record = reinterpret_cast<std::uintptr_t (*)(std::uint32_t)>(base + kRecordFindRva)(id);
+            const auto type = *reinterpret_cast<const std::uint8_t*>(base + kLodTypeRva);
+            for (int s = 0; record && s < 6; ++s) {  // as 0x123D570 reads it
+                const auto index = *reinterpret_cast<const std::uint8_t*>(record + 0x18 + 6 * type + s);
+                if (index >= 0x1E) continue;
+                objects[s] = *reinterpret_cast<const std::uintptr_t*>(record + 0xA0 + 8 * index);
+                if (objects[s]) keys[s] = *reinterpret_cast<const std::uint32_t*>(objects[s] + 0x68);
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        for (int s = 0; s < 6; ++s) keys[s] = 0, objects[s] = 0;
+    }
+    for (int s = 0; s < 6; ++s) {
+        localKey[p][s].store(keys[s], std::memory_order_relaxed);
+        localL[p][s].store(objects[s], std::memory_order_relaxed);
+    }
+}
+
+int LocalPedOfKey(std::uint32_t key, int* slot) {
+    for (int p = 0; key && p < 2; ++p)
+        for (int s = 0; s < 6; ++s)
+            if (localKey[p][s].load(std::memory_order_relaxed) == key) return *slot = s, p;
+    return -1;
+}
+
+int LocalPedOfObject(std::uintptr_t object) {
+    if (!object) return -1;
+    return object == localPed[0].load(std::memory_order_relaxed) ? 0
+         : object == localPed[1].load(std::memory_order_relaxed) ? 1 : -1;
+}
+
+// After PrepareScene, on the frame-building thread, once per view.
+void LodViewTick(int view) {
+    std::uintptr_t p1 = 0;
+    if (playerPedGlobal) std::memcpy(&p1, reinterpret_cast<const void*>(playerPedGlobal), sizeof(p1));
+    localPed[0].store(p1, std::memory_order_relaxed);
+    for (int p = 0; p < 2; ++p) SehRefreshLocal(imageBase, localPed[p].load(std::memory_order_relaxed), p);
+    const bool on = !lodAb || (GetTickCount64() / 10000) % 2 == 0;
+    if (on != lodRuleOn) SHVI_LOG("coop lod: rule %s (A/B) frame=%llu", on ? "ON" : "OFF",
+                                  static_cast<unsigned long long>(latestBuiltFrame.load()));
+    lodRuleOn = on;
+    if (!lodTraceEnabled) return;
+    const auto frame = latestBuiltFrame.load(std::memory_order_relaxed);
+    if (frame >= traceNextWindow.load()) {
+        traceWindowEnd.store(frame + 3);
+        traceNextWindow.store(frame + 90);
+        SHVI_LOG("coop lod: window frame=%llu view=P%d rule=%u p1=%p p2=%p keys P1 %08X %08X %08X %08X %08X %08X "
+                 "P2 %08X %08X %08X %08X %08X %08X", static_cast<unsigned long long>(frame), view + 1, on ? 1u : 0u,
+                 reinterpret_cast<void*>(localPed[0].load()), reinterpret_cast<void*>(localPed[1].load()),
+                 localKey[0][0].load(), localKey[0][1].load(), localKey[0][2].load(), localKey[0][3].load(),
+                 localKey[0][4].load(), localKey[0][5].load(), localKey[1][0].load(), localKey[1][1].load(),
+                 localKey[1][2].load(), localKey[1][3].load(), localKey[1][4].load(), localKey[1][5].load());
+    }
+    ProbePedLod(view);
+}
+
 void NearestEntityLod(const void* camera, void* settings, std::uint32_t kind, std::uint8_t* entity) {
     if (!entity || camera != reinterpret_cast<const void*>(imageBase + kCameraBlockRva)) {
         originalEntityLod(camera, settings, kind, entity);
         return;
     }
+    const bool work = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == imageBase + kWorkCallReturnRva;
+    std::uint32_t key = 0;
+    std::memcpy(&key, entity + 0x48, sizeof(key));
+    int slot = -1;
+    const int ped = LocalPedOfKey(key, &slot);
+    const auto* live = static_cast<const float*>(camera);
     float at[3];
     std::memcpy(at, entity + 0x10, sizeof(at));
-    const auto* live = static_cast<const float*>(camera);
-    CameraBlock other;
-    bool nearer = false;
     int liveView = -1;
-    float liveDistance = 0.0f, otherDistance = 0.0f;
-    AcquireSRWLockShared(&viewCameraLock);
-    const auto latest = latestBuiltFrame.load(std::memory_order_relaxed);
-    const bool fresh = viewCameraFrame[0] && viewCameraFrame[1] && latest - viewCameraFrame[0] <= kLodCameraMaxAge &&
-                       latest - viewCameraFrame[1] <= kLodCameraMaxAge;
-    for (int n = 0; fresh && n < 2; ++n) {
-        const auto* kept = reinterpret_cast<const float*>(viewCamera[n].bytes);
-        if (Distance2(kept, live) > 1.0e-4f) continue;
-        const auto& source = viewCamera[1 - n];
-        liveView = n;
-        liveDistance = Distance2(at, live);
-        otherDistance = Distance2(at, reinterpret_cast<const float*>(source.bytes));
-        nearer = entityLodEnabled && otherDistance < liveDistance;
-        if (nearer) {  // the other view's pose, lens and frustum; the rest of the block stays live
-            std::memcpy(other.bytes, camera, kCameraBlockSize);
-            std::memcpy(other.bytes, source.bytes, 0x40);
-            std::memcpy(other.bytes + 0xE0, source.bytes + 0xE0, 4);
-            std::memcpy(other.bytes + 0xF0, source.bytes + 0xF0, kCameraBlockSize - 0xF0);
+    {
+        AcquireSRWLockShared(&viewCameraLock);
+        const auto latest = latestBuiltFrame.load(std::memory_order_relaxed);
+        for (int n = 0; n < 2; ++n)
+            if (viewCameraFrame[n] && latest - viewCameraFrame[n] <= kLodCameraMaxAge &&
+                Distance2(reinterpret_cast<const float*>(viewCamera[n].bytes), live) <= 1.0e-4f) liveView = n;
+        const bool record = liveView >= 0 && derivedFrame[liveView] != latest;
+        ReleaseSRWLockShared(&viewCameraLock);
+        if (record) {  // the live view's block as its own update uses it: one camera, all derived fields
+            AcquireSRWLockExclusive(&viewCameraLock);
+            std::memcpy(derivedCamera[liveView].bytes, camera, kCameraBlockSize);
+            derivedFrame[liveView] = latest;
+            ReleaseSRWLockExclusive(&viewCameraLock);
         }
-        break;
     }
-    ReleaseSRWLockShared(&viewCameraLock);
-    originalEntityLod(nearer ? other.bytes : camera, settings, kind, entity);
-    if (!lodTraceEnabled) return;
-    entityLodCalls.fetch_add(1, std::memory_order_relaxed);
-    if (liveView >= 0) entityLodSplit.fetch_add(1, std::memory_order_relaxed);
-    if (nearer) entityLodNearer.fetch_add(1, std::memory_order_relaxed);
-    TraceEntityLod(entity, liveView, std::sqrt(liveDistance), std::sqrt(otherDistance), nearer);
+    if (ped < 0) {
+        originalEntityLod(camera, settings, kind, entity);
+        return;
+    }
+    CameraBlock other;
+    bool use = false;
+    std::uint64_t usedFrame = 0;
+    float liveDistance = Distance2(at, live), otherDistance = INFINITY;
+    if (liveView >= 0) {
+        AcquireSRWLockShared(&viewCameraLock);
+        const int o = 1 - liveView;
+        const auto latest = latestBuiltFrame.load(std::memory_order_relaxed);
+        if (derivedFrame[o] && latest - derivedFrame[o] <= kLodCameraMaxAge) {
+            otherDistance = Distance2(at, reinterpret_cast<const float*>(derivedCamera[o].bytes));
+            use = entityLodEnabled && lodRuleOn && otherDistance < liveDistance;
+            if (use) std::memcpy(other.bytes, derivedCamera[o].bytes, kCameraBlockSize), usedFrame = derivedFrame[o];
+        }
+        ReleaseSRWLockShared(&viewCameraLock);
+    }
+    const auto* used = use ? other.bytes : static_cast<const std::uint8_t*>(camera);
+    const std::uint8_t before84 = entity[0x84];
+    originalEntityLod(used, settings, kind, entity);
+    lastCalcPed = ped;
+    lastUsed8A = used[0x8A];
+    if (!InTraceWindow()) return;
+    const auto* c = reinterpret_cast<const float*>(used);
+    const auto* l = static_cast<const float*>(camera);
+    std::uintptr_t persistent = 0;
+    std::uint8_t pubFlags = 0, pubLevel = 0xFF;
+    std::uint64_t pub40 = 0;
+    if (work) {
+        std::memcpy(&persistent, entity + 0xD0, sizeof(persistent));
+        if (persistent) {
+            pubFlags = reinterpret_cast<const std::uint8_t*>(persistent)[0xCB];
+            pubLevel = reinterpret_cast<const std::uint8_t*>(persistent)[0x84];
+            std::memcpy(&pub40, reinterpret_cast<const void*>(persistent + 0x40), sizeof(pub40));
+        }
+    }
+    const auto object = work ? (persistent ? persistent - 0x20 : 0) : reinterpret_cast<std::uintptr_t>(entity) - 0x20;
+    float raw = 0, first = 0, effective = 0;
+    std::memcpy(&raw, entity + 0x4C, 4);
+    std::memcpy(&first, entity + 0x60, 4);
+    std::memcpy(&effective, entity + 0x68, 4);
+    SHVI_LOG("coop lod: calc f=%llu tid=%lu P%d char s=%d key=%08X %s ent=%p L=%p lmatch=%u live=P%d used=%s/f%llu "
+             "d_live=%.1f d_other=%.1f raw=%.2f +60=%.3f eff=%.3f lvl %u->%u set9=%u kind=%u | cam pos=(%.1f %.1f %.1f) "
+             "c0=(%.3f %.3f %.3f %.3f) d0=%.3f d4=%.3f 88=%02X 8a=%u d8=%02X da=%02X db=%02X | live c0w=%.3f d0=%.3f 8a=%u "
+             "| rec cb=%02X p40=%llX recLvl=%u",
+             static_cast<unsigned long long>(latestBuiltFrame.load()), GetCurrentThreadId(), ped + 1, slot, key,
+             work ? "work" : "direct", entity, reinterpret_cast<void*>(object),
+             object == localL[ped][slot].load() ? 1u : 0u, liveView + 1, use ? "OTHER" : "live",
+             static_cast<unsigned long long>(usedFrame), std::sqrt(liveDistance), std::sqrt(otherDistance), raw, first,
+             effective, before84, entity[0x84], settings ? static_cast<const std::uint8_t*>(settings)[9] : 0xFFu, kind,
+             c[0], c[1], c[2], c[0x30], c[0x31], c[0x32], c[0x33], c[0x34], c[0x35], used[0x88], used[0x8A], used[0xD8],
+             used[0xDA], used[0xDB], l[0x33], l[0x34], static_cast<const std::uint8_t*>(camera)[0x8A], pubFlags,
+             static_cast<unsigned long long>(pub40), pubLevel);
+}
+
+// 0x7A1A0(group, work, persistent) runs after 0x7A340 on the batched path. It reads the GLOBAL camera block
+// (+0x8A level floor, +0xD4, +0xDA, +0xDB), not the block given to 0x7A340: traced, not changed.
+using LodAdjust = std::uint64_t (*)(void*, std::uint8_t*, std::uint8_t*);
+LodAdjust originalLodAdjust = nullptr;
+std::uint64_t TraceLodAdjust(void* group, std::uint8_t* work, std::uint8_t* persistent) {
+    const int ped = lastCalcPed;
+    lastCalcPed = -1;
+    const std::uint8_t before = work ? work[0x84] : 0;
+    const auto result = originalLodAdjust(group, work, persistent);
+    if (ped < 0 || !work || !InTraceWindow()) return result;
+    std::uint16_t c2 = 0;
+    std::memcpy(&c2, work + 0xC2, 2);
+    const auto* g = reinterpret_cast<const std::uint8_t*>(imageBase + kCameraBlockRva);
+    float d4 = 0;
+    std::memcpy(&d4, g + 0xD4, 4);
+    SHVI_LOG("coop lod: adjust f=%llu tid=%lu P%d work=%p lvl %u->%u 78=%u 85=%u c2=%04X cc=%02X | global 8a=%u da=%u "
+             "db=%u d4=%.2f | used 8a=%u", static_cast<unsigned long long>(latestBuiltFrame.load()),
+             GetCurrentThreadId(), ped + 1, work, before, work[0x84], work[0x78], work[0x85], c2, work[0xCC], g[0x8A],
+             g[0xDA], g[0xDB], d4, lastUsed8A);
+    return result;
+}
+
+// 0x123D570(component) copies the first present slot's L+0xA4 into component+0x3B8.
+using LodCopy = std::uint64_t (*)(std::uint8_t*);
+LodCopy originalLodCopy = nullptr;
+std::uint64_t TraceLodCopy(std::uint8_t* component) {
+    const std::uint8_t before = component ? component[0x3B8] : 0;
+    const auto result = originalLodCopy(component);
+    if (!component) return result;
+    std::uintptr_t object = 0;
+    std::memcpy(&object, component + 8, sizeof(object));
+    const int ped = LocalPedOfObject(object & ~std::uintptr_t{0xF});
+    if (ped < 0 || !InTraceWindow()) return result;
+    std::uint8_t levels[6];
+    for (int s = 0; s < 6; ++s) {
+        const auto l = localL[ped][s].load();
+        levels[s] = l ? reinterpret_cast<const std::uint8_t*>(l)[0xA4] : 0xFF;
+    }
+    SHVI_LOG("coop lod: copy f=%llu tid=%lu P%d comp=%p 3B8 %u->%u fade=%u | recLvl slots %u %u %u %u %u %u",
+             static_cast<unsigned long long>(latestBuiltFrame.load()), GetCurrentThreadId(), ped + 1, component, before,
+             component[0x3B8], component[0x60], levels[0], levels[1], levels[2], levels[3], levels[4], levels[5]);
+    return result;
+}
+
+// 0x523B610(handler, object, r8, word*): the drawable mask, 1 << level in the low bits (LOD 4 = 0x10).
+using LodMask = std::uint64_t (*)(void*, std::uint8_t*, void*, std::uint16_t*);
+LodMask originalLodMask = nullptr;
+std::uint64_t TraceLodMask(void* handler, std::uint8_t* object, void* extra, std::uint16_t* word) {
+    const auto result = originalLodMask(handler, object, extra, word);
+    const int ped = LocalPedOfObject(reinterpret_cast<std::uintptr_t>(object));
+    if (ped < 0 || !word || !InTraceWindow()) return result;
+    SHVI_LOG("coop lod: mask f=%llu tid=%lu P%d view=P%d word=%04X bits=%02X fade=%u",
+             static_cast<unsigned long long>(latestBuiltFrame.load()), GetCurrentThreadId(), ped + 1,
+             currentSplitView + 1, *word, *word & 0x1F, object[0x90]);
+    return result;
+}
+
+bool HookAt(std::uintptr_t rva, const std::uint8_t* bytes, std::size_t count, void* detour, void** original,
+            const char* name) {
+    auto* entry = reinterpret_cast<void*>(imageBase + rva);
+    if (std::memcmp(entry, bytes, count) != 0) {
+        SHVI_LOG("coop lod: %s signature mismatch", name);
+        return false;
+    }
+    if (MH_CreateHook(entry, detour, original) != MH_OK) return false;
+    if (MH_EnableHook(entry) == MH_OK) return true;
+    MH_RemoveHook(entry);
+    SHVI_LOG("coop lod: %s hook failed", name);
+    return false;
+}
+
+void BindLodChainTrace() {
+    constexpr std::uint8_t copy[]{0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x79, 0x08, 0x48, 0x89, 0xCE};
+    constexpr std::uint8_t mask[]{0x48, 0x83, 0xEC, 0x28, 0xC6, 0x44, 0x24, 0x20, 0x01, 0xE8};
+    // push rsi; cmp byte ptr [rip -> 0x9A62EDA], 1
+    std::uint8_t adjust[8]{0x56, 0x80, 0x3D, 0, 0, 0, 0, 0x01};
+    const std::int32_t rel = static_cast<std::int32_t>(kCameraBlockRva + 0xDA - (kLodAdjustRva + 8));
+    std::memcpy(adjust + 3, &rel, 4);
+    const bool a = HookAt(kLodAdjustRva, adjust, sizeof(adjust), reinterpret_cast<void*>(&TraceLodAdjust),
+                          reinterpret_cast<void**>(&originalLodAdjust), "adjust 0x7A1A0");
+    const bool b = HookAt(kLodCopyRva, copy, sizeof(copy), reinterpret_cast<void*>(&TraceLodCopy),
+                          reinterpret_cast<void**>(&originalLodCopy), "copy 0x123D570");
+    const bool m = HookAt(kLodMaskRva, mask, sizeof(mask), reinterpret_cast<void*>(&TraceLodMask),
+                          reinterpret_cast<void**>(&originalLodMask), "mask 0x523B610");
+    SHVI_LOG("coop lod: chain trace adjust=%u copy=%u mask=%u", a, b, m);
 }
 
 void BindEntityLod(std::uintptr_t base, std::size_t size) {
@@ -1152,12 +1381,15 @@ void BindEntityLod(std::uintptr_t base, std::size_t size) {
     originalEntityLod = reinterpret_cast<EntityLod>(trampoline);
     entityLodInstalled = MH_EnableHook(entry) == MH_OK;
     keepViewCameras = entityLodInstalled;
-    if (entityLodInstalled && lodTraceEnabled && playerPedGlobal) pedLodProbe = &ProbePedLod;
+    if (entityLodInstalled) pedLodProbe = &LodViewTick;  // local characters' keys, A/B phase, trace window
+    if (entityLodInstalled && lodTraceEnabled) BindLodChainTrace();
+    lodAb = GetEnvironmentVariableA("TWINPORT_LOD_AB", text, sizeof(text)) && std::strcmp(text, "1") == 0;
     if (!entityLodInstalled) {
         MH_RemoveHook(entry);
         entityLodEnabled = false;
     }
-    SHVI_LOG("coop lod: entity nearest-camera LOD %s", !entityLodInstalled ? "failed" : entityLodEnabled ? "on" : "off (traced)");
+    SHVI_LOG("coop lod: local characters coherent-camera LOD %s%s", !entityLodInstalled ? "failed" : entityLodEnabled ? "on" : "off (traced)",
+             lodAb ? ", A/B every 10 s" : "");
 }
 
 void BindLodTrace(std::uintptr_t base, std::size_t size) {
@@ -1314,6 +1546,7 @@ void Bind(EngineTable& table, std::uintptr_t base, std::size_t size) {
     table.Bind<std::int32_t(const CoopCameraView*, std::int32_t)>(
         EngineHash("VI_COOP_SECOND_VIEW"), &PublishSecond);
     table.Bind<std::int32_t(std::int32_t)>(EngineHash("VI_COOP_VIEW_HISTORY"), &SetViewHistory);
+    table.Bind<std::int32_t(std::uint64_t)>(EngineHash("VI_COOP_LOCAL_PED"), &PublishLocalPed);  // labs LOD
     SHVI_LOG("coop camera: second view output %s", tickView ? "available" : "not offered by this runner");
     SHVI_LOG("coop camera: scene camera, control heading and viewport hooks installed");
 }
@@ -1325,6 +1558,11 @@ void Disable() {
     if (lodTraceInstalled) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kLodQueryRva));
     if (lodSelectInstalled) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kLodSelectRva));
     if (entityLodInstalled) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kEntityLodRva));
+    for (const auto [hooked, rva] : {std::pair{originalLodAdjust != nullptr, kLodAdjustRva},
+                                     std::pair{originalLodCopy != nullptr, kLodCopyRva},
+                                     std::pair{originalLodMask != nullptr, kLodMaskRva}}) {
+        if (hooked) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + rva));
+    }
     for (const auto rva : {kBuildFrameRva, kPrepareSceneRva, kBuildFrustumRva, kApplyViewRva,
                            kPublishSceneCameraRva, kUpdatePlayerControlCamRva}) {
         MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + rva));

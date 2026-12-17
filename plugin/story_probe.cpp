@@ -1068,6 +1068,7 @@ inline void publish_remote(const shvi::ui::DrawList& list) {
 }  // namespace view_hud
 
 constexpr auto kPublishSecondView = shvi::sdk::EngineHash("VI_COOP_SECOND_VIEW");
+constexpr auto kLocalPedLod = shvi::sdk::EngineHash("VI_COOP_LOCAL_PED");  // labs: P2's character for the LOD rule
 constexpr auto kViewHistory = shvi::sdk::EngineHash("VI_COOP_VIEW_HISTORY");
 
 // TwinPort, experimental: the second player's own camera, orbiting the first
@@ -6562,6 +6563,11 @@ void run(void*) {
                 secondView.probeIgnore = clones[0].actor;
                 secondView.update(clonePositions[0], hasGetHeading ? A::GET_ENTITY_HEADING(clones[0].actor) : 0.0f,
                                   hasGetHeading, dt);
+                static const bool hasLocalPedLod = shvi::api()->native_exists(kLocalPedLod);
+                if (hasLocalPedLod) {
+                    shvi::invoke<std::int32_t>(kLocalPedLod,
+                        static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(shvi::entity_ptr(clones[0].actor))));
+                }
             } else {
                 secondView.stop();
             }
