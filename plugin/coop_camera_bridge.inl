@@ -280,7 +280,47 @@ void UpdateGameplayControlCamera(void* helper) {
     *reinterpret_cast<float*>(bytes + 0x7C) = pitch;
 }
 
+// Labs (Beta 3): the title's streaming pool, read only (RVAs of the 0.7.7 build, from the runner's
+// pager table): g_mem_stream_pool_used, _budget, _starved, the peak, ten category budgets.
+void LogStreamPool() {
+    static std::uint32_t calls = 0;
+    static int lines = 0;
+    const auto at = [](std::uintptr_t rva) { return *reinterpret_cast<const volatile std::uint64_t*>(imageBase + rva); };
+    const double mb = 1.0 / (1 << 20);
+    // TWINPORT_STREAM_SCALE (labs): raise the ten category targets once, inside the native pool.
+    static const bool scaled = [&] {
+        char value[16]{};
+        const DWORD n = GetEnvironmentVariableA("TWINPORT_STREAM_SCALE", value, sizeof(value));
+        const double k = n && n < sizeof(value) ? std::atof(value) : 0.0;
+        if (!(k > 1.0 && k <= 3.0)) return false;
+        const std::uint64_t pool = at(0x9C3E060);
+        std::uint64_t sum = 0;
+        for (int i = 0; i < 10; ++i) sum += at(0x98D26E0 + i * 8);
+        if (!pool || !sum) return false;
+        const double room = static_cast<double>(pool) * 0.9 / static_cast<double>(sum);
+        const double use = k < room ? k : room;
+        for (int i = 0; i < 10; ++i) {
+            auto* c = reinterpret_cast<volatile std::uint64_t*>(imageBase + 0x98D26E0 + i * 8);
+            *c = static_cast<std::uint64_t>(static_cast<double>(*c) * use) & ~0xFFFFull;
+        }
+        SHVI_LOG("coop camera: stream category targets scaled by %.2f (asked %.2f, pool %.0f MB, targets %.0f MB before)",
+                 use, k, pool * mb, sum * mb);
+        return true;
+    }();
+    (void)scaled;
+    if (++calls % 241 != 0 || lines >= 60) return;
+    ++lines;
+    const auto starved = *reinterpret_cast<const volatile std::uint8_t*>(imageBase + 0x98D26D0);
+    char cats[160]{};
+    int n = 0;
+    for (int i = 0; i < 10 && n < static_cast<int>(sizeof(cats)) - 12; ++i)
+        n += std::snprintf(cats + n, sizeof(cats) - n, " %.0f", at(0x98D26E0 + i * 8) * mb);
+    SHVI_LOG("coop camera: stream pool used %.1f MB budget %.1f MB peak %.1f MB starved %u categories%s",
+             at(0x98D26D8) * mb, at(0x9C3E060) * mb, at(0x75DDB98) * mb, starved, cats);
+}
+
 void BuildGameplayFrame() {
+    LogStreamPool();
     FrameView frame{};
     AcquireSRWLockExclusive(&viewLock);
     ++gameplayFrame;
@@ -342,11 +382,73 @@ void ApplyWithViewHistory(void* owner, const EngineCameraInput* input) {
     last.valid = (bytes[kLastFlagsOffset] & kLastValid) != std::byte{0};
 }
 
+// Labs (Beta 3): which centre the scene's `focus` carries, and a switch to give the
+// second view its own. TWINPORT_SCENE_FOCUS: unset = keep, "raw" = P2 world position
+// in lanes 0-2, "packed" = P2 position in the engine's packed form, "crossed" = each
+// frame gets the other view's centre (P1 frames P2's camera, P2 frames P1's), for a
+// decision the title takes one frame ahead.
+int SceneFocusMode() {
+    static const int mode = [] {
+        char value[16]{};
+        const DWORD n = GetEnvironmentVariableA("TWINPORT_SCENE_FOCUS", value, sizeof(value));
+        const int m = n && !std::strcmp(value, "raw")       ? 1
+                      : n && !std::strcmp(value, "packed")  ? 2
+                      : n && !std::strcmp(value, "crossed") ? 3
+                                                            : 0;
+        SHVI_LOG("coop camera: scene focus mode %d (0 keep, 1 raw, 2 packed, 3 crossed)", m);
+        return m;
+    }();
+    return mode;
+}
+
+void LogSceneFocus(bool second, const EngineCameraPose* pose, const RenderVector* focus, const float* view) {
+    static std::atomic<std::uint32_t> calls{0};
+    static std::atomic<int> lines{0};
+    if (calls.fetch_add(1, std::memory_order_relaxed) % 241 != 0 || lines.load() >= 24 || !pose || !focus) return;
+    ++lines;
+    const auto camera = gta6::ecs::Decode(pose->position);
+    std::int16_t sectors[2];
+    std::memcpy(sectors, &focus->lane[3], sizeof(sectors));
+    SHVI_LOG("coop camera: focus %s game camera (%.1f %.1f %.1f) view (%.1f %.1f %.1f) focus lanes (%.2f %.2f %.2f | %d %d)",
+             second ? "P2" : "P1", camera.x, camera.y, camera.z, view ? view[0] : 0.0f, view ? view[1] : 0.0f,
+             view ? view[2] : 0.0f, focus->lane[0], focus->lane[1], focus->lane[2], sectors[0], sectors[1]);
+}
+
 void PrepareGameplayScene(const EngineCameraPose* pose, float fov, float lensScale, const RenderVector* focus) {
     if (!currentFrame ||
         reinterpret_cast<std::uintptr_t>(_ReturnAddress()) != imageBase + kPrepareSceneCallRva + 5) {
+        RenderVector crossed{};
+        if (reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == imageBase + kPrepareSceneCallRva + 5) {
+            LogSceneFocus(false, pose, focus, nullptr);
+            if (focus && SceneFocusMode() == 3) {
+                AcquireSRWLockShared(&viewLock);
+                const bool on = hasSecondView;
+                const auto other = secondView;
+                ReleaseSRWLockShared(&viewLock);
+                if (on) {
+                    crossed = *focus;
+                    for (int n = 0; n < 3; ++n) crossed.lane[n] = other.pose[3][n];
+                    focus = &crossed;
+                }
+            }
+        }
         originalPrepareScene(pose, fov, lensScale, focus);
         return;
+    }
+    LogSceneFocus(currentFrame->second, pose, focus, currentFrame->view.pose[3]);
+    RenderVector ownFocus{};
+    const int focusMode = currentFrame->second && SceneFocusMode() != 3 ? SceneFocusMode() : 0;
+    if (focusMode && focus) {
+        const auto& p = currentFrame->view.pose[3];
+        ownFocus = *focus;
+        if (focusMode == 1) {
+            for (int n = 0; n < 3; ++n) ownFocus.lane[n] = p[n];
+        } else {
+            const auto packed = gta6::ecs::Encode({p[0], p[1], p[2]});
+            static_assert(sizeof(packed) == sizeof(ownFocus));
+            std::memcpy(&ownFocus, &packed, sizeof(ownFocus));
+        }
+        focus = &ownFocus;
     }
     EngineCameraPose adjusted{};
     SetPose(adjusted, currentFrame->view);
