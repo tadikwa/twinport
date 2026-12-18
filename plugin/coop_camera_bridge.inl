@@ -1290,6 +1290,7 @@ void NearestEntityLod(const void* camera, void* settings, std::uint32_t kind, st
     const bool work = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == imageBase + kWorkCallReturnRva;
     std::uint32_t key = 0;
     std::memcpy(&key, entity + 0x48, sizeof(key));
+    if (sharedLodActive && work && kind == 1) PrepareSharedLodVisibility(settings, entity, key);
     int slot = -1;
     const int ped = LocalPedOfKey(key, &slot);
     const auto* live = static_cast<const float*>(camera);
@@ -1497,7 +1498,9 @@ void BindSharedLod() {
     char mode[16]{};
     const auto n = GetEnvironmentVariableA("TWINPORT_LOD_SHARED", mode, sizeof(mode));
     if (!n || n >= sizeof(mode) ||
-        (std::strcmp(mode, "observe") && std::strcmp(mode, "merge") && std::strcmp(mode, "hold"))) return;
+        (std::strcmp(mode, "observe") && std::strcmp(mode, "merge") &&
+         std::strcmp(mode, "hold") && std::strcmp(mode, "visibility"))) return;
+    sharedLodVisibility = std::strcmp(mode, "visibility") == 0;
     sharedLodMerge = std::strcmp(mode, "merge") == 0;
     sharedLodHold = std::strcmp(mode, "hold") == 0;
     char traceHold[2]{};
@@ -1516,8 +1519,8 @@ void BindSharedLod() {
         }
     }
 
-    if (sharedLodHold && !sharedLodTraceKeys[0]) {
-        SHVI_LOG("coop lod: hold needs TWINPORT_LOD_SHARED_KEYS for the trial");
+    if ((sharedLodHold || sharedLodVisibility) && !sharedLodTraceKeys[0]) {
+        SHVI_LOG("coop lod: %s needs TWINPORT_LOD_SHARED_KEYS for the trial", mode);
         return;
     }
     constexpr std::uint8_t batch[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
@@ -1542,6 +1545,14 @@ void BindSharedLod() {
         originalLodAdjust = nullptr;
     }
     sharedLodActive = c;
+    char traceMask[2]{};
+    if (c && sharedLodTraceKeys[0] &&
+        GetEnvironmentVariableA("TWINPORT_LOD_VIS_TRACE", traceMask, sizeof(traceMask)) == 1 && traceMask[0] == '1') {
+        constexpr std::uint8_t refresh[]{0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00};
+        const bool ok = HookAt(0x4EEC500, refresh, sizeof(refresh), reinterpret_cast<void*>(&TraceSharedLodMaskRefresh),
+                               reinterpret_cast<void**>(&originalLodMaskRefresh), "LOD visibility source");
+        SHVI_LOG("coop lod: visibility source installed=%u", static_cast<unsigned>(ok));
+    }
     SHVI_LOG("coop lod: shared selection mode=%s installed=%u", mode, static_cast<unsigned>(c));
 }
 
@@ -1549,7 +1560,7 @@ void BindEntityLod(std::uintptr_t base, std::size_t size) {
     char text[4]{};
     entityLodEnabled = !(GetEnvironmentVariableA("TWINPORT_LOD_NEAR", text, sizeof(text)) && std::strcmp(text, "0") == 0);
     // TWINPORT_LOD_NEAR=0 with the trace still hooks, to measure the native distances.
-    if (!entityLodEnabled && !lodTraceEnabled) {
+    if (!entityLodEnabled && !lodTraceEnabled && !(sharedLodActive && sharedLodVisibility)) {
         SHVI_LOG("coop lod: entity nearest-camera LOD off (TWINPORT_LOD_NEAR=0)");
         return;
     }
@@ -1776,6 +1787,7 @@ void Disable() {
     Publish(nullptr, nullptr);
     if (tickView) PublishSecond(nullptr, 0);
     if (!imageBase) return;
+    if (originalLodMaskRefresh) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + 0x4EEC500));
     if (sharedLodActive) {
         MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kLodBatchRva));
         MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kLodAllocateRva));

@@ -7,6 +7,8 @@ constexpr auto kLodCacheSlots = 16384u;
 constexpr std::uintptr_t kLodFirstGroup = 0x983BD10;
 bool sharedLodMerge = false;
 bool sharedLodHold = false;
+bool sharedLodVisibility = false;
+std::atomic<unsigned> sharedLodVisibilityLines{0};
 bool traceSharedLodHold = false;
 std::atomic<unsigned> sharedLodHoldChecks{0};
 int LocalPedOfKey(std::uint32_t key, int* slot);
@@ -96,6 +98,11 @@ struct SharedLodEntry {
     std::uint32_t key;
     SharedLodRequest requests[2];
     SharedLodRequest preceding[2];
+    struct Visibility {
+        std::uint64_t frame, epoch, ms;
+        float anchor[3];
+        std::uint8_t nativeMask;
+    } visibility[2];
 };
 SharedLodEntry sharedLodCache[kLodCacheSlots]{};
 
@@ -148,7 +155,7 @@ void ObserveLodAdjust(const void* setting, const std::uint8_t* work, const std::
     if (sharedLodBatchFrame == sharedLodCamera.frame && SharedLodViewMatches()) {
         auto& entry = SharedLodEntryFor(persistent, settings, key);
         if (entry.persistent != persistent || entry.settings != settings || entry.owner != owner || entry.key != key)
-            entry = {persistent, settings, owner, key, {}, {}};
+            entry = {persistent, settings, owner, key, {}, {}, {}};
         auto& request = entry.requests[sharedLodCamera.view];
         if ((sharedLodHold || traceSharedLodHold) && SharedLodKeySelected(key) && request.frame != sharedLodCamera.frame)
             entry.preceding[sharedLodCamera.view] = request;
@@ -162,6 +169,72 @@ void ObserveLodAdjust(const void* setting, const std::uint8_t* work, const std::
         request.cb = work[0xCB];
     }
     ReleaseSRWLockExclusive(&sharedLodLock);
+}
+
+// Only borrow an affirmative native visibility bit. The other view keeps its
+// own raw witness, and both requests still go through the native quota allocator.
+void PrepareSharedLodVisibility(const void* setting, std::uint8_t* work, std::uint32_t key) {
+    if (!sharedLodVisibility || !sharedLodBatchFrame || !setting || !SharedLodKeySelected(key)) return;
+    const auto* settings = static_cast<const std::uint8_t*>(setting);
+    if (!IsSharedLodGroup(reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(settings) - 0x44)) ||
+        settings[9] != 1) return;
+    const auto* persistent = ReadLod<const std::uint8_t*>(work, 0xD0);
+    const auto owner = ReadLod<std::uintptr_t>(work, 0x40);
+    if (!persistent || !owner || (persistent[0xCB] & 1) || (work[0xCB] & 1)) return;
+
+    SharedLodEntry::Visibility local{}, other{};
+    local.nativeMask = work[0xC8];
+    std::memcpy(local.anchor, work + 0x10, sizeof(local.anchor));
+    local.ms = GetTickCount64();
+    float anchorDeltaSquared = 0;
+    int view = -1;
+    bool use = false;
+    AcquireSRWLockExclusive(&sharedLodLock);
+    if (sharedLodBatchFrame == sharedLodCamera.frame && SharedLodViewMatches() &&
+        local.ms >= sharedLodCamera.ms && local.ms - sharedLodCamera.ms <= 150) {
+        view = sharedLodCamera.view;
+        local.frame = sharedLodCamera.frame;
+        local.epoch = sharedLodCamera.epoch;
+        auto& entry = SharedLodEntryFor(persistent, settings, key);
+        if (entry.persistent != persistent || entry.settings != settings || entry.owner != owner || entry.key != key)
+            entry = {persistent, settings, owner, key, {}, {}, {}};
+        other = entry.visibility[1 - view];
+        entry.visibility[view] = local;
+        for (int i = 0; i < 3; ++i) {
+            const float dx = local.anchor[i] - other.anchor[i];
+            anchorDeltaSquared += dx * dx;
+        }
+        use = local.nativeMask == 0 && (other.nativeMask & 1) && other.frame &&
+              local.frame - 1 == other.frame && other.epoch == local.epoch &&
+              local.ms >= other.ms && local.ms - other.ms <= 150 &&
+              anchorDeltaSquared <= 1.0f;
+        if (use) work[0xC8] |= 1;
+    }
+    ReleaseSRWLockExclusive(&sharedLodLock);
+    if (use && sharedLodVisibilityLines.fetch_add(1, std::memory_order_relaxed) < 512) {
+        SHVI_LOG("coop lod visibility: f=%llu view=P%d key=%08X persistent=%p work=%p mask=%02X other=%02X used=01",
+                 static_cast<unsigned long long>(local.frame), view + 1, key, persistent, work,
+                 local.nativeMask, other.nativeMask);
+    }
+}
+
+using LodMaskRefresh = bool (*)(std::uint8_t*);
+LodMaskRefresh originalLodMaskRefresh = nullptr;
+std::atomic<unsigned> sharedLodMaskWrites{0};
+
+bool TraceSharedLodMaskRefresh(std::uint8_t* persistent) {
+    if (!persistent) return originalLodMaskRefresh(persistent);
+    const auto key = ReadLod<std::uint32_t>(persistent, 0x48);
+    const auto before = persistent[0xC8];
+    const auto result = originalLodMaskRefresh(persistent);
+    if (result && SharedLodKeySelected(key) &&
+        sharedLodMaskWrites.fetch_add(1, std::memory_order_relaxed) < 2048) {
+        const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+        SHVI_LOG("coop lod visibility source: ms=%llu tid=%lu caller=%llX key=%08X persistent=%p mask=%02X->%02X",
+                 static_cast<unsigned long long>(GetTickCount64()), GetCurrentThreadId(),
+                 static_cast<unsigned long long>(caller - imageBase), key, persistent, before, persistent[0xC8]);
+    }
+    return result;
 }
 
 using LodAllocate = void (*)(std::uint8_t*);
