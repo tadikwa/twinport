@@ -2430,6 +2430,10 @@ void update_weapon_wheel(CloneSlot& c, CloneInput& in, InputDevice device, std::
                 for (const auto weapon : c.extraWeapons) {
                     if (A::HAS_PED_GOT_WEAPON(c.actor, weapon, 0, false)) push_unique_weapon(wheel.weapons, weapon);
                 }
+                // Nameless entries are gadgets that cannot be held this way (in game: 5595784F left P2 empty-handed).
+                wheel.weapons.erase(std::remove_if(wheel.weapons.begin(), wheel.weapons.end(), [](std::uint32_t w) {
+                    return std::strcmp(weapon_display_name(w), "Weapon") == 0;
+                }), wheel.weapons.end());
                 std::sort(wheel.weapons.begin(), wheel.weapons.end());
                 wheel.weapons.insert(wheel.weapons.begin(), unarmed);
                 wheel.page = 0;
@@ -2468,15 +2472,8 @@ void append_weapon_wheel(shvi::ui::DrawList& hud, const WeaponWheel& wheel, floa
         const bool selected = weapon == wheel.selected;
         const float x = cx + std::sin(step * slot) * 0.237f;
         const float y = cy - std::cos(step * slot) * 0.302f;
-        const char* name = weapon_display_name(weapon);
-        std::string label = name;
-        if (weapon == joaat("WEAPON_UNARMED")) {
-            label = tr("weapon.unarmed", "Unarmed");
-        } else if (std::strcmp(name, "Weapon") == 0) {
-            char hash[9];
-            std::snprintf(hash, sizeof(hash), "%08X", weapon);
-            label = hash;
-        }
+        const std::string label = weapon == joaat("WEAPON_UNARMED") ? tr("weapon.unarmed", "Unarmed")
+                                                                    : weapon_display_name(weapon);
         hud.push_back({DrawCmd::Rect, x - tileW * 0.5f, y - tileH * 0.5f, tileW, tileH, {9, 15, 13, 230}, {}});
         if (selected) {
             hud.push_back({DrawCmd::Rect, x - tileW * 0.5f, y + tileH * 0.5f - 0.004f, tileW, 0.004f, accent, {}});
@@ -3935,7 +3932,7 @@ void run(void*) {
     const bool hasTargetMode    = has("SET_PLAYER_TARGETING_MODE");
     const bool hasScreenCoord   = has("GET_SCREEN_COORD_FROM_WORLD_COORD");
     const char* weaponWheelFlag = std::getenv("TWINPORT_P2_WEAPON_WHEEL");
-    const bool weaponWheelEnabled = weaponWheelFlag && std::string_view(weaponWheelFlag) == "1" &&
+    const bool weaponWheelEnabled = !(weaponWheelFlag && std::string_view(weaponWheelFlag) == "0") &&
         menuAvailable && hasScreenCoord && hasHasWeapon && hasSetWeapon &&
         SHVI_API_HAS(api, native_call_succeeded) && api->native_call_succeeded;
     const bool hasPickupObjExist= has("DOES_PICKUP_OBJECT_EXIST");

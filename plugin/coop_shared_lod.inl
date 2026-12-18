@@ -212,7 +212,7 @@ void PrepareSharedLodVisibility(const void* setting, std::uint8_t* work, std::ui
         if (use) work[0xC8] |= 1;
     }
     ReleaseSRWLockExclusive(&sharedLodLock);
-    if (use && sharedLodVisibilityLines.fetch_add(1, std::memory_order_relaxed) < 512) {
+    if (use && sharedLodVisibilityLines.fetch_add(1, std::memory_order_relaxed) < (sharedLodTraceKeys[0] ? 512u : 8u)) {
         SHVI_LOG("coop lod visibility: f=%llu view=P%d key=%08X persistent=%p work=%p mask=%02X other=%02X used=01",
                  static_cast<unsigned long long>(local.frame), view + 1, key, persistent, work,
                  local.nativeMask, other.nativeMask);

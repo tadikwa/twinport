@@ -1587,9 +1587,12 @@ void BindLodChainTrace() {
 }
 
 void BindSharedLod() {
-    char mode[16]{};
-    const auto n = GetEnvironmentVariableA("TWINPORT_LOD_SHARED", mode, sizeof(mode));
-    if (!n || n >= sizeof(mode) ||
+    // On by default: without it both characters drop to their far model when the players are apart (in game, about 65 m).
+    char mode[16] = "visibility";
+    char asked[16]{};
+    const auto n = GetEnvironmentVariableA("TWINPORT_LOD_SHARED", asked, sizeof(asked));
+    if (n && n < sizeof(asked)) std::memcpy(mode, asked, sizeof(mode));
+    if (n >= sizeof(asked) ||
         (std::strcmp(mode, "observe") && std::strcmp(mode, "merge") &&
          std::strcmp(mode, "hold") && std::strcmp(mode, "visibility"))) return;
     sharedLodVisibility = std::strcmp(mode, "visibility") == 0;
