@@ -59,7 +59,7 @@ You need VODKA 0.7.7 and one controller per player. TwinPort is not code-signed:
 
 Known limitations:
 
-- Split screen: some flicker of the scenery can remain, and nearby pedestrians can still switch to simplified geometry. The game listens from player 2's position, so player 1 can hear sounds coming from the wrong side.
+- Split screen: some flicker of the scenery can remain, and nearby pedestrians can still switch to simplified geometry. Sound: left and right follow player 2's camera, so player 1 can hear sounds coming from the wrong side.
 - Unlimited ammo applies to players 2 to 4 only; player 1 keeps the game's own ammo.
 - Real ammo does not limit players 2 to 4 yet: their reserve does not go down when they fire.
 - Leave VODKA's experimental Frame Warp off with TwinPort (not tested with the co-op cameras).

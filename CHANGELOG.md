@@ -28,7 +28,7 @@ Many of these changes come from [4PlayersCoop](https://github.com/vyksav/4Player
 
 Known limitations
 
-- Sound: in split screen the game listens from player 2's position, so player 1 can hear sounds coming from the wrong side.
+- Sound: in split screen, left and right follow player 2's camera, so player 1 can hear sounds coming from the wrong side.
 - Some flicker of the scenery can remain, mostly in player 2's half when the players stand close together. Nearby pedestrians can still switch to simplified geometry.
 - Real ammo still does not limit players 2 to 4: the magazine empties and reloads, the reserve stays the same.
 - Tested with virtual controllers; not yet with physical ones.

@@ -56,8 +56,8 @@ Split view (beta, two players)
   two physical controllers are not confirmed; a story character that the
   story hides (Lucia early on) is refused for player 2. Some flicker of the
   scenery can remain in split screen, and nearby pedestrians can still
-  switch to simplified geometry. The game listens from player 2's
-  position, so player 1 can hear sounds coming from the wrong side.
+  switch to simplified geometry. Left and right
+  in the sound follow player 2's camera, so player 1 can hear sounds coming from the wrong side.
 - TwinPort Remote is experimental and tested on one PC only. The client is
   TwinPort\remote\TwinPortClient.exe; Options gives the invitation to copy.
 
