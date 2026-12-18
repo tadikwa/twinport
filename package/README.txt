@@ -1,4 +1,4 @@
-TwinPort 0.8.0 Beta 3 - Independent Views - local co-op for GTA VI on VODKA
+TwinPort 0.8.0 Beta 4 - Independent Views - local co-op for GTA VI on VODKA
 ==========================================================================
 
 BETA: the split view (two players, two cameras on one screen) is tested on
@@ -45,14 +45,17 @@ Split view (beta, two players)
 - The two views render one after the other: expect about 17 to 21 images
   per second in each view, less with ray tracing on. Ray tracing stays as
   you set it in VODKA.
+- Each view keeps its own auto exposure (Beta 4): player 1's half now
+  hardly changes when player 2 turns toward a brighter or darker place.
 - Choose Co-op - shared camera again to go back to classic co-op.
 - Known limits: some game prompts show in player 2's half; vehicles with
   two physical controllers are not confirmed (player 1 joining as passenger
   of player 2's car may take the wheel); a story character that the story
   hides (Lucia early on) is refused for player 2. In split screen the two
   main characters are usually detailed, but can still switch to simplified
-  geometry when they are far apart, and so can nearby pedestrians. Sound
-  can misbehave while both views run.
+  geometry when they are far apart, and so can nearby pedestrians. Some
+  flicker of the scenery can remain in split screen. Sound can misbehave
+  while both views run.
 - TwinPort Remote is experimental and tested on one PC only. The client is
   TwinPort\remote\TwinPortClient.exe; Options gives the invitation to copy.
 
