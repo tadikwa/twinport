@@ -294,6 +294,7 @@ struct CloneInput {
     bool sprint = false;
     bool aim = false;
     bool fire = false;
+    bool weaponCycleHeld = false;
     bool weaponCyclePressed = false;
     bool jumpPressed = false;
     bool vehTogglePressed = false;
@@ -305,6 +306,21 @@ struct CloneInput {
     bool steerRight = false;
     bool handbrake = false;
     bool boost = false;
+};
+
+struct WeaponWheel {
+    static constexpr std::size_t kSlots = 8;
+    static constexpr std::uint64_t kHoldMs = 200;
+    static constexpr std::uint64_t kMaxSampleGapMs = 300;
+    InputDevice device = InputDevice::None;
+    bool ready = false;
+    std::uint64_t pressedAt = 0;
+    std::uint64_t sampledAt = 0;
+    std::size_t page = 0;
+    std::uint32_t selected = 0;
+    std::vector<std::uint32_t> weapons;
+
+    std::size_t page_count() const { return (weapons.size() + kSlots - 1) / kSlots; }
 };
 
 struct CloneSlot {
@@ -347,6 +363,7 @@ struct CloneSlot {
     std::uint64_t lastAiLockMs = 0;
     bool underCloseAttack = false;
     // Combat & weapon state
+    WeaponWheel weaponWheel;
     int weaponIdx = -1; // -1 = unarmed
     std::uint32_t lastEquippedWeapon = 0;
     std::uint32_t pendingEquipWeapon = 0;
@@ -2012,6 +2029,7 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
 
     in.jumpPressed        = jumpDown && !prevJump[dIdx];
     in.vehTogglePressed   = vehDown && !prevVehToggle[dIdx];
+    in.weaponCycleHeld    = wpnDown;
     in.weaponCyclePressed = wpnDown && !prevWeaponCycle[dIdx];
     if (prevInteract) {
         in.interactPressed = interactDown && !prevInteract[dIdx];
@@ -2330,6 +2348,108 @@ std::vector<std::uint32_t> collect_ped_weapons(Ref ped, bool hasHasWeapon, bool 
         }
     }
     return weapons;
+}
+
+void update_weapon_wheel(CloneSlot& c, CloneInput& in, InputDevice device, std::uint64_t now,
+                         bool hasGetCurWpn, bool hasBestWpn, bool hasHeldWpn) {
+    auto& wheel = c.weaponWheel;
+    if (wheel.device != device || now - wheel.sampledAt > WeaponWheel::kMaxSampleGapMs) {
+        wheel = {};
+    }
+    wheel.device = device;
+    wheel.sampledAt = now;
+    in.weaponCyclePressed = false;
+    const bool wasOpen = !wheel.weapons.empty();
+    const auto unarmed = joaat("WEAPON_UNARMED");
+    if (!in.weaponCycleHeld) {
+        // A short tap keeps the regular cycle. An interrupted or unselected hold does nothing.
+        in.weaponCyclePressed = wheel.pressedAt && !wasOpen && now - wheel.pressedAt < WeaponWheel::kHoldMs;
+        if (wasOpen && wheel.selected && A::DOES_ENTITY_EXIST(c.actor) &&
+            (wheel.selected == unarmed || A::HAS_PED_GOT_WEAPON(c.actor, wheel.selected, 0, false))) {
+            A::SET_CURRENT_PED_WEAPON(c.actor, wheel.selected, true, 0, false, false, 4);
+            const auto* api = shvi::api();
+            if (api->native_call_succeeded()) {
+                // The combat code will read the weapon actually held by this ped.
+                c.weaponIdx = -1;
+                c.lastEquippedWeapon = 0;
+                c.pendingEquipWeapon = 0;
+                c.pendingEquipUntilMs = 0;
+                char line[96];
+                std::snprintf(line, sizeof(line), "story_probe: P2 weapon wheel selected=%08X", wheel.selected);
+                api->log(line);
+            }
+        }
+        wheel.ready = true;
+        wheel.pressedAt = 0;
+        wheel.weapons.clear();
+    } else if (wheel.ready) {
+        if (!wheel.pressedAt) wheel.pressedAt = now;
+        if (now - wheel.pressedAt >= WeaponWheel::kHoldMs) {
+            if (!wasOpen) {
+                wheel.weapons = collect_ped_weapons(c.actor, true, hasGetCurWpn, hasBestWpn, hasHeldWpn);
+                for (const auto weapon : c.extraWeapons) {
+                    if (A::HAS_PED_GOT_WEAPON(c.actor, weapon, 0, false)) push_unique_weapon(wheel.weapons, weapon);
+                }
+                std::sort(wheel.weapons.begin(), wheel.weapons.end());
+                wheel.weapons.insert(wheel.weapons.begin(), unarmed);
+                wheel.page = 0;
+                wheel.selected = 0;
+            }
+            if (in.reloadPressed && wheel.page_count() > 1) {
+                wheel.page = (wheel.page + 1) % wheel.page_count();
+                wheel.selected = 0;
+            } else if (std::hypot(in.aimRight, in.aimUp) >= 0.60f) {
+                constexpr int slots = static_cast<int>(WeaponWheel::kSlots);
+                const float angle = std::atan2(in.aimRight, in.aimUp);
+                const int direction = static_cast<int>(std::lround(angle * slots / kTwoPi));
+                const auto index = wheel.page * slots + (direction + slots) % slots;
+                wheel.selected = index < wheel.weapons.size() ? wheel.weapons[index] : 0;
+            }
+        }
+    }
+    if (wasOpen || !wheel.weapons.empty()) {
+        in.aimRight = in.aimUp = 0;
+        in.aim = in.fire = in.reloadPressed = false;
+    }
+}
+
+// Uses the same design units and transport as P2's ammo HUD.
+void append_weapon_wheel(shvi::ui::DrawList& hud, const WeaponWheel& wheel, float width, float height) {
+    using namespace shvi::ui;
+    const float cx = width * 0.5f, cy = height * 0.5f;
+    constexpr float tileW = 0.150f, tileH = 0.045f;
+    constexpr float step = kTwoPi / WeaponWheel::kSlots;
+    constexpr Color white{240, 248, 243, 255};
+    constexpr Color accent{95, 245, 130, 255};
+    for (std::size_t slot = 0; slot < WeaponWheel::kSlots; ++slot) {
+        const auto index = wheel.page * WeaponWheel::kSlots + slot;
+        if (index >= wheel.weapons.size()) break;
+        const auto weapon = wheel.weapons[index];
+        const bool selected = weapon == wheel.selected;
+        const float x = cx + std::sin(step * slot) * 0.237f;
+        const float y = cy - std::cos(step * slot) * 0.302f;
+        const char* name = weapon_display_name(weapon);
+        std::string label = name;
+        if (weapon == joaat("WEAPON_UNARMED")) {
+            label = tr("weapon.unarmed", "Unarmed");
+        } else if (std::strcmp(name, "Weapon") == 0) {
+            char hash[9];
+            std::snprintf(hash, sizeof(hash), "%08X", weapon);
+            label = hash;
+        }
+        hud.push_back({DrawCmd::Rect, x - tileW * 0.5f, y - tileH * 0.5f, tileW, tileH, {9, 15, 13, 230}, {}});
+        if (selected) {
+            hud.push_back({DrawCmd::Rect, x - tileW * 0.5f, y + tileH * 0.5f - 0.004f, tileW, 0.004f, accent, {}});
+        }
+        hud.push_back({DrawCmd::Text, x, y - 0.012f, 0, 0, selected ? accent : white,
+                       FitText(label, tileW - 0.014f, 0.32f, font::Bold, Style{}), 0.32f, font::Bold, Align::Center});
+    }
+    if (wheel.page_count() > 1) {
+        char page[48];
+        std::snprintf(page, sizeof(page), "RB/R1  %zu/%zu", wheel.page + 1, wheel.page_count());
+        hud.push_back({DrawCmd::Rect, cx - tileW * 0.5f, cy - tileH * 0.5f, tileW, tileH, {9, 15, 13, 230}, {}});
+        hud.push_back({DrawCmd::Text, cx, cy - 0.010f, 0, 0, white, page, 0.29f, font::Bold, Align::Center});
+    }
 }
 
 void grant_ammo_to_ped(Ref ped, std::uint32_t weaponHash, bool hasSetAmmoByType, bool hasRecAmmo, bool hasRefill) {
@@ -3774,6 +3894,10 @@ void run(void*) {
     const bool hasSetCtrlVal    = has("SET_CONTROL_VALUE_NEXT_FRAME");
     const bool hasTargetMode    = has("SET_PLAYER_TARGETING_MODE");
     const bool hasScreenCoord   = has("GET_SCREEN_COORD_FROM_WORLD_COORD");
+    const char* weaponWheelFlag = std::getenv("TWINPORT_P2_WEAPON_WHEEL");
+    const bool weaponWheelEnabled = weaponWheelFlag && std::string_view(weaponWheelFlag) == "1" &&
+        menuAvailable && hasScreenCoord && hasHasWeapon && hasSetWeapon &&
+        SHVI_API_HAS(api, native_call_succeeded) && api->native_call_succeeded;
     const bool hasPickupObjExist= has("DOES_PICKUP_OBJECT_EXIST");
     const bool hasIsAttached    = has("IS_ENTITY_ATTACHED");
     const bool hasDeleteObj     = has("DELETE_OBJECT");
@@ -4186,6 +4310,9 @@ void run(void*) {
 
         player = A::PLAYER_PED_ID();
         if (!valid(player) || !A::IS_PLAYER_PLAYING(A::GET_PLAYER_INDEX())) {
+            if (weaponWheelEnabled) {
+                for (auto& clone : clones) clone.weaponWheel = {};
+            }
             if (audioSourceEnabled) audioSource.stop();
             passengerEntry.redirect(false);
             passengerEntry.take_request();
@@ -6181,6 +6308,7 @@ void run(void*) {
             bool isDead = (hasIsDead && A::IS_ENTITY_DEAD(c.actor)) ||
                           (hasPedDead && A::IS_PED_DEAD_OR_DYING(c.actor, true));
             if (isDead) {
+                if (weaponWheelEnabled) c.weaponWheel = {};
                 if (!c.isDowned) {
                     c.isDowned = true;
                     c.deadSinceMs = tNow;
@@ -6217,7 +6345,10 @@ void run(void*) {
                 c.isDowned = false;
                 c.deadSinceMs = 0;
             }
-            if (tNow < c.reviveGraceUntilMs) continue;
+            if (tNow < c.reviveGraceUntilMs) {
+                if (weaponWheelEnabled) c.weaponWheel = {};
+                continue;
+            }
 
             Vec3 cpos = clonePositions[i];
             bool inVeh = cloneInVehList[i];
@@ -6283,6 +6414,20 @@ void run(void*) {
             if (appearanceRequest && device == InputDevice::Keyboard) {
                 in.aim = false;
                 in.fire = false;
+            }
+            if (weaponWheelEnabled && c.slotId == 0) {
+                const bool canOpen = i == 0 && hostRouting && secondView.running && secondView.shown.ok &&
+                    !muteForMenu && !menu.IsOpen() && !g_demoTarget && !appearanceRequest &&
+                    device != InputDevice::None && device != InputDevice::Keyboard && device != primaryPad &&
+                    is_device_available(device, padConnected, winmmPads) &&
+                    !inVeh && !in.vehTogglePressed && !valid(c.targetVeh) &&
+                    screenFadedIn && !protDeadOrBusted && !manualBring && !autoRespawnBring;
+                if (canOpen) {
+                    update_weapon_wheel(c, in, device, tNow, hasGetCurWpn, hasBestWpn, hasHeldWpn);
+                } else {
+                    if (c.weaponWheel.pressedAt) in.weaponCyclePressed = false;
+                    c.weaponWheel = {};
+                }
             }
             // TwinPort second view: the first clone moves and aims relative to its
             // player's own camera. These shadow the shared basis for this clone only.
@@ -7197,6 +7342,7 @@ void run(void*) {
                 // The second player's weapon: the title draws only the first player's.
                 if (multiView && vi == 1 && clones[0].slotId < 3) {
                     const auto& c = clones[0];
+                    if (!c.weaponWheel.weapons.empty()) append_weapon_wheel(reticles, c.weaponWheel, W, H);
                     std::uint32_t weapon = 0;
                     if (hasGetCurWpn && A::GET_CURRENT_PED_WEAPON(c.actor, shvi_p2u(&weapon), 0, false) && is_firearm_weapon(weapon)) {
                         const std::uint32_t ammoType = hasAmmoStock ? A::GET_PED_AMMO_TYPE_FROM_WEAPON(c.actor, weapon) : 0;
