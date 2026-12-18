@@ -15,7 +15,7 @@
 2. Open `TwinPort\TwinPort.exe`, choose the mode (**Solo**, **Co-op - shared camera** or **Co-op - split top/bottom (2 players)**, **Co-op - split left/right (experimental)** or **Co-op - Remote (experimental)**), click **Play**, then **Play** in VODKA. TwinPort remembers the mode.
 3. Players 2, 3 and 4 press **START** in game.
 
-New in 0.8.0, Independent Views: two players, two cameras. In TwinPort's main window, choose **Co-op - split top/bottom (2 players)**: as soon as player 2 presses START, player 1 is on top and player 2 below, on one screen. Each player gets their own HUD and markers. Beta 1 fixes player 2's hair and camera, lets player 2 aim along their camera, adds left/right (whole 16:9 views on a 32:9 screen) and switches the split from the in-game menu. TwinPort Remote (player 2 on another PC) is back as an experimental mode. About 17 to 21 images per second for each player, tested on one PC. The shared camera stays the default, with Smart Combat (0.7.0) unchanged. Beta 2 brings this to VODKA 0.7.7. Beta 3 keeps the two players' characters detailed in each other's view and makes Remote stop and reconnect cleanly. Beta 4 gives each view its own auto exposure: player 1's picture now hardly darkens or brightens when player 2 turns. Beta 5 keeps both characters detailed when the players move apart, gives player 2 a weapon wheel, and lets player 2 leave and join again without restarting. Full list: [CHANGELOG.md](CHANGELOG.md).
+New in 0.8.0, Independent Views: two players, two cameras. In TwinPort's main window, choose **Co-op - split top/bottom (2 players)**: as soon as player 2 presses START, player 1 is on top and player 2 below, on one screen. Each player gets their own HUD and markers. Beta 1 fixes player 2's hair and camera, lets player 2 aim along their camera, adds left/right (whole 16:9 views on a 32:9 screen) and switches the split from the in-game menu. TwinPort Remote (player 2 on another PC) is back as an experimental mode. About 13 to 21 images per second for each player depending on the scene and settings (13 measured in 4K with ray tracing in heavy rain), tested on one PC. The shared camera stays the default, with Smart Combat (0.7.0) unchanged. Beta 2 brings this to VODKA 0.7.7. Beta 3 keeps the two players' characters detailed in each other's view and makes Remote stop and reconnect cleanly. Beta 4 gives each view its own auto exposure: player 1's picture now hardly darkens or brightens when player 2 turns. Beta 5 keeps both characters detailed when the players move apart, gives player 2 a weapon wheel, and lets player 2 leave and join again without restarting. Full list: [CHANGELOG.md](CHANGELOG.md).
 
 You need VODKA 0.7.7 and one controller per player. TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
@@ -59,6 +59,7 @@ You need VODKA 0.7.7 and one controller per player. TwinPort is not code-signed:
 
 Known limitations:
 
+- Video memory, same test: the game uses about 10.1 GB in Solo, 9.9 GB with the shared camera and 11.4 GB in split screen. Add what Windows and other programs use (about 2 GB on this PC). Other cards and settings will differ.
 - Split screen: some flicker of the scenery can remain, and nearby pedestrians can still switch to simplified geometry. Sound: left and right follow player 2's camera, so player 1 can hear sounds coming from the wrong side.
 - Unlimited ammo applies to players 2 to 4 only; player 1 keeps the game's own ammo.
 - Real ammo does not limit players 2 to 4 yet: their reserve does not go down when they fire.
@@ -67,7 +68,7 @@ Known limitations:
 - Aiming at a teammate shows the game's own prompts for that person (for example rob); ignore them.
 - Players 2 to 4 jump, climb and swim as in 0.5.1: the game's own jump does not lift them off the ground yet.
 - Teammates are not shown on the map.
-- DualShock 4 and DualSense controllers are read directly since Beta 5, not yet tested with real ones.
+- DualShock 4 and DualSense controllers work as player controllers since Beta 5, tested with virtual ones only. Switch Pro and older DirectInput controllers do not work in Co-op yet. In doubt: Tools > **Controller diagnostic**.
 
 ## Credits and licences
 

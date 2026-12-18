@@ -18,11 +18,21 @@ Player 2
 - Walking speed follows the stick.
 - Smart Combat spends a round only when a shot is really sent to the game. The reserve of players 2 to 4 still does not go down (see below).
 
+Controllers
+
+- DualShock 4 and DualSense pads now get a player place by default, alone, two together, or next to an Xbox pad; they used to need a hidden setting. Unplugged and plugged in again, a pad gets its player back. Tested in game with virtual DualShock 4 pads, not yet with real ones. Looked into after a report by Sparky, whose own pads are still to be confirmed.
+- Not supported in Co-op yet: pads that Windows shows neither as Xbox nor as PlayStation pads (Switch Pro, older DirectInput pads). The controller diagnostic says so.
+
+Launcher
+
+- Errors stay on screen and can be read in full: the console keeps them until your next action, **Messages and errors** (Tools) shows the whole text in a window you can enlarge and copy, and the main window can be maximised. Reported by TheRing, whose "unexpected DLL in the game folder" message was cut off.
+- That error now names the file and the folder, and says what to do. The check itself has not changed: a foreign DLL in the game folder still stops Co-op, not Solo.
+- Tools > **Open TwinPort log** shows the log. Tools > **Controller diagnostic** lists every controller Windows sees, says which ones Co-op can use, and can be copied into a bug report.
+
 Under the hood
 
 - TwinPort checks the game build and the exact code bytes before it uses a fixed engine address. If they differ, that one feature stays off instead of risking a crash.
-- The menu overlay no longer sends work to the graphics card when it has nothing to draw. No frame rate gain was measured on the test PC.
-- DualShock 4 and DualSense pads are read directly next to Xbox pads. Not tested with real PlayStation pads yet.
+- The menu overlay keeps its graphics memory and the graphics card in step, and no longer sends empty work while the title screen loads. In game it draws in every frame as before: no frame rate gain.
 
 Many of these changes come from [4PlayersCoop](https://github.com/vyksav/4PlayersCoop) 2.0.2 by vyksav, adapted to TwinPort. The table in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists each one.
 
@@ -32,7 +42,9 @@ Known limitations
 - Some flicker of the scenery can remain, mostly in player 2's half when the players stand close together. Nearby pedestrians can still switch to simplified geometry.
 - Real ammo still does not limit players 2 to 4: the magazine empties and reloads, the reserve stays the same.
 - Tested with virtual controllers; not yet with physical ones.
-- Those of Beta 4 otherwise: about 17 to 21 images per second for each player, Remote tested on one PC only.
+- Performance: split screen draws the world twice. Measured on the test PC (RTX 5070 Ti, 4K, DLSS Quality, ray tracing, heavy rain, same spot): about 13 images per second for each player, against about 40 in Solo and 37 with the shared camera. Lighter scenes, 1080p or ray tracing off run faster. The graphics card is the limit.
+- Video memory, same test: the game uses about 10.1 GB in Solo, 9.9 GB with the shared camera and 11.4 GB in split screen. Add what Windows and other programs use (about 2 GB on this PC). Other cards and settings will differ.
+- Those of Beta 4 otherwise. Remote tested on one PC only.
 
 ## 0.8.0 Beta 4 "Independent Exposure"
 
