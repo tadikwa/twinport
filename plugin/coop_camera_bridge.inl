@@ -58,6 +58,22 @@ PublishSceneCamera originalPublishSceneCamera = nullptr;
 UpdatePlayerControlCam originalUpdatePlayerControlCam = nullptr;
 std::uintptr_t imageBase = 0;
 
+constexpr std::uintptr_t kReadSceneMatrixRva = 0x520BD90;
+constexpr std::uintptr_t kReadSceneProviderRva = 0x3150D80;
+constexpr std::uintptr_t kReadScenePositionRva = 0x4EC37C0;
+constexpr std::uintptr_t kAudioPositionReadReturnRva = 0x10DFC77;
+struct alignas(16) SceneMatrixReadback { float rows[4][4]; };
+using ReadSceneMatrix = void (*)(SceneMatrixReadback*);
+using ReadSceneProvider = bool (*)(const void*, const void*, SceneMatrixReadback*);
+ReadSceneMatrix originalReadSceneMatrix = nullptr;
+ReadSceneProvider originalReadSceneProvider = nullptr;
+using ReadScenePosition = void (*)(float*);
+ReadScenePosition originalReadScenePosition = nullptr;
+std::atomic<unsigned> audioPositionTraceLines{0};
+std::atomic<bool> traceSceneReadersInSplit{false};
+std::atomic<bool> traceSceneReaders{false};
+std::atomic<unsigned> sceneReaderTraceLines{0};
+
 SRWLOCK viewLock = SRWLOCK_INIT;
 CoopCameraView requestedView{};
 bool hasRequestedView = false;
@@ -289,6 +305,54 @@ void TraceAudioSceneCamera(std::uint64_t frame, const EngineCameraPose& p1, cons
              p2.axes[2][0], p2.axes[2][1], p2.axes[2][2]);
 }
 
+// Readback format: these two native getters decode the packed final row to
+// floating point. The caller and QPC distinguish consumers of the shared pose.
+void LogSceneReader(std::uintptr_t reader, std::uintptr_t caller, const SceneMatrixReadback* out) {
+    if (!out || !traceSceneReadersInSplit.load(std::memory_order_relaxed)) return;
+    if (sceneReaderTraceLines.load(std::memory_order_relaxed) >= 4096) return;
+    const auto frame = latestBuiltFrame.load(std::memory_order_relaxed);
+    struct Sample { std::uintptr_t reader, caller; std::uint64_t frame; };
+    thread_local Sample samples[64]{};
+    auto& sample = samples[((caller >> 4) ^ (caller >> 11) ^ reader) & 63];
+    if (sample.reader == reader && sample.caller == caller && sample.frame == frame) return;
+    sample = {reader, caller, frame};
+    if (sceneReaderTraceLines.fetch_add(1, std::memory_order_relaxed) >= 4096) return;
+    LARGE_INTEGER qpc{};
+    QueryPerformanceCounter(&qpc);
+    const auto& up = out->rows[1];
+    const auto& backward = out->rows[2];
+    const auto& position = out->rows[3];
+    SHVI_LOG("coop scene read: getter=%llX caller=%llX built_f=%llu qpc=%lld tid=%lu "
+             "pos=(%.4f,%.4f,%.4f) up=(%.4f,%.4f,%.4f) back=(%.4f,%.4f,%.4f)",
+             static_cast<unsigned long long>(reader), static_cast<unsigned long long>(caller - imageBase),
+             static_cast<unsigned long long>(frame), static_cast<long long>(qpc.QuadPart), GetCurrentThreadId(),
+             position[0], position[1], position[2], up[0], up[1], up[2],
+             backward[0], backward[1], backward[2]);
+}
+
+void TraceSceneMatrixRead(SceneMatrixReadback* out) {
+    originalReadSceneMatrix(out);
+    LogSceneReader(kReadSceneMatrixRva, reinterpret_cast<std::uintptr_t>(_ReturnAddress()), out);
+}
+
+bool TraceSceneProviderRead(const void* provider, const void* input, SceneMatrixReadback* out) {
+    const bool success = originalReadSceneProvider(provider, input, out);
+    if (success) LogSceneReader(kReadSceneProviderRva, reinterpret_cast<std::uintptr_t>(_ReturnAddress()), out);
+    return success;
+}
+
+void TraceAudioPositionRead(float* out) {
+    originalReadScenePosition(out);
+    if (!out || reinterpret_cast<std::uintptr_t>(_ReturnAddress()) != imageBase + kAudioPositionReadReturnRva ||
+        !traceSceneReadersInSplit.load(std::memory_order_relaxed) ||
+        audioPositionTraceLines.fetch_add(1, std::memory_order_relaxed) >= 1024) return;
+    LARGE_INTEGER qpc{};
+    QueryPerformanceCounter(&qpc);
+    SHVI_LOG("coop scene read position: getter=4EC37C0 caller=10DFC77 built_f=%llu qpc=%lld tid=%lu "
+             "pos=(%.4f,%.4f,%.4f)", static_cast<unsigned long long>(latestBuiltFrame.load(std::memory_order_relaxed)),
+             static_cast<long long>(qpc.QuadPart), GetCurrentThreadId(), out[0], out[1], out[2]);
+}
+
 void PublishGameplaySceneCamera(const EngineCameraInput* input) {
     if (!input ||
         reinterpret_cast<std::uintptr_t>(_ReturnAddress()) != imageBase + kPublishSceneCameraCallRva + 5) {
@@ -308,6 +372,8 @@ void PublishGameplaySceneCamera(const EngineCameraInput* input) {
     if (secondNext || (split && audioCameraTrace)) view = secondView;
     const auto nextFrame = gameplayFrame + 1;
     ReleaseSRWLockShared(&viewLock);
+    if (traceSceneReaders.load(std::memory_order_relaxed))
+        traceSceneReadersInSplit.store(split, std::memory_order_relaxed);
     {   // every tick, so the recorded cameras go stale as soon as the split ends
         const auto own = gta6::ecs::Decode(input->pose.position);
         const float first[3]{own.x, own.y, own.z};
@@ -1476,6 +1542,29 @@ bool HookAt(std::uintptr_t rva, const std::uint8_t* bytes, std::size_t count, vo
     return false;
 }
 
+void BindSceneReaderTrace(std::size_t size) {
+    char trace[2]{};
+    if (GetEnvironmentVariableA("TWINPORT_AUDIO_SCENE_READ_TRACE", trace, sizeof(trace)) != 1 || trace[0] != '1') return;
+    constexpr std::uint8_t matrix[]{0xC5, 0xF9, 0x6F, 0x15, 0xD8, 0x11, 0xE2, 0x04};
+    constexpr std::uint8_t provider[]{0xC5, 0xF9, 0x6F, 0x05, 0xE8, 0xC1, 0xED, 0x06};
+    const bool matrixOk = size >= kReadSceneMatrixRva + sizeof(matrix) &&
+        HookAt(kReadSceneMatrixRva, matrix, sizeof(matrix), reinterpret_cast<void*>(&TraceSceneMatrixRead),
+               reinterpret_cast<void**>(&originalReadSceneMatrix), "scene matrix reader");
+    const bool providerOk = size >= kReadSceneProviderRva + sizeof(provider) &&
+        HookAt(kReadSceneProviderRva, provider, sizeof(provider), reinterpret_cast<void*>(&TraceSceneProviderRead),
+               reinterpret_cast<void**>(&originalReadSceneProvider), "scene provider reader");
+    constexpr std::uint8_t position[]{0x56, 0x57, 0x48, 0x83, 0xEC, 0x58, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x40};
+    constexpr std::uint8_t positionCall[]{0xE8, 0x49, 0x3B, 0xDE, 0x03};
+    const bool positionOk = size >= kReadScenePositionRva + sizeof(position) &&
+        std::memcmp(reinterpret_cast<const void*>(imageBase + kAudioPositionReadReturnRva - sizeof(positionCall)),
+                    positionCall, sizeof(positionCall)) == 0 &&
+        HookAt(kReadScenePositionRva, position, sizeof(position), reinterpret_cast<void*>(&TraceAudioPositionRead),
+               reinterpret_cast<void**>(&originalReadScenePosition), "scene position reader");
+    traceSceneReaders.store(matrixOk || providerOk || positionOk, std::memory_order_relaxed);
+    SHVI_LOG("coop scene read: matrix=%u provider=%u audio_position_candidate=%u",
+             static_cast<unsigned>(matrixOk), static_cast<unsigned>(providerOk), static_cast<unsigned>(positionOk));
+}
+
 #include "coop_decor_trace.inl"
 
 void BindLodChainTrace() {
@@ -1770,6 +1859,7 @@ void Bind(EngineTable& table, std::uintptr_t base, std::size_t size) {
     BindLodTrace(base, size);
     BindSharedLod();
     BindEntityLod(base, size);
+    BindSceneReaderTrace(size);
 
     table.Bind<std::int32_t(const CoopCameraView*, CoopCameraView*)>(
         EngineHash("VI_COOP_SCENE_CAMERA"), &Publish);
@@ -1801,6 +1891,9 @@ void Disable() {
                                      std::pair{originalLodMask != nullptr, kLodMaskRva}}) {
         if (hooked) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + rva));
     }
+    if (originalReadSceneMatrix) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kReadSceneMatrixRva));
+    if (originalReadSceneProvider) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kReadSceneProviderRva));
+    if (originalReadScenePosition) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kReadScenePositionRva));
     for (const auto rva : {kBuildFrameRva, kPrepareSceneRva, kBuildFrustumRva, kApplyViewRva,
                            kPublishSceneCameraRva, kUpdatePlayerControlCamRva}) {
         MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + rva));
