@@ -3848,8 +3848,8 @@ void run(void*) {
     char exclusiveDriverFlag[2]{};
     const bool useExclusiveDriver = has("SET_VEHICLE_EXCLUSIVE_DRIVER") &&
         SHVI_API_HAS(api, native_call_succeeded) && api->native_call_succeeded &&
-        GetEnvironmentVariableA("TWINPORT_EXCLUSIVE_DRIVER", exclusiveDriverFlag, 2) == 1 &&
-        exclusiveDriverFlag[0] == '1';
+        !(GetEnvironmentVariableA("TWINPORT_EXCLUSIVE_DRIVER", exclusiveDriverFlag, 2) == 1 &&
+        exclusiveDriverFlag[0] == '0');
     const bool hasBoneIndex     = has("GET_ENTITY_BONE_INDEX_BY_NAME");
     const bool hasBonePos       = has("GET_WORLD_POSITION_OF_ENTITY_BONE");
     g_aimBones = hasBoneIndex && hasBonePos;
