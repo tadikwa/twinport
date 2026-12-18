@@ -323,7 +323,11 @@ struct CloneSlot {
     bool armed = false;
     float lastTaskHdgRad = -10.0f;
     float lastWalkPace = 0.0f;
+    float smoothedWalkPace = 0.0f;
     int lastDriveAction = -1;
+    Ref lastDrivenVehicle{};
+    float lastForwardSpeed = 0.0f;
+    float currentSteerBias = 0.0f;
     Vec3 lastVehPos{};
     std::uint64_t lastVehPosMs = 0;
     std::uint64_t deadSinceMs = 0;
@@ -6084,8 +6088,7 @@ void run(void*) {
             if (inVeh != c.wasInVeh) {
                 c.wasInVeh = inVeh;
                 c.leavePendingUntilMs = 0;
-                c.lastDriveAction = -1;
-                c.lastVehPosMs = 0;
+                c.lastDrivenVehicle = {};
                 if (inVeh) {
 #ifdef TWINPORT_TEST_HOOKS
                     {
@@ -6339,57 +6342,74 @@ void run(void*) {
                     const bool cloneIsDriver = valid(veh) && hasGetSeat &&
                         same(A::GET_PED_IN_VEHICLE_SEAT(veh, kDriverSeat), c.actor);
                     if (cloneIsDriver) {
-                        // Proportional analog steering via SET_VEHICLE_STEER_BIAS (Friendzone style)
-                        if (hasSteerBias) {
-                            A::SET_VEHICLE_STEER_BIAS(veh, std::fabs(in.steer) > 0.15f ? -in.steer : 0.0f);
+                        // 4PlayersCoop v2.0.1 (vyksav), adapted for TwinPort on 2026-12-18.
+                        if (!same(c.lastDrivenVehicle, veh)) {
+                            c.lastDrivenVehicle = veh;
+                            c.lastDriveAction = -1;
+                            c.lastVehPosMs = 0;
+                            c.lastForwardSpeed = 0.0f;
+                            c.currentSteerBias = 0.0f;
                         }
-
-                        // Measure forward speed along vehicle nose to separate braking from smooth reverse
-                        float fwdSpeed = 0.0f;
-                        Vec3 vp = A::GET_ENTITY_COORDS(veh, true);
-                        if (finite(vp)) {
-                            if (hasForward && c.lastVehPosMs > 0 && tNow > c.lastVehPosMs && (tNow - c.lastVehPosMs) < 500) {
-                                Vec3 fw = A::GET_ENTITY_FORWARD_VECTOR(veh);
-                                if (finite(fw)) {
-                                    float dtVeh = static_cast<float>(tNow - c.lastVehPosMs) / 1000.0f;
-                                    fwdSpeed = ((vp.x - c.lastVehPos.x) * fw.x + (vp.y - c.lastVehPos.y) * fw.y) / dtVeh;
-                                }
+                        if (hasForward) {
+                            const Vec3 position = A::GET_ENTITY_COORDS(veh, true);
+                            const auto elapsed = tNow - c.lastVehPosMs;
+                            if (!finite(position)) {
+                                c.lastVehPosMs = 0;
+                                c.lastForwardSpeed = 0.0f;
+                            } else if (c.lastVehPosMs == 0 || elapsed >= 500) {
+                                c.lastVehPos = position;
+                                c.lastVehPosMs = tNow;
+                                c.lastForwardSpeed = 0.0f;
+                            } else if (elapsed >= 20) {
+                                const Vec3 forward = A::GET_ENTITY_FORWARD_VECTOR(veh);
+                                const float distance = (position.x - c.lastVehPos.x) * forward.x +
+                                    (position.y - c.lastVehPos.y) * forward.y;
+                                c.lastForwardSpeed = finite(forward) && std::isfinite(distance)
+                                    ? distance * 1000.0f / static_cast<float>(elapsed) : 0.0f;
+                                c.lastVehPos = position;
+                                c.lastVehPosMs = tNow;
                             }
-                            c.lastVehPos = vp;
-                            c.lastVehPosMs = tNow;
                         }
 
-                        int action = 0;
+                        int action = 1;  // coasting / keep the ambient driver AI from taking over
                         if (in.handbrake) {
-                            action = 1;
+                            action = 6;
                         } else if (in.throttle > 0.15f) {
                             if (!hasSteerBias && in.steerLeft) action = 7;
                             else if (!hasSteerBias && in.steerRight) action = 8;
-                            else action = (in.boost || in.throttle > 0.7f) ? 23 : 9;
-                        } else if (in.brake > 0.15f && fwdSpeed > 1.5f) {
-                            action = 6; // braking while moving forward
+                            else action = (in.boost || in.throttle > 0.65f) ? 34 : 9;
+                        } else if (in.brake > 0.15f && c.lastForwardSpeed > 1.5f) {
+                            action = 24;
                         } else if (in.brake > 0.15f) {
-                            // Use native AI reverse driving action (13=rev+left, 14=rev+right, 28=reverse straight)
-                            action = in.steerLeft ? 13 : (in.steerRight ? 14 : 28);
+                            action = hasSteerBias ? 28 : (in.steerLeft ? 13 : (in.steerRight ? 14 : 28));
                         } else if (!hasSteerBias && in.steerLeft) {
                             action = 4;
                         } else if (!hasSteerBias && in.steerRight) {
                             action = 5;
                         }
 
-                        const bool keepNpcIdle = (action == 0 && c.usesNpcAppearance && (tNow - c.lastVehActionMs >= 220));
-                        if (hasVehTempAction &&
-                            (action != c.lastDriveAction || keepNpcIdle || (action != 0 && (tNow - c.lastVehActionMs >= 150)))) {
-                            if (action != 0) {
-                                A::TASK_VEHICLE_TEMP_ACTION(c.actor, veh, action, 250);
-                            } else {
-                                // Hold idle cleanly so city traffic AI never drives a disguised NPC clone away
-                                A::TASK_VEHICLE_TEMP_ACTION(c.actor, veh, 1, c.usesNpcAppearance ? 280 : 100);
-                            }
+                        const bool coasting = action == 1;
+                        if (hasVehTempAction && (action != c.lastDriveAction ||
+                            tNow - c.lastVehActionMs >= (coasting ? 220u : 180u))) {
+                            A::TASK_VEHICLE_TEMP_ACTION(c.actor, veh, action, coasting ? 500 : 600);
                             c.lastDriveAction = action;
                             c.lastVehActionMs = tNow;
                         }
+                        if (hasSteerBias) {
+                            const float magnitude = clampf(std::fabs(in.steer), 0.0f, 1.0f);
+                            const float speedScale = 1.0f / (1.0f + 0.11f *
+                                std::max(0.0f, std::fabs(c.lastForwardSpeed) - 5.0f));
+                            const float curve = magnitude * (0.45f + 0.55f * magnitude);
+                            const float targetBias = magnitude <= 0.02f ? 0.0f
+                                : -std::copysign(0.68f * curve * speedScale, in.steer);
+                            const bool centering = std::fabs(targetBias) < std::fabs(c.currentSteerBias) ||
+                                targetBias * c.currentSteerBias < 0.0f;
+                            const float maxDelta = (centering ? 9.0f : 2.6f) * clampf(dt, 0.001f, 0.1f);
+                            c.currentSteerBias += clampf(targetBias - c.currentSteerBias, -maxDelta, maxDelta);
+                            A::SET_VEHICLE_STEER_BIAS(veh, c.currentSteerBias);
+                        }
                     } else {
+                        c.lastDrivenVehicle = {};
                         // Passenger drive-by: cycle weapon, aim and shoot from the window
                         if (in.weaponCyclePressed) {
                             cycle_clone_weapon(c, c.slotId + 1, hasGiveWpnCol, hasHasWeapon, hasSetWeapon, hasGetCurWpn,
@@ -6603,18 +6623,24 @@ void run(void*) {
                 dx /= length;
                 dy /= length;
                 const float heading = wrap_rad(std::atan2(-dx, dy));
-                const float pace = in.sprint ? 3.0f : in.walk ? 1.0f : clampf(inputMag * 2.0f, 0.8f, 2.0f);
-
                 if (mode == MoveMode::Anim && hasWalkTask) {
+                    // 4PlayersCoop v2.0.1 (vyksav), adapted for TwinPort on 2026-12-18.
+                    const float pace = in.sprint ? 3.0f : in.walk ? 1.0f : 0.25f + inputMag * 1.75f;
+                    if (!c.wasMoving) {
+                        c.smoothedWalkPace = pace;
+                    } else {
+                        const float rate = pace > c.smoothedWalkPace ? 12.0f : 16.0f;
+                        c.smoothedWalkPace += (pace - c.smoothedWalkPace) * (1.0f - std::exp(-rate * dt));
+                    }
                     if (refresh_walk_task(c, heading, pace, tNow)) {
-                        const Vec3 dest{cpos.x + dx * 6.0f, cpos.y + dy * 6.0f, cpos.z};
+                        const Vec3 dest{cpos.x + dx * 4.5f, cpos.y + dy * 4.5f, cpos.z};
                         A::TASK_GO_TO_COORD_ANY_MEANS(c.actor, dest, pace, Ref{}, false, 0, 0.0f);
                         c.lastWalkTaskMs = tNow;
                         c.lastTaskHdgRad = heading;
                         c.lastWalkPace = pace;
                     }
                     if (hasDesHeading) A::SET_PED_DESIRED_HEADING(c.actor, heading);
-                    if (hasDesBlend) A::SET_PED_DESIRED_MOVE_BLEND_RATIO(c.actor, pace);
+                    if (hasDesBlend) A::SET_PED_DESIRED_MOVE_BLEND_RATIO(c.actor, c.smoothedWalkPace);
                 } else {
                     const float speed = (in.sprint ? 6.5f : 2.4f) * inputMag;
                     const Vec3 next{cpos.x + dx * speed * dt, cpos.y + dy * speed * dt, cpos.z};
