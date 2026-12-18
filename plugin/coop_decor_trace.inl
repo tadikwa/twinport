@@ -54,8 +54,14 @@ struct DecorDiscoveryFrame {
     gta6::ecs::Vec3 center[2];
     DecorCandidate candidates[2][3][kDecorPerBand];
 };
-thread_local DecorDiscoveryFrame decorDiscovery{};
-thread_local unsigned decorDiscoveryLines = 0;
+// The selector runs on worker threads, not on the frame builder (D-05 run: 0 lines with a thread_local frame).
+// One shared frame, opened by the builder and flushed when the next one starts, so late worker calls still count.
+DecorDiscoveryFrame decorDiscovery{};
+SRWLOCK decorDiscoveryLock = SRWLOCK_INIT;
+std::atomic<bool> decorDiscoveryOpen{false};
+unsigned decorDiscoveryLines = 0;
+std::atomic<std::uint32_t> decorCalls{0}, decorPrimary{0}, decorInFrame{0}, decorBuilder{0};
+std::atomic<std::uint32_t> decorCallers[8]{};
 
 // The script may remove P2 between frames. Copy the packed position without
 // keeping or dereferencing the game pointer after the snapshot.
@@ -70,26 +76,55 @@ bool ReadDecorPlayerPosition(std::uintptr_t ped, gta6::ecs::Vec3* position) {
     }
 }
 
+void FlushDecorDiscovery();
+
 void BeginDecorDiscovery(std::uint64_t frame, int view) {
-    decorDiscovery.frame = 0;
-    if (!discoverDecorPlayers || !lodSelectInstalled || view < 0 ||
-        frame % 64 >= 8 || decorDiscoveryLines >= kDiscoveryLineLimit) return;
-    decorDiscovery = {};
-    decorDiscovery.view = view;
-    const auto p1 = playerPedGlobal ? ReadLod<std::uintptr_t>(
-        reinterpret_cast<const std::uint8_t*>(playerPedGlobal), 0) : 0;
-    decorDiscovery.valid[0] = ReadDecorPlayerPosition(p1, &decorDiscovery.center[0]);
-    decorDiscovery.valid[1] = ReadDecorPlayerPosition(localPed[1].load(std::memory_order_relaxed),
-                                                     &decorDiscovery.center[1]);
-    if (decorDiscovery.valid[0] || decorDiscovery.valid[1]) decorDiscovery.frame = frame;
+    AcquireSRWLockExclusive(&decorDiscoveryLock);
+    FlushDecorDiscovery();
+    if (discoverDecorPlayers && lodSelectInstalled && view >= 0 && frame % 64 < 8 &&
+        decorDiscoveryLines < kDiscoveryLineLimit) {
+        decorDiscovery = {};
+        decorDiscovery.view = view;
+        const auto p1 = playerPedGlobal ? ReadLod<std::uintptr_t>(
+            reinterpret_cast<const std::uint8_t*>(playerPedGlobal), 0) : 0;
+        decorDiscovery.valid[0] = ReadDecorPlayerPosition(p1, &decorDiscovery.center[0]);
+        decorDiscovery.valid[1] = ReadDecorPlayerPosition(localPed[1].load(std::memory_order_relaxed),
+                                                         &decorDiscovery.center[1]);
+        if (decorDiscovery.valid[0] || decorDiscovery.valid[1]) decorDiscovery.frame = frame;
+    }
+    decorDiscoveryOpen.store(decorDiscovery.frame != 0, std::memory_order_release);
+    ReleaseSRWLockExclusive(&decorDiscoveryLock);
+    static ULONGLONG next = 0;
+    const auto now = GetTickCount64();
+    if (now >= next) {
+        next = now + 10000;
+        char callers[160]{};
+        int used = 0;
+        for (auto& c : decorCallers) {
+            const auto rva = c.load(std::memory_order_relaxed);
+            if (rva && used < 150) used += std::snprintf(callers + used, sizeof(callers) - used, " %X", rva);
+        }
+        SHVI_LOG("coop decor: discovery select calls=%u primary=%u in_frame=%u builder_thread=%u lines=%u callers%s",
+                 decorCalls.load(), decorPrimary.load(), decorInFrame.load(), decorBuilder.load(),
+                 decorDiscoveryLines, callers);
+    }
 }
 
 void ObserveDecorDiscovery(const std::uint8_t* state, std::uintptr_t entity, float distance,
                            float factor, int selected, std::uintptr_t caller) {
     constexpr std::uintptr_t kPrimaryCallReturn = 0x3D440BA;
-    auto& frame = decorDiscovery;
-    if (!frame.frame || frame.view != decorBuildThreadView || !state || !entity ||
-        caller != imageBase + kPrimaryCallReturn) return;
+    decorCalls.fetch_add(1, std::memory_order_relaxed);
+    const auto rva = static_cast<std::uint32_t>(caller - imageBase);
+    for (auto& c : decorCallers) {
+        auto seen = c.load(std::memory_order_relaxed);
+        if (seen == rva) break;
+        if (!seen && c.compare_exchange_strong(seen, rva)) break;
+        if (seen == rva) break;
+    }
+    if (decorBuildThreadView >= 0) decorBuilder.fetch_add(1, std::memory_order_relaxed);
+    if (caller != imageBase + kPrimaryCallReturn) return;
+    decorPrimary.fetch_add(1, std::memory_order_relaxed);
+    if (!decorDiscoveryOpen.load(std::memory_order_acquire) || !state || !entity) return;
     const auto* object = reinterpret_cast<const std::uint8_t*>(entity);
     const auto key = ReadLod<std::uint32_t>(object, gta6::ecs::object::kEntityId);
     const auto model = ReadLod<std::uintptr_t>(state, 0x298);
@@ -98,7 +133,11 @@ void ObserveDecorDiscovery(const std::uint8_t* state, std::uintptr_t entity, flo
     const int applied = ReadLod<std::int32_t>(state, 0x4AC);
     const int bounded = ReadLod<std::int32_t>(state, 0x4B0);
     const int shown = ReadLod<std::int32_t>(state, 0x4B4);
-    for (int p = 0; p < 2; ++p) {
+    const int origin = DecorOriginView();
+    AcquireSRWLockExclusive(&decorDiscoveryLock);
+    auto& frame = decorDiscovery;
+    if (frame.frame) decorInFrame.fetch_add(1, std::memory_order_relaxed);
+    for (int p = 0; frame.frame && p < 2; ++p) {
         if (!frame.valid[p]) continue;
         const auto& center = frame.center[p];
         const float dx = position.x - center.x, dy = position.y - center.y, dz = position.z - center.z;
@@ -116,12 +155,16 @@ void ObserveDecorDiscovery(const std::uint8_t* state, std::uintptr_t entity, flo
         }
         const bool same = pick->key == key && pick->entity == entity && pick->state == state && pick->model == model;
         if (pick->key && !same && pick->range2 <= range2) continue;
-        *pick = {key, entity, model, state, position, range2, distance, factor, DecorOriginView(),
+        *pick = {key, entity, model, state, position, range2, distance, factor, origin,
                  selected, applied, bounded, shown};
     }
+    ReleaseSRWLockExclusive(&decorDiscoveryLock);
 }
 
-void EndDecorDiscovery() {
+void EndDecorDiscovery() {}  // flushed by the next BeginDecorDiscovery: worker calls may land after the build
+
+// Under decorDiscoveryLock.
+void FlushDecorDiscovery() {
     const auto& frame = decorDiscovery;
     if (!frame.frame) return;
     for (int p = 0; p < 2; ++p) {
@@ -145,8 +188,81 @@ void EndDecorDiscovery() {
     if (decorDiscoveryLines == kDiscoveryLineLimit) SHVI_LOG("coop decor: discovery line limit reached");
 }
 
+// D-05: one LOD distance for both views (default; TWINPORT_LOD_UNION=0 turns it off). The level state of an object (+0x4AC applied,
+// +0x4B0 bounded, +0x4B4 shown) is shared by the two views: when each view selects from its own camera, an
+// object 22 m from P1 and 90 m from P2 is asked for level 1 then 3 on alternate frames and never settles
+// (decor-A: shown 3 for P1 at 22 m). The selector gets the nearer of the two views' distances instead.
+// The calls come from worker threads, so the view is the live LOD origin's, not the builder's.
+bool lodUnionAll = false;
+struct LodUnionSlot {
+    const std::uint8_t* state;
+    std::uintptr_t entity, model;
+    float distance[2];
+    std::uint64_t ms[2];
+};
+constexpr unsigned kUnionStripes = 64, kUnionPerStripe = 256, kUnionProbe = 16;
+LodUnionSlot lodUnionSlots[kUnionStripes][kUnionPerStripe]{};
+SRWLOCK lodUnionLocks[kUnionStripes]{};
+std::atomic<std::uint32_t> lodUnionCalls{0}, lodUnionApplied{0}, lodUnionEvicted{0}, lodUnionNoView{0},
+    lodUnionReset{0}, lodUnionStale{0}, lodUnionFarther{0}, lodUnionPredictive{0};
+
+float UnionLodDistance(const std::uint8_t* state, std::uintptr_t entity, float distance) {
+    const int view = DecorOriginView() - 1;
+    if (view < 0) {
+        lodUnionNoView.fetch_add(1, std::memory_order_relaxed);
+        return distance;
+    }
+    const auto model = ReadLod<std::uintptr_t>(state, 0x298);
+    if (!model) return distance;
+    const auto now = GetTickCount64();
+    const auto h = (reinterpret_cast<std::uintptr_t>(state) >> 4) * 0x9E3779B97F4A7C15ull;
+    const unsigned stripe = static_cast<unsigned>(h >> 58), home = static_cast<unsigned>(h >> 32) % kUnionPerStripe;
+    float result = distance;
+    AcquireSRWLockExclusive(&lodUnionLocks[stripe]);
+    LodUnionSlot* slot = nullptr;
+    LodUnionSlot* oldest = nullptr;
+    for (unsigned i = 0; i < kUnionProbe && !slot; ++i) {
+        auto& s = lodUnionSlots[stripe][(home + i) % kUnionPerStripe];
+        if (s.state == state) slot = &s;
+        else if (!oldest || std::max(s.ms[0], s.ms[1]) < std::max(oldest->ms[0], oldest->ms[1])) oldest = &s;
+    }
+    if (!slot || slot->entity != entity || slot->model != model) {
+        if (!slot) {
+            slot = oldest;
+            if (slot->state) lodUnionEvicted.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (slot->state == state) lodUnionReset.fetch_add(1, std::memory_order_relaxed);
+        *slot = {state, entity, model, {distance, distance}, {0, 0}};
+    }
+    slot->distance[view] = distance;
+    slot->ms[view] = now;
+    const float peer = slot->distance[1 - view];
+    const auto age = now - slot->ms[1 - view];
+    if (age > 150) lodUnionStale.fetch_add(1, std::memory_order_relaxed);
+    else if (peer < distance) result = peer;
+    else lodUnionFarther.fetch_add(1, std::memory_order_relaxed);
+    ReleaseSRWLockExclusive(&lodUnionLocks[stripe]);
+    const auto calls = lodUnionCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (result != distance) lodUnionApplied.fetch_add(1, std::memory_order_relaxed);
+    static std::atomic<std::uint64_t> next{0};
+    auto due = next.load(std::memory_order_relaxed);
+    if (now >= due && next.compare_exchange_strong(due, now + 10000))
+        SHVI_LOG("coop lod union: calls=%u nearer_view_used=%u peer_farther=%u peer_stale=%u no_view=%u reset=%u "
+                 "evicted=%u predictive=%u", calls, lodUnionApplied.load(), lodUnionFarther.load(), lodUnionStale.load(),
+                 lodUnionNoView.load(), lodUnionReset.load(), lodUnionEvicted.load(), lodUnionPredictive.load());
+    return result;
+}
+
 float StableDecorDistance(const std::uint8_t* state, std::uintptr_t taggedEntity, float distance,
                           float factor, std::uintptr_t caller) {
+    if (lodUnionAll) {
+        if (!state || caller != imageBase + 0x3D440BA || !std::isfinite(distance) || distance < 0 ||
+            !std::isfinite(factor) || factor <= 0) return distance;
+        // shortcut: the predictive branch (+0x4DC > 0) also gets the nearer distance; D-05 measures how often.
+        if (!(ReadLod<float>(state, 0x4DC) <= 0)) lodUnionPredictive.fetch_add(1, std::memory_order_relaxed);
+        const auto entity = taggedEntity & ~std::uintptr_t{0xF};
+        return entity ? UnionLodDistance(state, entity, distance) : distance;
+    }
     // Primary selector call and the ordinary threshold branch. The refinement
     // call and the predictive branch consume additional native state.
     constexpr std::uintptr_t kPrimaryCallReturn = 0x3D440BA;
@@ -256,10 +372,12 @@ void BindDecorTrace(std::size_t size) {
     char discovery[16]{};
     discoverDecorPlayers = GetEnvironmentVariableA("TWINPORT_DECOR_LOD_DISCOVER", discovery, sizeof(discovery)) == 7 &&
                            std::strcmp(discovery, "players") == 0;
-    if (!decorEcsCount && !decorSlotCount && !discoverDecorPlayers) return;
+    char unionAll[4]{};
+    lodUnionAll = !(GetEnvironmentVariableA("TWINPORT_LOD_UNION", unionAll, sizeof(unionAll)) == 1 && unionAll[0] == '0');  // on by default, =0 turns it off
+    if (!decorEcsCount && !decorSlotCount && !discoverDecorPlayers && !lodUnionAll) return;
 
     constexpr std::uint8_t select[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
-    if ((decorEcsCount || discoverDecorPlayers) && !lodSelectInstalled) {
+    if ((decorEcsCount || discoverDecorPlayers || lodUnionAll) && !lodSelectInstalled) {
         lodSelectInstalled = HookAt(kLodSelectRva, select, sizeof(select), reinterpret_cast<void*>(&TraceLodSelect),
                                     reinterpret_cast<void**>(&originalLodSelect), "decor geometry");
     }
@@ -268,6 +386,7 @@ void BindDecorTrace(std::size_t size) {
         if (!HookAt(kDecorMipAddRva, add, sizeof(add), reinterpret_cast<void*>(&TraceDecorMip),
                     reinterpret_cast<void**>(&originalDecorMipAdd), "decor mip requests")) originalDecorMipAdd = nullptr;
     }
+    if (lodUnionAll) SHVI_LOG("coop lod union: one distance for both views installed=%u", lodSelectInstalled ? 1u : 0u);
     if (discoverDecorPlayers)
         SHVI_LOG("coop decor: player discovery installed=%u radius=%.0f budget=%u",
                  static_cast<unsigned>(lodSelectInstalled), kDecorRadius, kDiscoveryLineLimit);
