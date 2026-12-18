@@ -7887,7 +7887,7 @@ index 528c71e..700682d 100644
  pub use modules::xmem::alias_pool_pages;
  pub use larp_gpu::title_wc_heap;
 diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
-index 9d95713..c09153d 100644
+index 9d95713..237bd6e 100644
 --- a/crates/larp-hle/src/modules/gameinput.rs
 +++ b/crates/larp-hle/src/modules/gameinput.rs
 @@ -31,6 +31,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
@@ -7913,15 +7913,168 @@ index 9d95713..c09153d 100644
  mod script;
  mod sdl;
  mod stats;
-@@ -1859,6 +1868,7 @@ impl Hub {
+@@ -610,7 +619,7 @@ fn menu_back_buttons(pads: &[Option<PadState>; PADS], hid: Option<PadState>) ->
+ /// Use only sources visible after routing. The script shares slot zero for gameplay.
+ fn menu_back(
+     pads: &[Option<PadState>; PADS],
+-    host_ids: [u32; PADS],
++    host_ids: [u64; PADS],
+     hid: Option<(u64, PadState)>,
+     physical_zero: Option<PadState>,
+     script_b: bool,
+@@ -626,7 +635,7 @@ fn menu_back(
+             back.held &= !menu::PAD_BACK;
+         }
+     }
+-    back.ids[..PADS].copy_from_slice(&host_ids.map(u64::from));
++    back.ids[..PADS].copy_from_slice(&host_ids);
+     back.ids[PADS] = hid.map_or(0, |(id, _)| id);
+     back
+ }
+@@ -658,7 +667,7 @@ pub(crate) fn back_sample(
+     }
+     let _ = select_host_pads(mode, &mut pads, activity, state);
+     let joined = joined_input(mode, &pads, state);
+-    let back = menu_back(&pads, ids, hid, physical_zero, script_b);
++    let back = menu_back(&pads, ids.map(u64::from), hid, physical_zero, script_b);
+     assert_eq!(back.held != 0, joined.buttons & B != 0);
+     back
+ }
+@@ -856,8 +865,66 @@ impl HidPresses {
+     }
+ }
+ 
++// 4PlayersCoop v2.0.0 (vyksav), adapted to VODKA 0.7.7 on 2026-12-18.
++#[derive(Default)]
++struct CoopSlots([Option<MotorTarget>; PADS]);
++
++impl CoopSlots {
++    fn sample(
++        &mut self,
++        host: &[Option<PadState>; PADS],
++        hid: &[(u64, PadState)],
++    ) -> ([Option<PadState>; PADS], [Option<MotorTarget>; PADS]) {
++        let sources = host.iter().enumerate()
++            .filter_map(|(slot, pad)| pad.map(|p| (MotorTarget::Host(slot), p)))
++            .chain(hid.iter().map(|&(id, pad)| (MotorTarget::Hid(id), pad)));
++        let mut pads = [None; PADS];
++        let mut active = [None; PADS];
++        // Reconnects reclaim their logical slot while it is available.
++        for (index, previous) in self.0.iter().enumerate() {
++            if let Some((source, pad)) = sources.clone().find(|(source, _)| Some(*source) == *previous) {
++                pads[index] = Some(pad);
++                active[index] = Some(source);
++            }
++        }
++        for (source, pad) in sources {
++            if active.contains(&Some(source)) {
++                continue;
++            }
++            let preferred = match source {
++                MotorTarget::Host(index) if self.0[index].is_none() => Some(index),
++                _ => None,
++            };
++            let free = preferred
++                .or_else(|| self.0.iter().position(Option::is_none))
++                .or_else(|| active.iter().position(Option::is_none));
++            if let Some(index) = free {
++                self.0[index] = Some(source);
++                active[index] = Some(source);
++                pads[index] = Some(pad);
++            }
++        }
++        (pads, active)
++    }
++}
++
++#[test]
++fn coop_hid_slots_survive_report_reordering_and_reconnect() {
++    let a = PadState { buttons: A, ..Default::default() };
++    let b = PadState { buttons: B, ..Default::default() };
++    let x = PadState { buttons: X, ..Default::default() };
++    let hosts = [Some(x), None, None, None];
++    let mut slots = CoopSlots::default();
++    let (pads, targets) = slots.sample(&hosts, &[(11, a), (22, b)]);
++    assert_eq!(pads, [Some(x), Some(a), Some(b), None]);
++    assert_eq!(targets, [Some(MotorTarget::Host(0)), Some(MotorTarget::Hid(11)), Some(MotorTarget::Hid(22)), None]);
++    assert_eq!(slots.sample(&hosts, &[(22, b)]).0, [Some(x), None, Some(b), None]);
++    assert_eq!(slots.sample(&hosts, &[(22, b), (11, a)]).0, pads);
++}
++
+ #[derive(Default)]
+ struct AutoHid {
++    coop_slots: CoopSlots,
+     id: Option<u64>,
+     presses: HidPresses,
+     slots: [HostOverlap; PADS],
+@@ -1781,6 +1848,16 @@ impl Hub {
+         let hub = Hub::new(source);
+         larp_gpu::on_every_report(stats::report);
+         larp_gpu::queue::on_present(stats::presented);
++        // Change only the host sampling delay. Reading by the title and the
++        // plugin's script tick keep their own cadence.
++        let poll_interval = if std::env::var_os("TWINPORT_INPUT_POLL_MS").as_deref() == Some("4".as_ref())
++            && coop_input::active()
++        {
++            tracing::info!("TwinPort input: 4 ms sleep between host polls (experimental)");
++            Duration::from_millis(4)
++        } else {
++            POLL
++        };
+         let mut auto = AutoHid::default();
+         let mut reports = Vec::new();
+         hub.poll(&mut auto, &mut reports);
+@@ -1788,7 +1865,7 @@ impl Hub {
+             larp_tracy::thread_name("gameinput: poll");
+             super::placement::title_thread();
+             loop {
+-                std::thread::sleep(POLL);
++                std::thread::sleep(poll_interval);
+                 hub.poll(&mut auto, &mut reports);
+             }
+         });
+@@ -1859,7 +1936,39 @@ impl Hub {
              stats::poll_host(wait, typed.elapsed());
              (pads, host_ids, ps_slots, keys, scripted, script_b)
          };
-+        let route = coop_input::exchange(&pads);
-         auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
+-        auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
++        // Both is the existing explicit HID + host mode. SDL Sony pads already
++        // appear in host slots, so do not read a second copy over HID.
++        let coop_hid = mode == playstation::Mode::Both && coop_input::active() && !ps_slots.contains(&true);
++        let mut combined_sources = [None; PADS];
++        let mut slot_is_ps = ps_slots;
++        let mut menu_ids = host_ids.map(u64::from);
++        let route = if coop_hid {
++            reports.clear();
++            playstation::pads_into(reports);
++            let (combined, sources) = auto.coop_slots.sample(&pads, reports);
++            let route = coop_input::exchange(&combined);
++            if route.is_some() {
++                pads = combined;
++                combined_sources = sources;
++                reports.clear(); // HID is already in its logical slot.
++                slot_is_ps = sources.map(|source| match source {
++                    Some(MotorTarget::Host(i)) => ps_slots[i],
++                    Some(MotorTarget::Hid(_)) => true,
++                    None => false,
++                });
++                menu_ids = sources.map(|source| match source {
++                    Some(MotorTarget::Host(i)) => u64::from(host_ids[i]),
++                    Some(MotorTarget::Hid(id)) => id,
++                    None => 0,
++                });
++            }
++            route
++        } else {
++            auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
++            coop_input::exchange(&pads)
++        };
++        let routed_hid = matches!(route, Some(coop_input::Route::Controller(i))
++            if matches!(combined_sources[i], Some(MotorTarget::Hid(_))));
          {
              let mut targets = lock(&self.motor_targets);
-@@ -1869,14 +1879,31 @@ impl Hub {
+             if mode == playstation::Mode::Native {
+@@ -1869,14 +1978,37 @@ impl Hub {
                      tracing::info!(active, "native PlayStation input");
                  }
              }
@@ -7933,7 +8086,7 @@ index 9d95713..c09153d 100644
 +                    if let coop_input::Route::Controller(slot) = route
 +                        && pads[slot].is_some()
 +                    {
-+                        targets.push(MotorTarget::Host(slot));
++                        targets.push(combined_sources[slot].unwrap_or(MotorTarget::Host(slot)));
 +                    }
 +                }
 +            }
@@ -7946,7 +8099,13 @@ index 9d95713..c09153d 100644
 -        let activity = select_host_pads(mode, &mut pads, activity, hid_ps_pad);
 +        let physical_zero = pads[0];
 +        let (activity, host_pad) = if let Some(route) = route {
-+            let is_ps = matches!(route, coop_input::Route::Controller(slot) if ps_slots[slot]);
++            let is_ps = matches!(route, coop_input::Route::Controller(slot) if slot_is_ps[slot]);
++            if coop_hid {
++                menu_ids = match route {
++                    coop_input::Route::Controller(slot) => [menu_ids[slot], 0, 0, 0],
++                    _ => [0; PADS],
++                };
++            }
 +            route.apply(&mut pads);
 +            (host_activity(&pads, &[is_ps, false, false, false]), merged(&pads))
 +        } else {
@@ -7958,15 +8117,18 @@ index 9d95713..c09153d 100644
          if let Some(input) = activity {
              note_input(input);
              menumouse::on_pad_activity();
-@@ -1888,7 +1915,6 @@ impl Hub {
+@@ -1888,9 +2020,8 @@ impl Hub {
          stats::host_pads(&pads, now());
          #[cfg(feature = "diagnostics")]
          let keys = record_keys(keys);
 -        let host_pad = joined_input(mode, &pads, hid_ps_pad);
          let back = if host_pad.buttons & B != 0 {
-             menu_back(&pads, host_ids, hid, physical_zero, script_b)
+-            menu_back(&pads, host_ids, hid, physical_zero, script_b)
++            menu_back(&pads, menu_ids, hid, physical_zero, script_b && !routed_hid)
          } else {
-@@ -1900,14 +1926,16 @@ impl Hub {
+             Default::default()
+         };
+@@ -1900,14 +2031,16 @@ impl Hub {
          // the original reading for prompt arbitration even with keys held.
          let pad_pressed = pad.is_some_and(|p| p.pressed());
          let pad = pad.map(|raw| {
@@ -7985,7 +8147,7 @@ index 9d95713..c09153d 100644
          stats::polled();
          self.deliver(events);
      }
-@@ -1956,6 +1984,7 @@ impl State {
+@@ -1956,6 +2089,7 @@ impl State {
          pad: Option<PadState>,
          pad_pressed: bool,
          keys: Vec<KeyState>,
@@ -7993,7 +8155,7 @@ index 9d95713..c09153d 100644
      ) -> Vec<Event> {
          let now = now();
          let mut events = std::mem::take(&mut self.pending);
-@@ -1970,8 +1999,9 @@ impl State {
+@@ -1970,8 +2104,9 @@ impl State {
          // when it is on (`mnk`), with a host pad or without; else the fixed
          // table's keys until a host pad has pressed something (with a pad
          // in the user's hands the keyboard is a keyboard).
@@ -8004,7 +8166,7 @@ index 9d95713..c09153d 100644
              Some(sample) => (sample.pad, sample.retain_taps),
              None if HOST_PAD_USED.load(Ordering::Relaxed) => (PadState::default(), false),
              None => (fallback(&keys), false),
-@@ -1980,7 +2010,9 @@ impl State {
+@@ -1980,7 +2115,9 @@ impl State {
              note_input(LastInput::KeyboardMouse);
          }
          let typed = self.taps.poll(typed, retain_taps, now);
@@ -8017,10 +8179,10 @@ index 9d95713..c09153d 100644
      }
 diff --git a/crates/larp-hle/src/modules/gameinput/coop_input.rs b/crates/larp-hle/src/modules/gameinput/coop_input.rs
 new file mode 100644
-index 0000000..3ec1cf8
+index 0000000..6fcd688
 --- /dev/null
 +++ b/crates/larp-hle/src/modules/gameinput/coop_input.rs
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,218 @@
 +//! In-process input page shared with the co-op plugin. The host owns the
 +//! hardware snapshot and the plugin chooses which source the title sees.
 +
@@ -8114,20 +8276,37 @@ index 0000000..3ec1cf8
 +    PAGE.is_some()
 +}
 +
++// 4PlayersCoop v2.0.0 (vyksav), adapted for TwinPort on 2026-12-18.
++#[derive(Default)]
++struct BoardingButton {
++    held: bool,
++    consumed: bool,
++}
++
++impl BoardingButton {
++    fn filter(&mut self, pad: &mut PadState, redirect: bool) -> bool {
++        let down = pad.buttons & super::Y != 0;
++        let request = down && !self.held && redirect;
++        self.held = down;
++        self.consumed = down && (self.consumed || redirect);
++        if self.consumed {
++            pad.buttons &= !super::Y;
++        }
++        request
++    }
++}
++
 +pub(super) fn passenger(pad: &mut PadState) {
-+    use std::sync::atomic::AtomicBool;
-+    static HELD: AtomicBool = AtomicBool::new(false);
 +    if !active() {
 +        return;
 +    }
-+    let pressed = pad.buttons & super::Y != 0;
-+    let previous = HELD.swap(pressed, Ordering::Relaxed);
-+    if pressed && std::env::var_os("LARP_COOP_PASSENGER_REDIRECT").as_deref() == Some("1".as_ref()) {
-+        if !previous {
-+            // SAFETY: Windows supports concurrent environment updates.
-+            unsafe { std::env::set_var("LARP_COOP_PASSENGER_REQUEST", "1") };
-+        }
-+        pad.buttons &= !super::Y;
++    thread_local! {
++        static BUTTON: std::cell::RefCell<BoardingButton> = Default::default();
++    }
++    let redirect = std::env::var_os("LARP_COOP_PASSENGER_REDIRECT").as_deref() == Some("1".as_ref());
++    if BUTTON.with(|button| button.borrow_mut().filter(pad, redirect)) {
++        // SAFETY: Windows supports concurrent environment updates.
++        unsafe { std::env::set_var("LARP_COOP_PASSENGER_REQUEST", "1") };
 +    }
 +}
 +
@@ -8172,6 +8351,20 @@ index 0000000..3ec1cf8
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++
++    #[test]
++    fn redirected_press_never_reenters_native_path_before_release() {
++        let mut button = BoardingButton::default();
++        for (redirect, down, request, native) in [
++            (true, true, true, false), (true, true, false, false),
++            (false, true, false, false), (false, false, false, false),
++            (false, true, false, true),
++        ] {
++            let mut pad = PadState { buttons: if down { super::super::Y } else { 0 }, ..Default::default() };
++            assert_eq!(button.filter(&mut pad, redirect), request);
++            assert_eq!(pad.buttons & super::super::Y != 0, native);
++        }
++    }
 +
 +    #[test]
 +    fn exposes_only_the_selected_source_on_the_title_slot() {
@@ -8230,6 +8423,58 @@ index 7dfca2e..f7afa48 100644
                          let next = crate::vehicle::cycle_auto_center();
                          let _ = set_vehicle_auto_center_mode(next);
                      }
+diff --git a/crates/larp-hle/src/modules/gameinput/stats.rs b/crates/larp-hle/src/modules/gameinput/stats.rs
+index b05e1d3..9ad0821 100644
+--- a/crates/larp-hle/src/modules/gameinput/stats.rs
++++ b/crates/larp-hle/src/modules/gameinput/stats.rs
+@@ -461,6 +461,24 @@ pub(super) fn report() {
+             }
+         }
+     }
++    static TRACE_CADENCE: LazyLock<bool> = LazyLock::new(|| {
++        std::env::var_os("TWINPORT_INPUT_CADENCE_TRACE").as_deref() == Some("1".as_ref())
++            && super::coop_input::active()
++    });
++    let trace_cadence = *TRACE_CADENCE;
++    let [poll_interval, since_poll, to_pickup, to_present] =
++        if trace_cadence || tracing::enabled!(tracing::Level::DEBUG) {
++            [s.interval.ms(), s.since_poll.ms(), s.to_pickup.ms(), s.to_present.ms()]
++        } else {
++            Default::default()
++        };
++    if trace_cadence {
++        tracing::info!(
++            "TwinPort input cadence over {frames} frames (ms median/worst): host poll {poll_interval}; \
++             completion of last poll to current gamepad read {since_poll}; \
++             pad change to first title read {to_pickup}; pad change to next present {to_present}"
++        );
++    }
+     let empty_calls = s.get_state_empty.count;
+     tracing::debug!(
+         "input over {frames} frames: reading calls{devices}{}; GetCurrentTimestamp {}; gamepad readings \
+@@ -475,8 +493,8 @@ pub(super) fn report() {
+         std::mem::take(&mut s.timestamps),
+         s.age.ms(),
+         s.behind.plain(),
+-        s.since_poll.ms(),
+-        s.interval.ms(),
++        since_poll,
++        poll_interval,
+         s.poll_wait.ms(),
+         s.keys.ms(),
+         s.get_state.ms(),
+@@ -487,9 +505,9 @@ pub(super) fn report() {
+         s.rumble_wait.ms(),
+         if made.is_empty() { "none".into() } else { made.join(", ") },
+         if trails.is_empty() { "none".into() } else { trails.join(", ") },
+-        s.to_pickup.ms(),
++        to_pickup,
+         s.to_pickup_frames.plain(),
+-        s.to_present.ms(),
++        to_present,
+         s.to_present_frames.plain(),
+         s.pickup_to_first.ms(),
+         s.pickup_to_second.ms(),
 diff --git a/crates/larp-hle/src/native_actions.rs b/crates/larp-hle/src/native_actions.rs
 index e362b39..99e9fd6 100644
 --- a/crates/larp-hle/src/native_actions.rs

@@ -22,7 +22,7 @@
 #include "art.h"
 #include "../plugin/twinport_i18n.h"
 
-#define VERSION_TEXT L"0.8.0 Beta 4"
+#define VERSION_TEXT L"0.8.0 Beta 5"
 static const int W = 676, H = 470;
 
 // ---------------------------------------------------------------- colors and fonts

@@ -1,4 +1,4 @@
-TwinPort 0.8.0 Beta 4 - Independent Views - local co-op for GTA VI on VODKA
+TwinPort 0.8.0 Beta 5 - Independent Views - local co-op for GTA VI on VODKA
 ==========================================================================
 
 BETA: the split view (two players, two cameras on one screen) is tested on
@@ -47,15 +47,17 @@ Split view (beta, two players)
   you set it in VODKA.
 - Each view keeps its own auto exposure (Beta 4): player 1's half now
   hardly changes when player 2 turns toward a brighter or darker place.
+- Characters stay detailed when the players move apart (Beta 5).
+- Player 2's weapon wheel (Beta 5): hold LB, aim with the right stick,
+  release to equip. A short press on LB takes the next weapon.
+- Player 2 can be removed from the menu and join again with START.
 - Choose Co-op - shared camera again to go back to classic co-op.
 - Known limits: some game prompts show in player 2's half; vehicles with
-  two physical controllers are not confirmed (player 1 joining as passenger
-  of player 2's car may take the wheel); a story character that the story
-  hides (Lucia early on) is refused for player 2. In split screen the two
-  main characters are usually detailed, but can still switch to simplified
-  geometry when they are far apart, and so can nearby pedestrians. Some
-  flicker of the scenery can remain in split screen. Sound can misbehave
-  while both views run.
+  two physical controllers are not confirmed; a story character that the
+  story hides (Lucia early on) is refused for player 2. Some flicker of the
+  scenery can remain in split screen, and nearby pedestrians can still
+  switch to simplified geometry. The game listens from player 2's
+  position, so player 1 can hear sounds coming from the wrong side.
 - TwinPort Remote is experimental and tested on one PC only. The client is
   TwinPort\remote\TwinPortClient.exe; Options gives the invitation to copy.
 
@@ -91,7 +93,8 @@ Players 2 to 4 on an Xbox controller
   B                pick up an item, break free from a close attack
   LT, right stick  aim
   RT               attack, or accelerate in a vehicle
-  LB               change weapon
+  LB               change weapon; hold for player 2's weapon wheel
+                   (split screen, on foot)
 
 Update from an earlier TwinPort
 - Close TwinPort and VODKA, then unzip this TwinPort folder over the old

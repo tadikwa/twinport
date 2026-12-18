@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.8.0 Beta 5 "Two Characters, Two Views"
+
+Still on VODKA 0.7.7. `vodka-coop.exe` (build ID `0.8.0-beta5+vodka.0.7.7`), `shvi_core.dll`, the plugin and TwinPort.exe change; the Remote client is the Beta 3 file, the NativeDB table the Alpha 1 file.
+
+Split screen picture
+
+- Characters stay detailed when the players move apart. Past a few dozen metres, both characters used to turn into smooth dummies, even in their own player's half, because the game judged them with the other player's camera. Each view now takes into account that the other one sees them. Measured at about 65 m: detail level 2 instead of 4 (0 is the finest), and steady.
+- Scenery keeps one detail level for both views, the nearer one. Flicker at fixed places when the players are apart drops from 0.70 % to 0.25 % of player 1's picture and from 0.28 % to 0.02 % of player 2's, with no measurable cost.
+
+Player 2
+
+- Weapon wheel: hold LB, aim with the right stick, release to equip. It opens in player 2's half, even while player 1 uses their own wheel. A short press on LB still switches to the next weapon. On foot, in split screen.
+- Removing player 2 from the menu and joining again with START works, without restarting the game.
+- Player 2 can become Jason or Lucia from the menu, when the story makes them available, and switch back.
+- Driving: player 2 keeps the wheel when player 1 gets in as a passenger. Smoother steering, and player 2 goes for a seat in player 1's car first.
+- Walking speed follows the stick.
+- Smart Combat spends a round only when a shot is really sent to the game. The reserve of players 2 to 4 still does not go down (see below).
+
+Under the hood
+
+- TwinPort checks the game build and the exact code bytes before it uses a fixed engine address. If they differ, that one feature stays off instead of risking a crash.
+- The menu overlay no longer sends work to the graphics card when it has nothing to draw. No frame rate gain was measured on the test PC.
+- DualShock 4 and DualSense pads are read directly next to Xbox pads. Not tested with real PlayStation pads yet.
+
+Many of these changes come from [4PlayersCoop](https://github.com/vyksav/4PlayersCoop) 2.0.2 by vyksav, adapted to TwinPort. The table in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists each one.
+
+Known limitations
+
+- Sound: in split screen the game listens from player 2's position, so player 1 can hear sounds coming from the wrong side.
+- Some flicker of the scenery can remain, mostly in player 2's half when the players stand close together. Nearby pedestrians can still switch to simplified geometry.
+- Real ammo still does not limit players 2 to 4: the magazine empties and reloads, the reserve stays the same.
+- Tested with virtual controllers; not yet with physical ones.
+- Those of Beta 4 otherwise: about 17 to 21 images per second for each player, Remote tested on one PC only.
+
 ## 0.8.0 Beta 4 "Independent Exposure"
 
 Still on VODKA 0.7.7. `vodka-coop.exe` (build ID `0.8.0-beta4+vodka.0.7.7`) and TwinPort.exe change; `shvi_core.dll`, the plugin and the Remote client are the Beta 3 files, the NativeDB table the Alpha 1 file.
