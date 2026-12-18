@@ -35,6 +35,116 @@ int DecorOriginView() {
     return match[0] == match[1] ? 0 : (match[0] ? 1 : 2);
 }
 
+constexpr unsigned kDiscoveryLineLimit = 8192;
+constexpr unsigned kDecorPerBand = 4;
+constexpr float kDecorRadius = 50;
+
+struct DecorCandidate {
+    std::uint32_t key;
+    std::uintptr_t entity, model;
+    const void* state;
+    gta6::ecs::Vec3 position;
+    float range2, distance, factor;
+    int origin, selected, applied, bounded, shown;
+};
+struct DecorDiscoveryFrame {
+    std::uint64_t frame;
+    int view;
+    bool valid[2];
+    gta6::ecs::Vec3 center[2];
+    DecorCandidate candidates[2][3][kDecorPerBand];
+};
+thread_local DecorDiscoveryFrame decorDiscovery{};
+thread_local unsigned decorDiscoveryLines = 0;
+
+// The script may remove P2 between frames. Copy the packed position without
+// keeping or dereferencing the game pointer after the snapshot.
+bool ReadDecorPlayerPosition(std::uintptr_t ped, gta6::ecs::Vec3* position) {
+    if (!ped) return false;
+    __try {
+        *position = gta6::ecs::Decode(ReadLod<gta6::ecs::PackedPosition>(
+            reinterpret_cast<const std::uint8_t*>(ped), gta6::ecs::object::kPosition));
+        return std::isfinite(position->x) && std::isfinite(position->y) && std::isfinite(position->z);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void BeginDecorDiscovery(std::uint64_t frame, int view) {
+    decorDiscovery.frame = 0;
+    if (!discoverDecorPlayers || !lodSelectInstalled || view < 0 ||
+        frame % 64 >= 8 || decorDiscoveryLines >= kDiscoveryLineLimit) return;
+    decorDiscovery = {};
+    decorDiscovery.view = view;
+    const auto p1 = playerPedGlobal ? ReadLod<std::uintptr_t>(
+        reinterpret_cast<const std::uint8_t*>(playerPedGlobal), 0) : 0;
+    decorDiscovery.valid[0] = ReadDecorPlayerPosition(p1, &decorDiscovery.center[0]);
+    decorDiscovery.valid[1] = ReadDecorPlayerPosition(localPed[1].load(std::memory_order_relaxed),
+                                                     &decorDiscovery.center[1]);
+    if (decorDiscovery.valid[0] || decorDiscovery.valid[1]) decorDiscovery.frame = frame;
+}
+
+void ObserveDecorDiscovery(const std::uint8_t* state, std::uintptr_t entity, float distance,
+                           float factor, int selected, std::uintptr_t caller) {
+    constexpr std::uintptr_t kPrimaryCallReturn = 0x3D440BA;
+    auto& frame = decorDiscovery;
+    if (!frame.frame || frame.view != decorBuildThreadView || !state || !entity ||
+        caller != imageBase + kPrimaryCallReturn) return;
+    const auto* object = reinterpret_cast<const std::uint8_t*>(entity);
+    const auto key = ReadLod<std::uint32_t>(object, gta6::ecs::object::kEntityId);
+    const auto model = ReadLod<std::uintptr_t>(state, 0x298);
+    if (!key || !model) return;
+    const auto position = gta6::ecs::Decode(ReadLod<gta6::ecs::PackedPosition>(object, gta6::ecs::object::kPosition));
+    const int applied = ReadLod<std::int32_t>(state, 0x4AC);
+    const int bounded = ReadLod<std::int32_t>(state, 0x4B0);
+    const int shown = ReadLod<std::int32_t>(state, 0x4B4);
+    for (int p = 0; p < 2; ++p) {
+        if (!frame.valid[p]) continue;
+        const auto& center = frame.center[p];
+        const float dx = position.x - center.x, dy = position.y - center.y, dz = position.z - center.z;
+        const float range2 = dx * dx + dy * dy + dz * dz;
+        if (!(range2 <= kDecorRadius * kDecorRadius)) continue;
+        const unsigned band = range2 <= 100 ? 0 : range2 <= 625 ? 1 : 2;
+        auto& candidates = frame.candidates[p][band];
+        auto* pick = &candidates[0];
+        for (auto& sample : candidates) {
+            if (sample.key == key && sample.entity == entity && sample.state == state && sample.model == model) {
+                pick = &sample;
+                break;
+            }
+            if (!sample.key || (pick->key && sample.range2 > pick->range2)) pick = &sample;
+        }
+        const bool same = pick->key == key && pick->entity == entity && pick->state == state && pick->model == model;
+        if (pick->key && !same && pick->range2 <= range2) continue;
+        *pick = {key, entity, model, state, position, range2, distance, factor, DecorOriginView(),
+                 selected, applied, bounded, shown};
+    }
+}
+
+void EndDecorDiscovery() {
+    const auto& frame = decorDiscovery;
+    if (!frame.frame) return;
+    for (int p = 0; p < 2; ++p) {
+        for (const auto& band : frame.candidates[p]) {
+            for (const auto& hit : band) {
+                if (!hit.key || decorDiscoveryLines >= kDiscoveryLineLimit) continue;
+                ++decorDiscoveryLines;
+                SHVI_LOG("coop decor discover frame=%llu center=P%d view=P%d origin=P%d "
+                         "ecs=%08X entity=%p data=%p model=%p "
+                         "xyz=%.3f,%.3f,%.3f player=%.3f,%.3f,%.3f range=%.2f "
+                         "dist=%.4g factor=%.4g selected=%d state=%d/%d/%d",
+                         static_cast<unsigned long long>(frame.frame), p + 1, frame.view + 1, hit.origin,
+                         hit.key, reinterpret_cast<const void*>(hit.entity), hit.state,
+                         reinterpret_cast<const void*>(hit.model), hit.position.x, hit.position.y, hit.position.z,
+                         frame.center[p].x, frame.center[p].y, frame.center[p].z, std::sqrt(hit.range2),
+                         hit.distance, hit.factor, hit.selected, hit.applied, hit.bounded, hit.shown);
+            }
+        }
+    }
+    decorDiscovery.frame = 0;
+    if (decorDiscoveryLines == kDiscoveryLineLimit) SHVI_LOG("coop decor: discovery line limit reached");
+}
+
 float StableDecorDistance(const std::uint8_t* state, std::uintptr_t taggedEntity, float distance,
                           float factor, std::uintptr_t caller) {
     // Primary selector call and the ordinary threshold branch. The refinement
@@ -143,10 +253,13 @@ void BindDecorTrace(std::size_t size) {
     decorUnion = decorEcsCount &&
                  GetEnvironmentVariableA("TWINPORT_DECOR_LOD_UNION", useUnion, sizeof(useUnion)) == 1 &&
                  useUnion[0] == '1';
-    if (!decorEcsCount && !decorSlotCount) return;
+    char discovery[16]{};
+    discoverDecorPlayers = GetEnvironmentVariableA("TWINPORT_DECOR_LOD_DISCOVER", discovery, sizeof(discovery)) == 7 &&
+                           std::strcmp(discovery, "players") == 0;
+    if (!decorEcsCount && !decorSlotCount && !discoverDecorPlayers) return;
 
     constexpr std::uint8_t select[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
-    if (decorEcsCount && !lodSelectInstalled) {
+    if ((decorEcsCount || discoverDecorPlayers) && !lodSelectInstalled) {
         lodSelectInstalled = HookAt(kLodSelectRva, select, sizeof(select), reinterpret_cast<void*>(&TraceLodSelect),
                                     reinterpret_cast<void**>(&originalLodSelect), "decor geometry");
     }
@@ -155,6 +268,9 @@ void BindDecorTrace(std::size_t size) {
         if (!HookAt(kDecorMipAddRva, add, sizeof(add), reinterpret_cast<void*>(&TraceDecorMip),
                     reinterpret_cast<void**>(&originalDecorMipAdd), "decor mip requests")) originalDecorMipAdd = nullptr;
     }
+    if (discoverDecorPlayers)
+        SHVI_LOG("coop decor: player discovery installed=%u radius=%.0f budget=%u",
+                 static_cast<unsigned>(lodSelectInstalled), kDecorRadius, kDiscoveryLineLimit);
     SHVI_LOG("coop decor: geometry=%u mip=%u (use runner mip diagnostics if the mip hook is already taken)",
              lodSelectInstalled ? decorEcsCount : 0, originalDecorMipAdd ? decorSlotCount : 0);
 }

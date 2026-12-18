@@ -7,6 +7,9 @@ constexpr auto kLodCacheSlots = 16384u;
 constexpr std::uintptr_t kLodFirstGroup = 0x983BD10;
 bool sharedLodMerge = false;
 bool sharedLodHold = false;
+bool traceSharedLodHold = false;
+std::atomic<unsigned> sharedLodHoldChecks{0};
+int LocalPedOfKey(std::uint32_t key, int* slot);
 std::uint32_t sharedLodTraceKeys[8]{};
 std::atomic<unsigned> sharedLodLines{0};
 SRWLOCK sharedLodLock = SRWLOCK_INIT;
@@ -147,7 +150,7 @@ void ObserveLodAdjust(const void* setting, const std::uint8_t* work, const std::
         if (entry.persistent != persistent || entry.settings != settings || entry.owner != owner || entry.key != key)
             entry = {persistent, settings, owner, key, {}, {}};
         auto& request = entry.requests[sharedLodCamera.view];
-        if (sharedLodHold && SharedLodKeySelected(key) && request.frame != sharedLodCamera.frame)
+        if ((sharedLodHold || traceSharedLodHold) && SharedLodKeySelected(key) && request.frame != sharedLodCamera.frame)
             entry.preceding[sharedLodCamera.view] = request;
         request.frame = sharedLodCamera.frame;
         request.epoch = sharedLodCamera.epoch;
@@ -222,9 +225,9 @@ void AllocateSharedLod(std::uint8_t* group) {
                          imageBase - kLodFirstGroup) / 0xE8), local.detail[0], local.c8, remote.detail[0],
                          remote.c8, static_cast<unsigned>(fresh), takeRemote ? remote.detail[0] : local.detail[0],
                          takeRemote ? remote.raw : local.raw, takeRemote ? remote.effective : local.effective,
-                         static_cast<unsigned>(quotaGate), sharedLodMerge ? "merge" : "observe");
+                         static_cast<unsigned>(quotaGate), sharedLodHold ? "hold" : sharedLodMerge ? "merge" : "observe");
             }
-            if (sharedLodHold && quotaGate && SharedLodKeySelected(key)) {
+            if ((sharedLodHold || traceSharedLodHold) && SharedLodKeySelected(key)) {
                 const auto& prior = record.preceding[token.view];
                 float shift = 0;
                 for (int axis = 0; axis < 3; ++axis) {
@@ -234,16 +237,41 @@ void AllocateSharedLod(std::uint8_t* group) {
                 // Compare native requests from the same view. A single downgrade
                 // gets one revisit near the threshold. In particular, do not feed
                 // the held request into the next observation or open the gate.
-                if (token.period == 2 && token.frame >= 3 && prior.frame == token.frame - 2 &&
-                    prior.epoch == token.epoch && local.detail[0] <= 4 &&
-                    local.detail[0] == prior.detail[0] + 1 && prior.detail[2] == prior.detail[0] &&
-                    (local.c8 & prior.c8 & 1) && ((local.cb ^ prior.cb) & 0xA3) == 0 &&
-                    ReadLod<std::uint16_t>(work, 0xC2) == 0 && shift <= 0.25f &&
-                    prior.raw > 0 && std::isfinite(local.raw) && std::isfinite(prior.raw) &&
-                    std::abs(local.raw - prior.raw) <= 0.05f * prior.raw &&
-                    local.effective >= prior.effective && std::isfinite(local.effective) &&
-                    prior.effective > 0 && std::isfinite(prior.effective) &&
-                    local.effective <= 1.05f * prior.effective) {
+                const char* rejection = nullptr;
+                if (!quotaGate) rejection = "quota";
+                else if (token.period != 2 || token.frame < 3 || prior.frame != token.frame - 2)
+                    rejection = "cadence";
+                else if (prior.epoch != token.epoch) rejection = "epoch";
+                else if (local.detail[0] > 4 || local.detail[0] != prior.detail[0] + 1)
+                    rejection = "native_step";
+                else if (prior.detail[2] != prior.detail[0]) rejection = "secondary";
+                else if (!(local.c8 & prior.c8 & 1)) rejection = "visibility";
+                else if ((local.cb ^ prior.cb) & 0xA3) rejection = "flags";
+                else if (ReadLod<std::uint16_t>(work, 0xC2) != 0) rejection = "override";
+                else if (!(shift <= 0.25f)) rejection = "anchor";
+                else if (!(prior.raw > 0 && std::isfinite(local.raw) && std::isfinite(prior.raw) &&
+                           std::abs(local.raw - prior.raw) <= 0.05f * prior.raw)) rejection = "raw";
+                else if (!(local.effective >= prior.effective && std::isfinite(local.effective) &&
+                           prior.effective > 0 && std::isfinite(prior.effective) &&
+                           local.effective <= 1.05f * prior.effective)) rejection = "effective";
+
+                if (traceSharedLodHold && local.detail[0] != prior.detail[0] &&
+                    sharedLodHoldChecks.fetch_add(1, std::memory_order_relaxed) < 1024) {
+                    int slot = -1;
+                    const int ped = LocalPedOfKey(key, &slot);
+                    SHVI_LOG("coop lod hold_check f=%llu prior=%llu view=P%d key=%08X ped=P%d slot=%d "
+                             "mode=%s first=%s gate=%u lod=%u/%u c8=%02X/%02X epochs=%llu/%llu "
+                             "raw=%.6g/%.6g effective=%.6g/%.6g shift2=%.6g",
+                             static_cast<unsigned long long>(token.frame),
+                             static_cast<unsigned long long>(prior.frame), token.view + 1, key, ped + 1, slot,
+                             sharedLodHold ? "hold" : sharedLodMerge ? "merge" : "observe",
+                             rejection ? rejection : "eligible", static_cast<unsigned>(quotaGate),
+                             prior.detail[0], local.detail[0], prior.c8, local.c8,
+                             static_cast<unsigned long long>(prior.epoch),
+                             static_cast<unsigned long long>(local.epoch),
+                             prior.raw, local.raw, prior.effective, local.effective, shift);
+                }
+                if (sharedLodHold && !rejection) {
                     work[0x84] = prior.detail[0];
                     work[0x86] = prior.detail[2];
                     if (TraceSharedLodKey(key))

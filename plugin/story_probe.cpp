@@ -3538,12 +3538,103 @@ void append_health_bar(shvi::ui::DrawList& out, const coop_health::Gauge& gauge,
     if (gauge.fill > 0) out.push_back({Cmd::Rect, x, y, w * gauge.fill, h, health_color(gauge.fill), {}});
 }
 
+// Optional Labs fixture. Use a disposable emergency vehicle with its siren
+// already activated using the game's controls.
+struct AudioTestSource {
+    Ref vehicle{};
+    Vec3 anchor{};
+    std::uint32_t model = 0;
+    std::uint64_t nextSample = 0;
+    bool muted = false;
+    KeyEdge bindKey{0x76}; // F7
+    KeyEdge muteKey{0x75}; // F6
+
+    bool exists() const {
+        return valid(vehicle) && A::DOES_ENTITY_EXIST(vehicle) && model == A::GET_ENTITY_MODEL(vehicle);
+    }
+
+    void stop() {
+        if (!valid(vehicle)) return;
+        if (exists()) {
+            if (muted) A::SET_VEHICLE_HAS_MUTED_SIRENS(vehicle, false);
+            A::SET_SIREN_WITH_NO_DRIVER(vehicle, false);
+        }
+        vehicle = {};
+        muted = false;
+        shvi::api()->log("coop audio source: released");
+    }
+
+    void tick(Ref player) {
+        const bool ctrl = key_down(kVkCtrl);
+        const bool bind = bindKey.pressed() && ctrl;
+        const bool toggleMute = muteKey.pressed() && ctrl;
+        const auto now = GetTickCount64();
+        if (bind) {
+            if (valid(vehicle)) {
+                stop();
+                return;
+            }
+            const auto v = A::GET_VEHICLE_PED_IS_USING(player, false);
+            if (!valid(v) || !A::DOES_ENTITY_EXIST(v) ||
+                !same(A::GET_PED_IN_VEHICLE_SEAT(v, -1), player) || !A::IS_VEHICLE_SIREN_AUDIO_ON(v)) {
+                shvi::api()->log("coop audio source: sit in the driver seat with the siren audible before arming");
+                return;
+            }
+            anchor = A::GET_ENTITY_COORDS(v, true);
+            if (!finite(anchor)) return;
+            vehicle = v;
+            model = A::GET_ENTITY_MODEL(v);
+            A::SET_SIREN_WITH_NO_DRIVER(vehicle, true);
+            shvi::api()->log("coop audio source: armed, exit the parked car");
+            nextSample = now;
+        }
+        if (!valid(vehicle) || (!toggleMute && now < nextSample)) return;
+        if (!exists()) {
+            shvi::api()->log("coop audio source: invalid vehicle, discard this block");
+            stop();
+            return;
+        }
+        const auto position = A::GET_ENTITY_COORDS(vehicle, true);
+        const auto drift2 = dist_sq(anchor, position);
+        if (!(drift2 <= 0.01f)) {
+            shvi::api()->log("coop audio source: moved more than 0.10 m, discard this block");
+            stop();
+            return;
+        }
+        const bool driver = valid(A::GET_PED_IN_VEHICLE_SEAT(vehicle, -1));
+        if (toggleMute && !driver) {
+            muted = !muted;
+            A::SET_VEHICLE_HAS_MUTED_SIRENS(vehicle, muted);
+        }
+        char line[270];
+        std::snprintf(line, sizeof(line),
+            "coop audio source: ms=%llu model=%08X xyz=%.3f,%.3f,%.3f drift=%.3f driver=%u mute_cmd=%u audio_on=%u",
+            now, model, position.x, position.y, position.z, std::sqrt(drift2),
+            static_cast<unsigned>(driver), static_cast<unsigned>(muted),
+            static_cast<unsigned>(A::IS_VEHICLE_SIREN_AUDIO_ON(vehicle)));
+        shvi::api()->log(line);
+        nextSample = now + 250;
+    }
+};
+
 void run(void*) {
     auto api = shvi::api();
     init_paths();
     set_status("Waiting for Story Mode...");
 
     const auto has = [api](const char* name) { return api->native_exists(shvi_engine_hash(name)); };
+    char sourceMode[2]{};
+    const bool audioSourceRequested =
+        GetEnvironmentVariableA("TWINPORT_AUDIO_TEST_SIREN", sourceMode, sizeof(sourceMode)) == 1 &&
+        sourceMode[0] == '1';
+    const bool audioSourceEnabled = audioSourceRequested &&
+        has("GET_VEHICLE_PED_IS_USING") && has("GET_PED_IN_VEHICLE_SEAT") &&
+        has("SET_SIREN_WITH_NO_DRIVER") && has("IS_VEHICLE_SIREN_AUDIO_ON") &&
+        has("SET_VEHICLE_HAS_MUTED_SIRENS");
+    AudioTestSource audioSource;
+    if (audioSourceRequested)
+        api->log(audioSourceEnabled ? "coop audio source: Ctrl+F7 arm/release, Ctrl+F6 mute/unmute"
+                                    : "coop audio source: required natives unavailable");
     const bool menuAvailable = !g_overlayDisabled && has("UI_DRAW_RECT") && has("UI_DRAW_TEXT");
     g_menuAvailable.store(menuAvailable);
     coop_menu::Menu menu;
@@ -4031,6 +4122,7 @@ void run(void*) {
 
         player = A::PLAYER_PED_ID();
         if (!valid(player) || !A::IS_PLAYER_PLAYING(A::GET_PLAYER_INDEX())) {
+            if (audioSourceEnabled) audioSource.stop();
             passengerEntry.redirect(false);
             passengerEntry.take_request();
             menu.SetOpen(false);
@@ -4046,6 +4138,7 @@ void run(void*) {
             nextCameraAttemptMs = 0;
             continue;
         }
+        if (audioSourceEnabled) audioSource.tick(player);
 
         if (!g_keyboardRegistered) poll_hotkeys();
 

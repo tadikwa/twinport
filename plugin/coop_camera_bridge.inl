@@ -123,6 +123,10 @@ struct LastCamera {
 LastCamera lastCamera[2]{};
 bool viewHistoryKnown = false;
 thread_local int decorBuildThreadView = -1;
+bool discoverDecorPlayers = false;
+void BeginDecorDiscovery(std::uint64_t frame, int view);
+void EndDecorDiscovery();
+std::int32_t PublishLocalPed(std::uint64_t object);
 thread_local int currentHistory = -1; // 0 first view, 1 second, -1 no alternation
 // Diagnostic switch (VI_COOP_VIEW_HISTORY): 0 each view keeps its camera,
 // 1 one shared camera (the title's own behaviour), 2 a camera cut every frame.
@@ -200,6 +204,7 @@ std::int32_t PublishSecond(const CoopCameraView* view, std::int32_t period) {
         lodSecondCameraSet.store(true, std::memory_order_relaxed);
     }
     hasSecondView = view != nullptr;
+    if (!view) PublishLocalPed(0);
     if (!view && sharedLodActive) ClearSharedLodView(true);
     ReleaseSRWLockExclusive(&viewLock);
     return SHVI_OK;
@@ -264,20 +269,24 @@ void KeepViewCamera() {
 
 // The scene publisher is observed here; these samples are not listener data.
 void TraceAudioSceneCamera(std::uint64_t frame, const EngineCameraPose& p1, const EngineCameraPose& published,
-                           bool second) {
+                           const EngineCameraPose& p2, bool second) {
     if (!audioCameraTrace || audioCameraLines.fetch_add(1, std::memory_order_relaxed) >= 1800) return;
     LARGE_INTEGER qpc{};
     QueryPerformanceCounter(&qpc);
     const auto a = gta6::ecs::Decode(p1.position);
     const auto b = gta6::ecs::Decode(published.position);
+    const auto c = gta6::ecs::Decode(p2.position);
     SHVI_LOG("coop audio camera: f=%llu qpc=%lld ms=%llu tid=%lu scene=P%d "
              "p1=(%.3f %.3f %.3f) p1_axis1=(%.4f %.4f %.4f) p1_axis2=(%.4f %.4f %.4f) "
-             "published=(%.3f %.3f %.3f) axis1=(%.4f %.4f %.4f) axis2=(%.4f %.4f %.4f)",
+             "published=(%.3f %.3f %.3f) axis1=(%.4f %.4f %.4f) axis2=(%.4f %.4f %.4f) "
+             "p2=(%.3f %.3f %.3f) p2_axis1=(%.4f %.4f %.4f) p2_axis2=(%.4f %.4f %.4f)",
              static_cast<unsigned long long>(frame), static_cast<long long>(qpc.QuadPart),
              static_cast<unsigned long long>(GetTickCount64()), GetCurrentThreadId(), second ? 2 : 1,
              a.x, a.y, a.z, p1.axes[1][0], p1.axes[1][1], p1.axes[1][2], p1.axes[2][0], p1.axes[2][1], p1.axes[2][2],
              b.x, b.y, b.z, published.axes[1][0], published.axes[1][1], published.axes[1][2],
-             published.axes[2][0], published.axes[2][1], published.axes[2][2]);
+             published.axes[2][0], published.axes[2][1], published.axes[2][2],
+             c.x, c.y, c.z, p2.axes[1][0], p2.axes[1][1], p2.axes[1][2],
+             p2.axes[2][0], p2.axes[2][1], p2.axes[2][2]);
 }
 
 void PublishGameplaySceneCamera(const EngineCameraInput* input) {
@@ -296,7 +305,7 @@ void PublishGameplaySceneCamera(const EngineCameraInput* input) {
     float secondCamera[3]{};
     if (split) std::memcpy(secondCamera, secondView.pose[3], sizeof(secondCamera));
     const bool secondNext = split && sceneCameraSecond && (gameplayFrame + 1) % secondPeriod == 0;
-    if (secondNext) view = secondView;
+    if (secondNext || (split && audioCameraTrace)) view = secondView;
     const auto nextFrame = gameplayFrame + 1;
     ReleaseSRWLockShared(&viewLock);
     {   // every tick, so the recorded cameras go stale as soon as the split ends
@@ -308,13 +317,17 @@ void PublishGameplaySceneCamera(const EngineCameraInput* input) {
         EngineCameraInput adjusted = *input;
         SetPose(adjusted.pose, view);
         adjusted.fovDegrees = view.fovDegrees;
-        TraceAudioSceneCamera(nextFrame, input->pose, adjusted.pose, true);
+        TraceAudioSceneCamera(nextFrame, input->pose, adjusted.pose, adjusted.pose, true);
         originalPublishSceneCamera(&adjusted);
         sceneSecondFrame = nextFrame;
         return;
     }
     if (!haveView) {
-        if (split) TraceAudioSceneCamera(nextFrame, input->pose, input->pose, false);
+        if (split && audioCameraTrace) {
+            EngineCameraPose secondPose{};
+            SetPose(secondPose, view);
+            TraceAudioSceneCamera(nextFrame, input->pose, input->pose, secondPose, false);
+        }
         originalPublishSceneCamera(input);
         return;
     }
@@ -454,7 +467,9 @@ void BuildGameplayFrame() {
     decorBuildThreadView = currentSplitView;
     latestBuiltFrame.store(builtFrame, std::memory_order_relaxed);
     if (sharedLodActive) ClearSharedLodView(!secondOn);
+    if (discoverDecorPlayers) BeginDecorDiscovery(builtFrame, currentSplitView);
     originalBuildFrame();
+    if (discoverDecorPlayers) EndDecorDiscovery();
     currentFrame = previousFrame;
     currentHistory = previousHistory;
     currentSplitView = previousSplitView;
@@ -872,11 +887,14 @@ bool lodSelectInstalled = false;
 void LogDecorGeometry(const std::uint8_t* state, std::uintptr_t entity, float distance, int selected);
 float StableDecorDistance(const std::uint8_t* state, std::uintptr_t taggedEntity, float distance,
                           float factor, std::uintptr_t caller);
+void ObserveDecorDiscovery(const std::uint8_t* state, std::uintptr_t entity, float distance,
+                           float factor, int selected, std::uintptr_t caller);
 int TraceLodSelect(std::uint8_t* state, std::uintptr_t taggedEntity, float distance, float factor) {
     const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
     const auto effective = StableDecorDistance(state, taggedEntity, distance, factor, caller);
     const int level = originalLodSelect(state, taggedEntity, effective, factor);
     const auto entity = taggedEntity & ~std::uintptr_t{0xF};
+    if (discoverDecorPlayers) ObserveDecorDiscovery(state, entity, distance, factor, level, caller);
     LogDecorGeometry(state, entity, distance, level);
     bool tracked = false;
     for (const auto& slot : lodNear) tracked |= entity && slot.load(std::memory_order_relaxed) == entity;
@@ -1482,6 +1500,9 @@ void BindSharedLod() {
         (std::strcmp(mode, "observe") && std::strcmp(mode, "merge") && std::strcmp(mode, "hold"))) return;
     sharedLodMerge = std::strcmp(mode, "merge") == 0;
     sharedLodHold = std::strcmp(mode, "hold") == 0;
+    char traceHold[2]{};
+    traceSharedLodHold = GetEnvironmentVariableA("TWINPORT_LOD_HOLD_TRACE", traceHold, sizeof(traceHold)) == 1 &&
+                        traceHold[0] == '1';
     char keys[80]{};
     const auto keyLength = GetEnvironmentVariableA("TWINPORT_LOD_SHARED_KEYS", keys, sizeof(keys));
     if (keyLength && keyLength < sizeof(keys)) {
