@@ -870,8 +870,12 @@ LodSelect originalLodSelect = nullptr;
 bool lodSelectInstalled = false;
 
 void LogDecorGeometry(const std::uint8_t* state, std::uintptr_t entity, float distance, int selected);
+float StableDecorDistance(const std::uint8_t* state, std::uintptr_t taggedEntity, float distance,
+                          float factor, std::uintptr_t caller);
 int TraceLodSelect(std::uint8_t* state, std::uintptr_t taggedEntity, float distance, float factor) {
-    const int level = originalLodSelect(state, taggedEntity, distance, factor);
+    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    const auto effective = StableDecorDistance(state, taggedEntity, distance, factor, caller);
+    const int level = originalLodSelect(state, taggedEntity, effective, factor);
     const auto entity = taggedEntity & ~std::uintptr_t{0xF};
     LogDecorGeometry(state, entity, distance, level);
     bool tracked = false;
@@ -1474,8 +1478,10 @@ void BindLodChainTrace() {
 void BindSharedLod() {
     char mode[16]{};
     const auto n = GetEnvironmentVariableA("TWINPORT_LOD_SHARED", mode, sizeof(mode));
-    if (!n || n >= sizeof(mode) || (std::strcmp(mode, "observe") && std::strcmp(mode, "merge"))) return;
+    if (!n || n >= sizeof(mode) ||
+        (std::strcmp(mode, "observe") && std::strcmp(mode, "merge") && std::strcmp(mode, "hold"))) return;
     sharedLodMerge = std::strcmp(mode, "merge") == 0;
+    sharedLodHold = std::strcmp(mode, "hold") == 0;
     char keys[80]{};
     const auto keyLength = GetEnvironmentVariableA("TWINPORT_LOD_SHARED_KEYS", keys, sizeof(keys));
     if (keyLength && keyLength < sizeof(keys)) {
@@ -1489,6 +1495,10 @@ void BindSharedLod() {
         }
     }
 
+    if (sharedLodHold && !sharedLodTraceKeys[0]) {
+        SHVI_LOG("coop lod: hold needs TWINPORT_LOD_SHARED_KEYS for the trial");
+        return;
+    }
     constexpr std::uint8_t batch[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
     constexpr std::uint8_t allocate[]{0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
     constexpr std::uint8_t adjust[]{0x56, 0x80, 0x3D, 0x32, 0x8D, 0x9E, 0x09, 0x01};

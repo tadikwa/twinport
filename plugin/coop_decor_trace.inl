@@ -3,6 +3,20 @@ std::uint32_t decorEcs[8]{};
 std::uint32_t decorSlots[8]{};
 unsigned decorEcsCount = 0, decorSlotCount = 0;
 std::atomic<unsigned> decorGeometryLines{0}, decorMipLines{0};
+bool decorUnion = false;
+std::atomic<unsigned> decorUnionLines{0};
+
+struct DecorDistanceSample {
+    std::uint64_t frame, ms;
+    std::uintptr_t taggedEntity;
+    const std::uint8_t* state;
+    std::uintptr_t model;
+    gta6::ecs::PackedPosition anchor;
+    float distance, factor;
+};
+
+// Only the frame builder supplies a usable view tag. Keep the samples there.
+thread_local DecorDistanceSample decorDistances[8][2]{};
 
 int DecorOriginView() {
     float live[3]{};
@@ -19,6 +33,37 @@ int DecorOriginView() {
     }
     ReleaseSRWLockShared(&lodCameraLock);
     return match[0] == match[1] ? 0 : (match[0] ? 1 : 2);
+}
+
+float StableDecorDistance(const std::uint8_t* state, std::uintptr_t taggedEntity, float distance,
+                          float factor, std::uintptr_t caller) {
+    // Primary selector call and the ordinary threshold branch. The refinement
+    // call and the predictive branch consume additional native state.
+    constexpr std::uintptr_t kPrimaryCallReturn = 0x3D440BA;
+    const int view = decorBuildThreadView;
+    if (!decorUnion || !state || view < 0 || caller != imageBase + kPrimaryCallReturn ||
+        !std::isfinite(distance) || distance < 0 || !std::isfinite(factor) || factor <= 0 ||
+        !(ReadLod<float>(state, 0x4DC) <= 0)) return distance;
+    const auto* entity = reinterpret_cast<const std::uint8_t*>(taggedEntity & ~std::uintptr_t{0xF});
+    if (!entity) return distance;
+    const auto key = ReadLod<std::uint32_t>(entity, 0x9C);
+    unsigned index = 0;
+    while (index < decorEcsCount && decorEcs[index] != key) ++index;
+    if (index == decorEcsCount || DecorOriginView() != view + 1) return distance;
+    const auto frame = latestBuiltFrame.load(std::memory_order_relaxed);
+    const auto model = ReadLod<std::uintptr_t>(state, 0x298);
+    if (!model || !frame) return distance;
+    const auto anchor = ReadLod<gta6::ecs::PackedPosition>(entity, gta6::ecs::object::kPosition);
+    const auto now = GetTickCount64();
+    const auto peer = decorDistances[index][1 - view];
+    decorDistances[index][view] = {frame, now, taggedEntity, state, model, anchor, distance, factor};
+    if (peer.frame != frame - 1 || now - peer.ms > 150 || peer.taggedEntity != taggedEntity ||
+        peer.state != state || peer.model != model || peer.factor != factor ||
+        std::memcmp(&peer.anchor, &anchor, sizeof(anchor)) || peer.distance >= distance) return distance;
+    if (decorUnionLines.fetch_add(1, std::memory_order_relaxed) < 1024)
+        SHVI_LOG("coop decor union f=%llu view=P%d ecs=%08X native=%.2f input=%.2f",
+                 static_cast<unsigned long long>(frame), view + 1, key, distance, peer.distance);
+    return peer.distance;
 }
 
 void LogDecorGeometry(const std::uint8_t* state, std::uintptr_t entity, float distance, int selected) {
@@ -94,6 +139,10 @@ unsigned ReadDecorList(const char* variable, std::uint32_t (&values)[8], std::si
 void BindDecorTrace(std::size_t size) {
     decorEcsCount = ReadDecorList("TWINPORT_DECOR_LOD_ECS", decorEcs, 8);
     decorSlotCount = ReadDecorList("TWINPORT_DECOR_MIP_SLOTS", decorSlots, 4);
+    char useUnion[4]{};
+    decorUnion = decorEcsCount &&
+                 GetEnvironmentVariableA("TWINPORT_DECOR_LOD_UNION", useUnion, sizeof(useUnion)) == 1 &&
+                 useUnion[0] == '1';
     if (!decorEcsCount && !decorSlotCount) return;
 
     constexpr std::uint8_t select[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};

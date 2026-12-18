@@ -6,6 +6,7 @@ constexpr unsigned kLodMaxGroup = 16384;
 constexpr auto kLodCacheSlots = 16384u;
 constexpr std::uintptr_t kLodFirstGroup = 0x983BD10;
 bool sharedLodMerge = false;
+bool sharedLodHold = false;
 std::uint32_t sharedLodTraceKeys[8]{};
 std::atomic<unsigned> sharedLodLines{0};
 SRWLOCK sharedLodLock = SRWLOCK_INIT;
@@ -91,6 +92,7 @@ struct SharedLodEntry {
     std::uintptr_t owner;
     std::uint32_t key;
     SharedLodRequest requests[2];
+    SharedLodRequest preceding[2];
 };
 SharedLodEntry sharedLodCache[kLodCacheSlots]{};
 
@@ -106,12 +108,16 @@ bool IsSharedLodGroup(const std::uint8_t* group) {
     return address >= first && address - first <= 3 * 0xE8 && (address - first) % 0xE8 == 0;
 }
 
-bool TraceSharedLodKey(std::uint32_t key) {
+bool SharedLodKeySelected(std::uint32_t key) {
     for (const auto wanted : sharedLodTraceKeys) {
-        if (wanted && key == wanted)
-            return sharedLodLines.fetch_add(1, std::memory_order_relaxed) < 4096;
+        if (wanted && key == wanted) return true;
     }
     return false;
+}
+
+bool TraceSharedLodKey(std::uint32_t key) {
+    return SharedLodKeySelected(key) &&
+           sharedLodLines.fetch_add(1, std::memory_order_relaxed) < 4096;
 }
 
 using LodBatch = void (*)(std::uint8_t*, unsigned, unsigned);
@@ -139,8 +145,10 @@ void ObserveLodAdjust(const void* setting, const std::uint8_t* work, const std::
     if (sharedLodBatchFrame == sharedLodCamera.frame && SharedLodViewMatches()) {
         auto& entry = SharedLodEntryFor(persistent, settings, key);
         if (entry.persistent != persistent || entry.settings != settings || entry.owner != owner || entry.key != key)
-            entry = {persistent, settings, owner, key, {}};
+            entry = {persistent, settings, owner, key, {}, {}};
         auto& request = entry.requests[sharedLodCamera.view];
+        if (sharedLodHold && SharedLodKeySelected(key) && request.frame != sharedLodCamera.frame)
+            entry.preceding[sharedLodCamera.view] = request;
         request.frame = sharedLodCamera.frame;
         request.epoch = sharedLodCamera.epoch;
         std::memcpy(request.anchor, work + 0x10, sizeof(request.anchor));
@@ -215,6 +223,34 @@ void AllocateSharedLod(std::uint8_t* group) {
                          remote.c8, static_cast<unsigned>(fresh), takeRemote ? remote.detail[0] : local.detail[0],
                          takeRemote ? remote.raw : local.raw, takeRemote ? remote.effective : local.effective,
                          static_cast<unsigned>(quotaGate), sharedLodMerge ? "merge" : "observe");
+            }
+            if (sharedLodHold && quotaGate && SharedLodKeySelected(key)) {
+                const auto& prior = record.preceding[token.view];
+                float shift = 0;
+                for (int axis = 0; axis < 3; ++axis) {
+                    const float delta = local.anchor[axis] - prior.anchor[axis];
+                    shift += delta * delta;
+                }
+                // Compare native requests from the same view. A single downgrade
+                // gets one revisit near the threshold. In particular, do not feed
+                // the held request into the next observation or open the gate.
+                if (token.period == 2 && token.frame >= 3 && prior.frame == token.frame - 2 &&
+                    prior.epoch == token.epoch && local.detail[0] <= 4 &&
+                    local.detail[0] == prior.detail[0] + 1 && prior.detail[2] == prior.detail[0] &&
+                    (local.c8 & prior.c8 & 1) && ((local.cb ^ prior.cb) & 0xA3) == 0 &&
+                    ReadLod<std::uint16_t>(work, 0xC2) == 0 && shift <= 0.25f &&
+                    prior.raw > 0 && std::isfinite(local.raw) && std::isfinite(prior.raw) &&
+                    std::abs(local.raw - prior.raw) <= 0.05f * prior.raw &&
+                    local.effective >= prior.effective && std::isfinite(local.effective) &&
+                    prior.effective > 0 && std::isfinite(prior.effective) &&
+                    local.effective <= 1.05f * prior.effective) {
+                    work[0x84] = prior.detail[0];
+                    work[0x86] = prior.detail[2];
+                    if (TraceSharedLodKey(key))
+                        SHVI_LOG("coop lod hold f=%llu view=P%d key=%08X native=%u submitted=%u",
+                                 static_cast<unsigned long long>(token.frame), token.view + 1, key,
+                                 local.detail[0], prior.detail[0]);
+                }
             }
             if (!takeRemote || !quotaGate || !sharedLodMerge) continue;
             std::memcpy(work + 0x4C, &remote.raw, sizeof(remote.raw));
