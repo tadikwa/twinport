@@ -2367,10 +2367,12 @@ void set_clone_weapon(CloneSlot& c, std::size_t cloneNumber, std::uint32_t selec
 
     // If the selection is one of our verified GTA VI armed loadouts, grant that collection to the ped!
     std::uint32_t fallbackWpn = selectedHash;
+    bool grantsLoadout = false;
     const char* label = weapon_display_name(selectedHash);
     for (const auto& lo : kCloneLoadouts) {
         if (lo.loadoutHash == selectedHash) {
             arm_clone(c, hasGiveCollection, lo.loadoutHash);
+            grantsLoadout = true;
             fallbackWpn = lo.fallbackWeaponHash;
             label = lo.name;
             break;
@@ -2384,7 +2386,7 @@ void set_clone_weapon(CloneSlot& c, std::size_t cloneNumber, std::uint32_t selec
     const std::uint32_t immediateWpn = hasBestWpn ? A::GET_BEST_PED_WEAPON(c.actor, false, true) : 0;
     const std::uint32_t equipNow = is_firearm_weapon(immediateWpn) ? immediateWpn : fallbackWpn;
     if (hasSetWeapon) A::SET_CURRENT_PED_WEAPON(c.actor, equipNow, true, 0, false, false, 4);
-    grant_ammo_to_ped(c.actor, equipNow, hasSetAmmoByType, hasRecAmmo, hasRefill);
+    if (grantsLoadout) grant_ammo_to_ped(c.actor, equipNow, hasSetAmmoByType, hasRecAmmo, hasRefill);
     char msg[96];
     std::snprintf(msg, sizeof(msg), "Clone %zu: %s", cloneNumber, label);
     set_status(msg);
@@ -2425,8 +2427,7 @@ int copy_weapons_from_protagonist(Ref player, CloneSlot& c, std::uint64_t now,
 
 void cycle_clone_weapon(CloneSlot& c, std::size_t cloneNumber, bool hasGiveCollection,
                         bool hasHasWeapon, bool hasSetWeapon, bool hasGetCurWpn,
-                        bool hasBestWpn, bool hasHeldWpn,
-                        bool hasSetAmmoByType, bool hasRecAmmo, bool hasRefill) {
+                        bool hasBestWpn, bool hasHeldWpn) {
     if (!valid(c.actor)) return;
     if (!c.armed) arm_clone(c, hasGiveCollection);
 
@@ -2449,7 +2450,6 @@ void cycle_clone_weapon(CloneSlot& c, std::size_t cloneNumber, bool hasGiveColle
         } else if (is_firearm_weapon(c.lastEquippedWeapon)) {
             c.weaponIdx = 0;
             if (hasSetWeapon) A::SET_CURRENT_PED_WEAPON(c.actor, c.lastEquippedWeapon, true, 0, false, false, 4);
-            grant_ammo_to_ped(c.actor, c.lastEquippedWeapon, hasSetAmmoByType, hasRecAmmo, hasRefill);
             char msg[96];
             std::snprintf(msg, sizeof(msg), "Clone %zu: %s", cloneNumber, weapon_display_name(c.lastEquippedWeapon));
             set_status(msg);
@@ -2478,7 +2478,6 @@ void cycle_clone_weapon(CloneSlot& c, std::size_t cloneNumber, bool hasGiveColle
     c.pendingEquipWeapon = c.lastEquippedWeapon;
     c.pendingEquipUntilMs = 0; // Cancel any pending auto-equip so manual L1/LB/Tab choice sticks immediately
     if (hasSetWeapon) A::SET_CURRENT_PED_WEAPON(c.actor, targetHash, true, 0, false, false, 4);
-    if (next >= 0) grant_ammo_to_ped(c.actor, targetHash, hasSetAmmoByType, hasRecAmmo, hasRefill);
 
     char msg[96];
     std::snprintf(msg, sizeof(msg), "Clone %zu: %s", cloneNumber, targetName);
@@ -3211,11 +3210,20 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
     }
     if (now - c.lastShotMs < intervalMs) return;
 
-    // Real ammo: the shot spends the clone's own reserve, and an empty reserve does not shoot.
-    // A reserve the game does not report (-1) keeps the old unlimited behaviour.
-    const std::uint32_t ammoType = realAmmo ? A::GET_PED_AMMO_TYPE_FROM_WEAPON(c.actor, weaponHash) : 0;
-    const int stock = ammoType ? A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType) : -1;
-    if (stock == 0) return;
+    // 4PlayersCoop v1.1.0 (vyksav), adapted to TwinPort's Smart Combat rays on 2026-12-18.
+    const auto* api = shvi::api();
+    const auto dispatched = [api] {
+        return SHVI_API_HAS(api, native_call_succeeded) && api->native_call_succeeded &&
+            api->native_call_succeeded();
+    };
+    std::uint32_t ammoType = 0;
+    int stock = 0;
+    if (realAmmo) {
+        ammoType = A::GET_PED_AMMO_TYPE_FROM_WEAPON(c.actor, weaponHash);
+        if (!dispatched() || !ammoType) return;
+        stock = A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType);
+        if (!dispatched() || stock <= 0) return;
+    }
 
     if (weaponHash != c.clipWeapon) {
         c.clipWeapon = weaponHash;
@@ -3263,10 +3271,7 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
             }
         }
     }
-    --c.clipAmmoLeft;
-    c.lastShotMs = now;
-    c.shotAt = aimPos;
-
+    bool sent = false;
     for (int i = 0; i < pellets; ++i) {
         Vec3 to = aimPos;
         if (spread > 0.0f) {
@@ -3277,10 +3282,17 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
             to.z += r * 0.5f * (static_cast<float>(std::rand() % 200) / 100.0f - 1.0f);
         }
         emit_bullet_ray(c.actor, weaponHash, from, to, hasShootIgnore, hasShootBullet);
+        sent = dispatched() || sent;
     }
-    // Spend one round unless the game already took it for this shot.
-    if (stock > 0 && A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType) >= stock)
-        A::SET_PED_AMMO_BY_TYPE(c.actor, ammoType, stock - 1, 0);
+    c.lastShotMs = now;
+    if (!sent) return;
+    --c.clipAmmoLeft;
+    c.shotAt = aimPos;
+    if (realAmmo) {
+        const int remaining = A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType);
+        if (dispatched() && remaining == stock)
+            A::SET_PED_AMMO_BY_TYPE(c.actor, ammoType, stock - 1, 0);
+    }
 }
 
 bool is_teammate(Ref ped, Ref player, const std::vector<CloneSlot>& clones, Ref ignorePed = {}) {
@@ -4685,7 +4697,7 @@ void run(void*) {
                         const auto actor = find_active_clone(clones, command->slot);
                         if (actor == clones.end()) break;
                         cycle_clone_weapon(*actor, command->slot + 1, hasGiveWpnCol, hasHasWeapon, hasSetWeapon,
-                                           hasGetCurWpn, hasBestWpn, hasHeldWpn, hasSetAmmoByType, hasRecAmmo, hasRefill);
+                                           hasGetCurWpn, hasBestWpn, hasHeldWpn);
                         break;
                     }
                     case coop_menu::Operation::SetCloneWeapon: {
@@ -6069,7 +6081,6 @@ void run(void*) {
                     push_unique_weapon(c.extraWeapons, bestNow);
                     if (curW != bestNow && hasSetWeapon) {
                         A::SET_CURRENT_PED_WEAPON(c.actor, bestNow, true, 0, false, false, 4);
-                        grant_ammo_to_ped(c.actor, bestNow, hasSetAmmoByType, hasRecAmmo, hasRefill);
                     } else if (curW == bestNow) {
                         c.pendingEquipUntilMs = 0;
                     }
@@ -6454,7 +6465,7 @@ void run(void*) {
                         // Passenger drive-by: cycle weapon, aim and shoot from the window
                         if (in.weaponCyclePressed) {
                             cycle_clone_weapon(c, c.slotId + 1, hasGiveWpnCol, hasHasWeapon, hasSetWeapon, hasGetCurWpn,
-                                               hasBestWpn, hasHeldWpn, hasSetAmmoByType, hasRecAmmo, hasRefill);
+                                               hasBestWpn, hasHeldWpn);
                         }
                         if ((in.aim || in.fire) && finite(cpos)) {
                             const bool freshAim = !c.wasAiming;
@@ -6462,7 +6473,7 @@ void run(void*) {
                             std::uint32_t w = clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn);
                             if (!is_firearm_weapon(w) && freshAim) {
                                 cycle_clone_weapon(c, c.slotId + 1, hasGiveWpnCol, hasHasWeapon, hasSetWeapon, hasGetCurWpn,
-                                                   hasBestWpn, hasHeldWpn, hasSetAmmoByType, hasRecAmmo, hasRefill);
+                                                   hasBestWpn, hasHeldWpn);
                                 w = clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn);
                             }
                             if (is_firearm_weapon(w)) {
@@ -6496,7 +6507,7 @@ void run(void*) {
 
             if (in.weaponCyclePressed) {
                 cycle_clone_weapon(c, c.slotId + 1, hasGiveWpnCol, hasHasWeapon, hasSetWeapon, hasGetCurWpn,
-                                   hasBestWpn, hasHeldWpn, hasSetAmmoByType, hasRecAmmo, hasRefill);
+                                   hasBestWpn, hasHeldWpn);
             }
             if (in.reloadPressed && hasMakeReload &&
                 is_firearm_weapon(clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn))) {
