@@ -4415,6 +4415,11 @@ void run(void*) {
                 find_pending_clone(slotId) != pendingSpawns.end()) return false;
             if (!can_release_actor(*selected)) {
                 set_status("Removal unavailable in this build");
+                char line[160];
+                std::snprintf(line, sizeof(line), "story_probe: removal unavailable (context=%d result=%d mission=%d owner=%d delete=%d)",
+                              hasRemovalContext, SHVI_API_HAS(api, native_call_succeeded) && api->native_call_succeeded,
+                              hasMissionCheck, hasMissionOwner, hasDeletePed);
+                api->log(line);
                 return false;
             }
             release_actor(*selected, recreate);
@@ -4422,6 +4427,7 @@ void run(void*) {
             if (g_demoTarget == slotId + 1) set_demo_target(0);
             update_hud_ready(clones, coopCam.renderConfirmed, winmmPads);
             set_status("Removing player...");
+            api->log("story_probe: player removal requested");
             return true;
         };
 
