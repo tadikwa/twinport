@@ -1611,7 +1611,7 @@ void BindSharedLod() {
         }
     }
 
-    if ((sharedLodHold || sharedLodVisibility) && !sharedLodTraceKeys[0]) {
+    if (sharedLodHold && !sharedLodTraceKeys[0]) {
         SHVI_LOG("coop lod: %s needs TWINPORT_LOD_SHARED_KEYS for the trial", mode);
         return;
     }

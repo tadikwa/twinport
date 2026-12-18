@@ -174,7 +174,8 @@ void ObserveLodAdjust(const void* setting, const std::uint8_t* work, const std::
 // Only borrow an affirmative native visibility bit. The other view keeps its
 // own raw witness, and both requests still go through the native quota allocator.
 void PrepareSharedLodVisibility(const void* setting, std::uint8_t* work, std::uint32_t key) {
-    if (!sharedLodVisibility || !sharedLodBatchFrame || !setting || !SharedLodKeySelected(key)) return;
+    if (!sharedLodVisibility || !sharedLodBatchFrame || !setting) return;
+    if (sharedLodTraceKeys[0] && !SharedLodKeySelected(key)) return;  // no keys: every character
     const auto* settings = static_cast<const std::uint8_t*>(setting);
     if (!IsSharedLodGroup(reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(settings) - 0x44)) ||
         settings[9] != 1) return;
