@@ -3685,6 +3685,11 @@ void run(void*) {
     const bool hasBeingJacked   = has("IS_PED_BEING_JACKED");
     const bool hasGetJackTarget = has("GET_JACK_TARGET");
     const bool hasGetJacker     = has("GET_PEDS_JACKER");
+    char exclusiveDriverFlag[2]{};
+    const bool useExclusiveDriver = has("SET_VEHICLE_EXCLUSIVE_DRIVER") &&
+        SHVI_API_HAS(api, native_call_succeeded) && api->native_call_succeeded &&
+        GetEnvironmentVariableA("TWINPORT_EXCLUSIVE_DRIVER", exclusiveDriverFlag, 2) == 1 &&
+        exclusiveDriverFlag[0] == '1';
     const bool hasBoneIndex     = has("GET_ENTITY_BONE_INDEX_BY_NAME");
     const bool hasBonePos       = has("GET_WORLD_POSITION_OF_ENTITY_BONE");
     g_aimBones = hasBoneIndex && hasBonePos;
@@ -4122,6 +4127,24 @@ void run(void*) {
         {shvi::ui::vk::Up}, {shvi::ui::vk::Down}, {shvi::ui::vk::Return}, {shvi::ui::vk::Back}
     }};
     std::vector<ProtectedDriver> protectedDrivers;
+    // 4PlayersCoop v2.0.0 (vyksav), adapted for TwinPort on 2026-12-18.
+    Ref exclusiveVehicle{};
+    Ref exclusiveDriver{};
+    std::uint64_t exclusiveUntilMs = 0;
+    const auto release_exclusive_driver = [&] {
+        if (!valid(exclusiveVehicle)) return true;
+        const bool exists = A::DOES_ENTITY_EXIST(exclusiveVehicle);
+        if (!dispatched()) return false;
+        if (exists) {
+            A::SET_VEHICLE_EXCLUSIVE_DRIVER(exclusiveVehicle, Ref{}, 0);
+            if (!dispatched()) return false;
+        }
+        exclusiveVehicle = {};
+        exclusiveDriver = {};
+        exclusiveUntilMs = 0;
+        api->log("story_probe: passenger exclusive driver released");
+        return true;
+    };
     const auto restore_vehicle_lock = [&](const ProtectedDriver& guard) {
         if (!A::DOES_ENTITY_EXIST(guard.vehicle)) return;
         if (canLockDoors && guard.doorLockStatus < 2 && A::GET_VEHICLE_DOOR_LOCK_STATUS(guard.vehicle) == 2) {
@@ -4134,6 +4157,7 @@ void run(void*) {
     const auto release_protected_drivers = [&] {
         for (const auto& guard : protectedDrivers) restore_vehicle_lock(guard);
         protectedDrivers.clear();
+        release_exclusive_driver();
     };
 
     auto is_already_tracked = [&](Ref ped) {
@@ -5467,6 +5491,14 @@ void run(void*) {
         const bool playerInVeh = hasInVeh && A::IS_PED_IN_ANY_VEHICLE(player, false, false, false);
         const Ref playerVehicle = playerInVeh && hasGetVehUsing ? A::GET_VEHICLE_PED_IS_USING(player, false) : Ref{};
         auto playerApproach = get_vehicle_approach(player, hasEntering && !playerInVeh);
+        if (valid(exclusiveVehicle)) {
+            const bool riding = playerInVeh && same(playerVehicle, exclusiveVehicle);
+            const auto driver = std::find_if(clones.begin(), clones.end(), [&](const CloneSlot& clone) {
+                return same(clone.actor, exclusiveDriver) && !clone.isDowned;
+            });
+            if (riding) exclusiveUntilMs = tNow;
+            if (driver == clones.end() || (!riding && tNow >= exclusiveUntilMs)) release_exclusive_driver();
+        }
         const bool protectDriver = canBoardAsPassenger && hasGetVehUsing && finite(ppos);
         Ref nearbyCloneCar{};
         Ref interruptedCloneCar{};
@@ -5594,6 +5626,24 @@ void run(void*) {
                 playerApproach = {};
                 const auto seat = free_passenger_seat(target, hasSeatFree, {}, clones, player, tNow);
                 if (seat) {
+                    if (useExclusiveDriver) {
+                        const Ref wheel = A::GET_PED_IN_VEHICLE_SEAT(target, kDriverSeat);
+                        const bool wheelKnown = dispatched();
+                        const auto cloneDriver = std::find_if(clones.begin(), clones.end(), [&](const CloneSlot& clone) {
+                            return same(clone.actor, wheel) && !clone.isDowned &&
+                                tNow >= clone.leavePendingUntilMs;
+                        });
+                        if (wheelKnown && cloneDriver != clones.end() &&
+                            (same(exclusiveVehicle, target) || release_exclusive_driver())) {
+                            A::SET_VEHICLE_EXCLUSIVE_DRIVER(target, wheel, 0);
+                            if (dispatched()) {
+                                exclusiveVehicle = target;
+                                exclusiveDriver = wheel;
+                                exclusiveUntilMs = tNow + 2500;
+                                api->log("story_probe: passenger exclusive driver requested");
+                            }
+                        }
+                    }
                     A::SET_PED_INTO_VEHICLE(player, target, *seat);
                     api->log("story_probe: protagonist assigned a free passenger seat");
                 } else {
