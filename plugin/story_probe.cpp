@@ -630,6 +630,46 @@ void log_missing_translations(const shvi_api* api) {
     }
 }
 
+struct InputCadenceTrace {
+    using Clock = std::chrono::steady_clock;
+
+    void sample(const shvi_api* api, const coop_input::ReadStamp& stamp) {
+        const auto now = Clock::now();
+        if (ticks == 0) {
+            start = previousTick = now;
+        } else {
+            const auto gap = std::chrono::duration_cast<std::chrono::microseconds>(now - previousTick).count();
+            longestGapUs = std::max(longestGapUs, static_cast<unsigned long long>(gap));
+        }
+        previousTick = now;
+        ++ticks;
+        if (stamp.coherent) {
+            ++coherent;
+            if (previousSequence) {
+                // Every publication advances the unsigned sequence by two, including when wrapping.
+                const auto steps = static_cast<std::uint32_t>(stamp.sequence - *previousSequence) / 2;
+                publications += steps;
+                repeated += steps == 0;
+            }
+            previousSequence = stamp.sequence;
+        }
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count();
+        if (elapsed < 5000) return;
+        char line[256];
+        std::snprintf(line, sizeof(line),
+                      "coop input cadence: window_ms=%lld ticks=%u coherent_reads=%u repeated_reads=%u "
+                      "host_publications=%llu max_tick_gap_us=%llu",
+                      static_cast<long long>(elapsed), ticks, coherent, repeated, publications, longestGapUs);
+        api->log(line);
+        *this = {};
+    }
+
+    Clock::time_point start{}, previousTick{};
+    std::optional<std::uint32_t> previousSequence;
+    unsigned ticks = 0, coherent = 0, repeated = 0;
+    unsigned long long publications = 0, longestGapUs = 0;
+};
+
 std::uint64_t now_ms() {
     using namespace std::chrono;
     return static_cast<std::uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
@@ -4150,6 +4190,11 @@ void run(void*) {
     std::array<bool, kMaxClones> spawnFailed{};
     coop_input::Bridge inputBridge;
     coop_input::Snapshot hostInput;
+    char inputTraceFlag[2]{};
+    const bool inputCadenceEnabled =
+        GetEnvironmentVariableA("TWINPORT_INPUT_CADENCE_TRACE", inputTraceFlag, sizeof(inputTraceFlag)) == 1 &&
+        inputTraceFlag[0] == '1';
+    InputCadenceTrace inputCadence;
     int remoteSlot = -1;  // TwinPort Labs Remote: controller slot lent to the network pad
     static_assert(sizeof(coop_input::RemoteGamepad) == sizeof(XInputGamepad));
     std::uint32_t lastHostMask = UINT32_MAX;
@@ -4310,6 +4355,7 @@ void run(void*) {
 
         player = A::PLAYER_PED_ID();
         if (!valid(player) || !A::IS_PLAYER_PLAYING(A::GET_PLAYER_INDEX())) {
+            if (inputCadenceEnabled) inputCadence = {};
             if (weaponWheelEnabled) {
                 for (auto& clone : clones) clone.weaponWheel = {};
             }
@@ -4335,7 +4381,9 @@ void run(void*) {
 
         XInputState padStates[4]{};
         bool padConnected[4]{false, false, false, false};
-        const bool hostRouting = inputBridge.Read(hostInput);
+        coop_input::ReadStamp inputStamp;
+        const bool traceLocalInput = inputCadenceEnabled && !clones.empty();
+        const bool hostRouting = inputBridge.Read(hostInput, traceLocalInput ? &inputStamp : nullptr);
         if (hostRouting) {
             if (hostInput.connected != lastHostMask) {
                 lastHostMask = hostInput.connected;
@@ -4410,6 +4458,13 @@ void run(void*) {
         } else if (remoteSlot >= 0) {
             api->log("story_probe: TwinPort remote pad silent, controller slot released");
             remoteSlot = -1;
+        }
+        if (inputCadenceEnabled) {
+            if (traceLocalInput && hostRouting && remoteSlot < 0) {
+                inputCadence.sample(api, inputStamp);
+            } else {
+                inputCadence = {};
+            }
         }
         const auto reserved_for_clone = [&](InputDevice device) {
             return std::any_of(slotPreferences.begin(), slotPreferences.end(), [&](const auto& slot) {

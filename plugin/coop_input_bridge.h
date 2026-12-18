@@ -16,9 +16,14 @@ struct Snapshot {
     } pads[4];
 };
 
+struct ReadStamp {
+    std::uint32_t sequence = 0;
+    bool coherent = false;
+};
+
 class Bridge {
 public:
-    bool Read(Snapshot& snapshot);
+    bool Read(Snapshot& snapshot, ReadStamp* stamp = nullptr);
     void SetRoute(Route route) const;
 
 private:

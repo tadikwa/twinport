@@ -35,7 +35,8 @@ Page* FindPage() {
 
 } // namespace
 
-bool Bridge::Read(Snapshot& snapshot) {
+bool Bridge::Read(Snapshot& snapshot, ReadStamp* stamp) {
+    if (stamp) *stamp = {};
     if (!page_) page_ = FindPage();
     const auto* page = static_cast<const Page*>(page_);
     if (!page) return false;
@@ -49,6 +50,7 @@ bool Bridge::Read(Snapshot& snapshot) {
         }
         if (page->sequence.load() == seq) {
             snapshot = next;
+            if (stamp) *stamp = {seq, true};
             break;
         }
     }
