@@ -3717,6 +3717,8 @@ void run(void*) {
     g_aimBones = hasBoneIndex && hasBonePos;
     g_writhe = has("IS_PED_IN_WRITHE");
     const bool canLockDoors     = has("GET_VEHICLE_DOOR_LOCK_STATUS") && has("SET_VEHICLE_DOORS_LOCKED");
+    const bool hasRemoveVehicleWindow = has("REMOVE_VEHICLE_WINDOW");
+    const bool hasVehicleSpeed = has("GET_ENTITY_SPEED");
     const bool canLockForPlayer = has("GET_VEHICLE_DOORS_LOCKED_FOR_PLAYER") &&
         has("SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS");
     const bool canBoardAsPassenger = hasInVeh && hasGetSeat && hasClearTask && hasMaxPass &&
@@ -6276,7 +6278,21 @@ void run(void*) {
                         continue;
                     }
                 } else if (!inVeh && canBoardAsPassenger && finite(cpos)) {
-                    const Ref vehicle = find_nearest_vehicle(cpos, kPassengerEntryRadius);
+                    Ref vehicle = find_nearest_vehicle(cpos, kPassengerEntryRadius);
+                    // 4PlayersCoop v2.0.2 (vyksav), adapted for TwinPort on 2026-12-18.
+                    bool preferPassenger = false;
+                    if (valid(playerVehicle) && A::DOES_ENTITY_EXIST(playerVehicle)) {
+                        const Vec3 sharedPos = A::GET_ENTITY_COORDS(playerVehicle, true);
+                        const Vec3 otherPos = valid(vehicle) && !same(vehicle, playerVehicle)
+                            ? A::GET_ENTITY_COORDS(vehicle, true) : sharedPos;
+                        const bool otherClose = valid(vehicle) && !same(vehicle, playerVehicle) &&
+                            finite(otherPos) && dist_sq(cpos, otherPos) <= 3.0f * 3.0f;
+                        if (!otherClose && finite(sharedPos) && dist_sq(cpos, sharedPos) <= 10.0f * 10.0f &&
+                            free_passenger_seat(playerVehicle, hasSeatFree, playerApproach, clones, c.actor, tNow)) {
+                            vehicle = playerVehicle;
+                            preferPassenger = true;
+                        }
+                    }
 #ifdef TWINPORT_TEST_HOOKS
                     if (!valid(vehicle)) api->log("story_probe: test veh no vehicle within reach");
 #endif
@@ -6296,7 +6312,7 @@ void run(void*) {
                                 }
                             }
                         }
-                        const auto seat = allyHasWheel
+                        const auto seat = (allyHasWheel || preferPassenger)
                             ? free_passenger_seat(vehicle, hasSeatFree, playerApproach, clones, c.actor, tNow)
                             : choose_vehicle_seat(vehicle, hasSeatFree, playerApproach, clones, c.actor, tNow);
                         if (!seat) {
@@ -6307,6 +6323,24 @@ void run(void*) {
                         c.wasMoving = false;
                         c.wasAiming = false;
                         c.lastTaskHdgRad = -10.0f;
+                        if (*seat == kDriverSeat && !same(playerVehicle, vehicle) && canLockDoors &&
+                            hasVehicleSpeed && A::GET_ENTITY_SPEED(vehicle) < 0.5f &&
+                            std::none_of(protectedDrivers.begin(), protectedDrivers.end(),
+                                [&](const ProtectedDriver& guard) { return same(guard.vehicle, vehicle); })) {
+                            const int lock = A::GET_VEHICLE_DOOR_LOCK_STATUS(vehicle);
+                            if (lock == 2 || lock == 7) {
+                                const int count = A::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(vehicle);
+                                bool empty = count >= 0 && count <= 16;
+                                for (int s = kDriverSeat; empty && s < count; ++s) {
+                                    empty = !seat_occupied(vehicle, s) &&
+                                        !seat_reserved(vehicle, s, playerApproach, clones, c.actor, tNow);
+                                }
+                                if (empty) {
+                                    A::SET_VEHICLE_DOORS_LOCKED(vehicle, 1);
+                                    if (hasRemoveVehicleWindow) A::REMOVE_VEHICLE_WINDOW(vehicle, 0);
+                                }
+                            }
+                        }
                         // Players walk to their door and get in like player 1, driver or passenger. Disguised NPC
                         // clones are seated directly, so ambient AI never yanks them out or loops the entry.
                         if (c.usesNpcAppearance || !hasEnterVeh) {
