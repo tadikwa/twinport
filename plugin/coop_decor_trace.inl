@@ -362,8 +362,103 @@ unsigned ReadDecorList(const char* variable, std::uint32_t (&values)[8], std::si
     return 0;
 }
 
+// Read-only diagnostic around the native update that encloses both selector calls.
+constexpr std::uintptr_t kDecorUpdateRva = 0x3D43BD0;
+constexpr unsigned kDecorUpdateLinesPerKey = 512;
+using DecorUpdate = void (*)(std::uint8_t*);
+DecorUpdate originalDecorUpdate = nullptr;
+std::uint32_t decorUpdateKeys[8]{};
+unsigned decorUpdateCount = 0;
+std::atomic<unsigned> decorUpdateLines[8]{};
+
+struct DecorSelectorSample {
+    unsigned calls = 0;
+    float distance = 0, effective = 0, factor = 0, delta = 0, rate = 0;
+    int origin = 0, level = -1;
+};
+
+struct DecorUpdateSample {
+    const std::uint8_t* state;
+    std::uintptr_t entity;
+    DecorSelectorSample primary, refinement;
+};
+
+// Only correlate the nested calls from this native invocation and its object.
+thread_local DecorUpdateSample* decorUpdateSample = nullptr;
+
+void ObserveDecorUpdateSelection(const std::uint8_t* state, std::uintptr_t entity, std::uintptr_t caller,
+                                 float distance, float effective, float factor, int level) {
+    auto* sample = decorUpdateSample;
+    if (!sample || sample->state != state || sample->entity != entity) return;
+    const auto rva = caller - imageBase;
+    if (rva != 0x3D440BA && rva != 0x3D44505) return;
+    auto& hit = rva == 0x3D440BA ? sample->primary : sample->refinement;
+    hit = {hit.calls + 1, distance, effective, factor, ReadLod<float>(state, 0x4DC),
+           ReadLod<float>(state, 0x4E0), DecorOriginView(), level};
+}
+
+struct DecorUpdateLevels {
+    std::int32_t applied, bounded, shown;
+};
+
+DecorUpdateLevels ReadDecorUpdateLevels(const std::uint8_t* state) {
+    return {ReadLod<std::int32_t>(state, 0x4AC), ReadLod<std::int32_t>(state, 0x4B0),
+            ReadLod<std::int32_t>(state, 0x4B4)};
+}
+
+std::uint32_t ReadDecorUpdateKey(std::uintptr_t entity) {
+    __try {
+        return ReadLod<std::uint32_t>(reinterpret_cast<const std::uint8_t*>(entity), gta6::ecs::object::kEntityId);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+void TraceDecorUpdate(std::uint8_t* state) {
+    const auto frame = latestBuiltFrame.load(std::memory_order_relaxed);
+    if (!state || !frame || frame % 64 >= 8) return originalDecorUpdate(state);
+    // This path first refreshes the state before dereferencing state+8.
+    if (state[0x4EC] == 1) return originalDecorUpdate(state);
+    const auto entity = ReadLod<std::uintptr_t>(state, 8) & ~std::uintptr_t{0xF};
+    if (!entity) return originalDecorUpdate(state);
+    const auto key = ReadDecorUpdateKey(entity);
+    unsigned index = 0;
+    while (index < decorUpdateCount && decorUpdateKeys[index] != key) ++index;
+    if (index == decorUpdateCount || decorUpdateLines[index].load(std::memory_order_relaxed) >= kDecorUpdateLinesPerKey)
+        return originalDecorUpdate(state);
+
+    const int origin = DecorOriginView();
+    const auto model = ReadLod<std::uintptr_t>(state, 0x298);
+    const auto before = ReadDecorUpdateLevels(state);
+    const auto previousDistance = ReadLod<float>(state, 0x4D8);
+    DecorUpdateSample sample{state, entity, {}, {}};
+    auto* prior = decorUpdateSample;
+    decorUpdateSample = &sample;
+    originalDecorUpdate(state);
+    decorUpdateSample = prior;
+
+    const auto frameAfter = latestBuiltFrame.load(std::memory_order_relaxed);
+    const int originAfter = DecorOriginView();
+    const bool same = (ReadLod<std::uintptr_t>(state, 8) & ~std::uintptr_t{0xF}) == entity &&
+                      ReadLod<std::uintptr_t>(state, 0x298) == model;
+    const auto after = same ? ReadDecorUpdateLevels(state) : DecorUpdateLevels{};
+    if (decorUpdateLines[index].fetch_add(1, std::memory_order_relaxed) >= kDecorUpdateLinesPerKey) return;
+    const auto& p = sample.primary;
+    const auto& r = sample.refinement;
+    SHVI_LOG("coop decor update ms=%llu frame=%llu/%llu origin=P%d/P%d tid=%lu ecs=%08X entity=%p data=%p model=%p "
+             "same=%u before=%d/%d/%d after=%d/%d/%d previous=%.9g "
+             "primary=%u,P%d,%.9g,%.9g,%.9g,%.9g,%.9g,%d refinement=%u,P%d,%.9g,%.9g,%.9g,%.9g,%.9g,%d",
+             static_cast<unsigned long long>(GetTickCount64()), static_cast<unsigned long long>(frame),
+             static_cast<unsigned long long>(frameAfter), origin, originAfter, GetCurrentThreadId(), key,
+             reinterpret_cast<const void*>(entity), static_cast<const void*>(state), reinterpret_cast<const void*>(model),
+             same ? 1u : 0u, before.applied, before.bounded, before.shown, after.applied, after.bounded, after.shown,
+             previousDistance, p.calls, p.origin, p.distance, p.effective, p.factor, p.delta, p.rate, p.level,
+             r.calls, r.origin, r.distance, r.effective, r.factor, r.delta, r.rate, r.level);
+}
+
 void BindDecorTrace(std::size_t size) {
     decorEcsCount = ReadDecorList("TWINPORT_DECOR_LOD_ECS", decorEcs, 8);
+    decorUpdateCount = ReadDecorList("TWINPORT_DECOR_LOD_UPDATE_ECS", decorUpdateKeys, 8);
     decorSlotCount = ReadDecorList("TWINPORT_DECOR_MIP_SLOTS", decorSlots, 4);
     char useUnion[4]{};
     decorUnion = decorEcsCount &&
@@ -374,12 +469,22 @@ void BindDecorTrace(std::size_t size) {
                            std::strcmp(discovery, "players") == 0;
     char unionAll[4]{};
     lodUnionAll = !(GetEnvironmentVariableA("TWINPORT_LOD_UNION", unionAll, sizeof(unionAll)) == 1 && unionAll[0] == '0');  // on by default, =0 turns it off
-    if (!decorEcsCount && !decorSlotCount && !discoverDecorPlayers && !lodUnionAll) return;
+    if (!decorEcsCount && !decorSlotCount && !discoverDecorPlayers && !lodUnionAll && !decorUpdateCount) return;
 
     constexpr std::uint8_t select[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
-    if ((decorEcsCount || discoverDecorPlayers || lodUnionAll) && !lodSelectInstalled) {
+    if ((decorEcsCount || discoverDecorPlayers || lodUnionAll || decorUpdateCount) && !lodSelectInstalled) {
         lodSelectInstalled = HookAt(kLodSelectRva, select, sizeof(select), reinterpret_cast<void*>(&TraceLodSelect),
                                     reinterpret_cast<void**>(&originalLodSelect), "decor geometry");
+    }
+    if (decorUpdateCount) {
+        constexpr std::uint8_t update[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
+                                        0x48, 0x81, 0xEC, 0x68, 0x06, 0x00, 0x00};
+        const bool installed = lodSelectInstalled && size >= kDecorUpdateRva + sizeof(update) &&
+            HookAt(kDecorUpdateRva, update, sizeof(update), reinterpret_cast<void*>(&TraceDecorUpdate),
+                   reinterpret_cast<void**>(&originalDecorUpdate), "decor update trace");
+        if (!installed) originalDecorUpdate = nullptr;
+        SHVI_LOG("coop decor: update trace installed=%u keys=%u budget_per_key=%u", installed ? 1u : 0u,
+                 decorUpdateCount, kDecorUpdateLinesPerKey);
     }
     constexpr std::uint8_t add[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55};
     if (decorSlotCount && size >= kDecorMipSlotsRva + sizeof(void*)) {

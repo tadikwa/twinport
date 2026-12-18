@@ -955,11 +955,14 @@ float StableDecorDistance(const std::uint8_t* state, std::uintptr_t taggedEntity
                           float factor, std::uintptr_t caller);
 void ObserveDecorDiscovery(const std::uint8_t* state, std::uintptr_t entity, float distance,
                            float factor, int selected, std::uintptr_t caller);
+void ObserveDecorUpdateSelection(const std::uint8_t* state, std::uintptr_t entity, std::uintptr_t caller,
+                                 float distance, float effective, float factor, int level);
 int TraceLodSelect(std::uint8_t* state, std::uintptr_t taggedEntity, float distance, float factor) {
     const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
     const auto effective = StableDecorDistance(state, taggedEntity, distance, factor, caller);
     const int level = originalLodSelect(state, taggedEntity, effective, factor);
     const auto entity = taggedEntity & ~std::uintptr_t{0xF};
+    ObserveDecorUpdateSelection(state, entity, caller, distance, effective, factor, level);
     if (discoverDecorPlayers) ObserveDecorDiscovery(state, entity, distance, factor, level, caller);
     LogDecorGeometry(state, entity, distance, level);
     bool tracked = false;
@@ -1898,6 +1901,7 @@ void Disable() {
                            kPublishSceneCameraRva, kUpdatePlayerControlCamRva}) {
         MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + rva));
     }
+    if (originalDecorUpdate) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kDecorUpdateRva));
     MH_ApplyQueued();
 }
 } // namespace coop_camera
