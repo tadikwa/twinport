@@ -10,6 +10,23 @@ TwinPort includes a modified VODKA 0.7.7 host, built from [VODKA 0.7.7](https://
 
 The co-op plugin in [plugin/](plugin) is a port of [4PlayersCoop](https://github.com/vyksav/4PlayersCoop) by vyksav and contributors, GPL-3.0-or-later: its clone system, movement and vehicle tasks and shared camera. The VODKA port follows [ToxiCreep's fork](https://github.com/ToxiCreep/4PlayersCoopVodka0.6.0/tree/e286764ef06fbf6617b51c8a7445fc7889b4a43d). The TwinPort changes (controller routing per player, drop-in with START, VODKA 0.7.x support) are under the same license.
 
+Later 4PlayersCoop work by vyksav, adapted to TwinPort and VODKA 0.7.7 on 2026-12-18 (GPL-3.0-or-later, each changed place is marked in the source with the upstream version and the date):
+
+| TwinPort change | 4PlayersCoop source |
+| --- | --- |
+| DX12 overlay: command allocator ring of at least six slots | v2.0.1, [`aeac5bf`](https://github.com/vyksav/4PlayersCoop/commit/aeac5bf73f25811e9deec6131876e6d7fbb3459e) |
+| DX12 overlay: no submission when nothing is drawn, with its WARP test | v2.0.0, [`9485d3f`](https://github.com/vyksav/4PlayersCoop/commit/9485d3f97854aeace4634bbf6a7fc6d8af87c311) |
+| Analog walk pace, secondary driving (brake/handbrake, smoothed steering) | v2.0.1, [`aeac5bf`](https://github.com/vyksav/4PlayersCoop/commit/aeac5bf73f25811e9deec6131876e6d7fbb3459e) |
+| Boarding: a seat in player 1's car first, entry into a parked locked car | v2.0.2, [`8cfa50f`](https://github.com/vyksav/4PlayersCoop/commit/8cfa50f05857b5d8e1fd767b143ea7814d059886) |
+| Passenger button held until released (runner) | v2.0.0, [`30fda1f`](https://github.com/vyksav/4PlayersCoop/commit/30fda1f575b30a470897049ab1ae5d254557717c) |
+| Exclusive driver for player 2, opt-in | v2.0.0, [`30fda1f`](https://github.com/vyksav/4PlayersCoop/commit/30fda1f575b30a470897049ab1ae5d254557717c) |
+| Co-op ABI 1.8 `native_call_succeeded`, creation confirmed by the pinned task result | v1.1.0, [`99a2173`](https://github.com/vyksav/4PlayersCoop/commit/99a21739b0e05092b1ca8af618d4cf265995252b), [`dafc4e5`](https://github.com/vyksav/4PlayersCoop/commit/dafc4e5d02ecffde3e224f3ee7e650a9864906a9) |
+| Creation in formation | v2.0.0, [`6ff9b84`](https://github.com/vyksav/4PlayersCoop/commit/6ff9b8472c1631351b2b2ba67315fd577cfe8859) |
+| Player removal in a valid script context, NPC handback | v1.1.0, [`3d15b20`](https://github.com/vyksav/4PlayersCoop/commit/3d15b204a5abd9d1910706208d2ba8e9ce5a5858), [`bce0729`](https://github.com/vyksav/4PlayersCoop/commit/bce07296700f4f124a05a1db281c45898165249d) |
+| Ammo spent only on a dispatched shot, no automatic refill | v1.1.0, [`0aeab8c`](https://github.com/vyksav/4PlayersCoop/commit/0aeab8ce1b8b0672112f3f5a995198ad37cec3d0) |
+| Jason and Lucia as independent models, NPC appearance kept in place | v2.0.0, [`04fd01d`](https://github.com/vyksav/4PlayersCoop/commit/04fd01d7a0843f5b096b6da3a7855ae5457ade60) |
+| HID pads (DualShock 4, DualSense) in mixed slots, rumble per source (runner) | v2.0.0, [`9485d3f`](https://github.com/vyksav/4PlayersCoop/commit/9485d3f97854aeace4634bbf6a7fc6d8af87c311) |
+
 ## LARP
 
 - **LarpCity / LARP** by its contributors, based on CNF LARP and VIctory. The historical co-op mod used [LarpCity v1.2.4](https://github.com/larpcity/larp/tree/00af3db58c7dd218888584cac1f94c7232286f49), under GPL-3.0-or-later. See the [upstream credits](https://github.com/larpcity/larp/blob/00af3db58c7dd218888584cac1f94c7232286f49/README.md#credits-contributors--license) and [license text](licenses/LARP-GPL-3.0.txt).
