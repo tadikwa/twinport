@@ -22,7 +22,7 @@ enum class Operation {
     ToggleClonePickups, ToggleSharePickups, CameraStyle, ToggleMarkers,
     ToggleFriendlyFire, ToggleAmmo, ToggleRevive, CycleHealthBars, CycleAimMode, SwapSplit
 };
-enum class SlotState { Empty, Creating, Active, Failed };
+enum class SlotState { Empty, Creating, Active, Failed, Removing };
 
 struct Command {
     Operation operation;
@@ -565,11 +565,13 @@ private:
     static std::string SlotStateText(const Slot& slot) {
         return slot.state == SlotState::Active ? (slot.downed ? tr("slot.downed", "Downed") : tr("slot.active", "Active")) :
             slot.state == SlotState::Creating ? tr("slot.joining", "Joining...") :
+            slot.state == SlotState::Removing ? tr("slot.removing", "Removal pending") :
             slot.state == SlotState::Failed ? tr("slot.failed2", "Could not join") : tr("slot.free", "Free");
     }
     static shvi::ui::Color SlotStateColor(const Slot& slot) {
         return slot.state == SlotState::Active ? (slot.downed ? kTagDowned : kTagActive) :
             slot.state == SlotState::Creating ? kTagCreating :
+            slot.state == SlotState::Removing ? kTagCreating :
             slot.state == SlotState::Failed ? kTagFailed : kTagMuted;
     }
 
@@ -608,6 +610,9 @@ private:
             case SlotState::Creating:
                 sheet.Section(tr("slot.joining", "Joining..."));
                 break;
+            case SlotState::Removing:
+                sheet.Section(tr("slot.removing", "Removal pending"));
+                return;
             case SlotState::Active: {
                 if (slot.downed) {
                     Button(sheet, tr("slot.revive", "Revive"), {Operation::Revive, index})
