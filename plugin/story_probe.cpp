@@ -313,7 +313,8 @@ struct CloneSlot {
     InputDevice device = InputDevice::None;
     bool usesNpcAppearance = false;
     Ref persChar{};
-    std::string characterName = "Jason";
+    std::uint64_t independentModel = 0;
+    std::string characterName = "Default";
     std::uint64_t storyCheckUntilMs = 0;  // a story character must stay visible until then, or P2 goes back to Jason
     std::uint32_t npcRelationship = 0;
     std::uint32_t npcDefaultRelationship = 0;
@@ -1759,10 +1760,23 @@ Ref find_nearest_skin_source(Vec3 pos, float maxDist, const CanUse& canUse) {
     return best;
 }
 
+// 4PlayersCoop v2.0.0 (vyksav), adapted for TwinPort on 2026-12-18.
+constexpr std::uint32_t kPersCharJason = 0x072B3FF4u;
+constexpr std::uint32_t kPersCharLucia = 0xD058819Fu;
+constexpr std::uint64_t kModelJason = 0xFBF1DAE41545B75Dull;
+constexpr std::uint64_t kModelLucia = 0x6B13B6B43F959856ull;
+
+const char* protagonist_model_name(std::uint64_t model) {
+    if (model == kModelJason) return "Jason";
+    if (model == kModelLucia) return "Lucia";
+    return "Default";
+}
+
 Vec3 spot_near_player(Ref player, bool hasForward, int cloneIdx);
 
 bool start_spawn(std::unique_ptr<trainer::Trainer>& sample, Ref player,
-                 std::size_t slot, bool hasForward, const char* tag) {
+                 std::size_t slot, bool hasForward, const char* tag,
+                 std::uint64_t model, std::optional<Vec3> position) {
     const auto* api = shvi::api();
     if (!SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded ||
         !api->script_object_pin || !api->script_object_unpin) {
@@ -1773,8 +1787,9 @@ bool start_spawn(std::unique_ptr<trainer::Trainer>& sample, Ref player,
     sample->settings.showStatus = false;
     sample->settings.strictPedSpawn = true;
     // 4PlayersCoop v2.0.0 (vyksav), adapted for TwinPort on 2026-12-18.
-    sample->settings.pedSpawnPosition = [slot, hasForward](Ref owner) {
-        return spot_near_player(owner, hasForward, static_cast<int>(slot));
+    sample->settings.pedModelOverride = model;
+    sample->settings.pedSpawnPosition = [slot, hasForward, position](Ref owner) {
+        return position.value_or(spot_near_player(owner, hasForward, static_cast<int>(slot)));
     };
     sample->Refresh();
     sample->Tick();
@@ -3698,6 +3713,7 @@ void run(void*) {
     const bool hasSetRelBetween = has("SET_RELATIONSHIP_BETWEEN_GROUPS");
     const bool hasNoFriendlyDmg = has("SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP");
     const bool hasSetVisible    = has("SET_ENTITY_VISIBLE");
+    const bool hasCoordsNoOffset = has("SET_ENTITY_COORDS_NO_OFFSET");
     const bool hasIsVisible     = has("IS_ENTITY_VISIBLE");
     const bool hasAimedEntity   = has("GET_ENTITY_PLAYER_IS_FREE_AIMING_AT") && has("IS_ENTITY_A_PED");
     const bool hasHumanPed      = has("IS_PED_HUMAN");
@@ -3995,6 +4011,8 @@ void run(void*) {
         std::uint64_t waitingSinceMs = 0;
         std::size_t slotId = 0;
         bool reportedDelayed = false;
+        Ref recipient{};
+        std::uint64_t model = 0;
     };
 
     std::vector<PendingSpawn> pendingSpawns;
@@ -4369,7 +4387,8 @@ void run(void*) {
 
         const auto request_remove = [&](std::size_t slotId, bool recreate = false) {
             const auto selected = find_active_clone(clones, slotId);
-            if (selected == clones.end() || slot_cleaning(slotId)) return false;
+            if (selected == clones.end() || slot_cleaning(slotId) ||
+                find_pending_clone(slotId) != pendingSpawns.end()) return false;
             if (!can_release_actor(*selected)) {
                 set_status("Removal unavailable in this build");
                 return false;
@@ -4483,9 +4502,13 @@ void run(void*) {
                 if (cachedStorySkins.empty() || tNow - cachedStorySkinsMs >= 10000) {
                     cachedStorySkinsMs = tNow;
                     cachedStorySkins.clear();
-                    cachedStorySkins.push_back({0u, trf("character.default", "{0} (Default)", {"Jason"})});
+                    cachedStorySkins.push_back({0u, trf("character.default", "{0} (Default)",
+                        {protagonist_model_name(trainer::ModelOf(player))})});
+                    cachedStorySkins.push_back({kPersCharJason, "Jason"});
+                    cachedStorySkins.push_back({kPersCharLucia, "Lucia"});
                     if (hasPersChar) {
                         for (const auto& def : kStorySkins) {
+                            if (def.hash == kPersCharJason || def.hash == kPersCharLucia) continue;
                             const Ref pc = resolve_perschar(def.hash);
                             if (valid(pc)) {
                                 const Ref existingPed = A::_GET_PERSCHAR_PED_INDEX(pc);
@@ -4717,9 +4740,25 @@ void run(void*) {
                         break;
                     case coop_menu::Operation::SetCloneCharacter: {
                         const auto actor = find_active_clone(clones, command->slot);
-                        if (actor == clones.end()) break;
+                        if (actor == clones.end() || find_pending_clone(command->slot) != pendingSpawns.end()) break;
+                        if (command->hash == kPersCharJason || command->hash == kPersCharLucia) {
+                            if (storySwap || slot_cleaning(command->slot) || !can_release_actor(*actor) ||
+                                !hasInVeh || A::IS_PED_IN_ANY_VEHICLE(actor->actor, false, false, true)) {
+                                set_status("Character change unavailable");
+                                break;
+                            }
+                            const auto model = command->hash == kPersCharJason ? kModelJason : kModelLucia;
+                            if (actor->independentModel == model) break;
+                            PendingSpawn spawn{};
+                            spawn.slotId = command->slot;
+                            spawn.recipient = actor->actor;
+                            spawn.model = model;
+                            pendingSpawns.push_back(std::move(spawn));
+                            set_status("Loading character...");
+                            break;
+                        }
                         if (command->hash == 0u) {
-                            if (!valid(actor->persChar) && !actor->usesNpcAppearance) {
+                            if (!valid(actor->persChar) && !actor->usesNpcAppearance && !actor->independentModel) {
                                 set_status("Already using default Jason clone");
                                 break;
                             }
@@ -4746,7 +4785,12 @@ void run(void*) {
                             break;
                         }
                         const Ref before = A::_GET_PERSCHAR_PED_INDEX(pc);
-                        const bool existed = valid(before) && A::DOES_ENTITY_EXIST(before);
+                        if (!dispatched() || (valid(before) && A::DOES_ENTITY_EXIST(before))) {
+                            set_status("Character already in use");
+                            break;
+                        }
+                        if (!dispatched()) break;
+                        constexpr bool existed = false;
                         A::_FORCE_SPAWN_PERSCHAR(pc);
                         const Ref ped = A::_GET_PERSCHAR_PED_INDEX(pc);
                         if (!valid(ped) || !A::DOES_ENTITY_EXIST(ped) || same(ped, player) || is_already_tracked(ped)) {
@@ -5110,7 +5154,8 @@ void run(void*) {
                 continue;
             }
 
-            if (slot_cleaning(clone.slotId) || !can_release_actor(clone)) continue;
+            if (slot_cleaning(clone.slotId) || !can_release_actor(clone) ||
+                find_pending_clone(clone.slotId) != pendingSpawns.end()) continue;
             // Reuse this exact entity: the model key alone cannot retain the NPC's outfit.
             CloneSlot replacement{};
             replacement.actor = npc;
@@ -5124,9 +5169,16 @@ void run(void*) {
             replacement.extraWeapons = clone.extraWeapons;
             replacement.lastEquippedWeapon = clone.lastEquippedWeapon;
             replacement.weaponIdx = clone.weaponIdx;
+            // 4PlayersCoop v2.0.0 (vyksav), adapted for TwinPort on 2026-12-18.
+            // Retain the task through the coordinate native, then replace it with our own work.
+            if (hasCoordsNoOffset) A::SET_ENTITY_COORDS_NO_OFFSET(npc, position, true, false, false, -1.0f);
+            else A::SET_ENTITY_COORDS(npc, position, true, false, false, false, -1.0f);
+            if (!dispatched()) {
+                set_status("Could not move the selected NPC");
+                continue;
+            }
             lock_clone_ai(npc, player, true);
             clear_npc_behavior(npc);
-            A::SET_ENTITY_COORDS(npc, position, false, false, false, false, -1.0f);
             if (hasStand) A::TASK_STAND_STILL(npc, -1);
             arm_clone(replacement, hasGiveWpnCol);
             release_actor(clone, false);
@@ -5222,10 +5274,37 @@ void run(void*) {
                 if (!is_owned_clone(confirmed, player) || is_already_tracked(confirmed)) {
                     api->log("story_probe: clone identity check failed");
                     spawnFailed[it->slotId] = true;
+                } else if (valid(it->recipient)) {
+                    const auto target = find_active_clone(clones, it->slotId);
+                    CloneSlot replacement{};
+                    replacement.actor = confirmed;
+                    replacement.slotId = it->slotId;
+                    if (target == clones.end() || !same(target->actor, it->recipient) ||
+                        slot_cleaning(it->slotId) || !can_release_actor(*target) ||
+                        trainer::ModelOf(confirmed) != it->model ||
+                        A::IS_PED_IN_ANY_VEHICLE(target->actor, false, false, true)) {
+                        release_actor(replacement, false);
+                        set_status("Could not change character");
+                    } else {
+                        replacement.independentModel = it->model;
+                        replacement.characterName = protagonist_model_name(it->model);
+                        replacement.device = target->device;
+                        replacement.extraWeapons = target->extraWeapons;
+                        replacement.lastEquippedWeapon = target->lastEquippedWeapon;
+                        replacement.weaponIdx = target->weaponIdx;
+                        lock_clone_ai(confirmed, player);
+                        if (hasStand) A::TASK_STAND_STILL(confirmed, -1);
+                        arm_clone(replacement, hasGiveWpnCol);
+                        release_actor(*target, false);
+                        *target = std::move(replacement);
+                        update_hud_ready(clones, coopCam.renderConfirmed, winmmPads);
+                        set_status("Character changed");
+                    }
                 } else {
                     CloneSlot slot{};
                     slot.actor = confirmed;
                     slot.slotId = it->slotId;
+                    slot.characterName = protagonist_model_name(trainer::ModelOf(confirmed));
                     const auto& preferences = slotPreferences[slot.slotId];
                     if (!legacyDemo) {
                         if (preferences.autoAssignDevice) {
@@ -5267,7 +5346,22 @@ void run(void*) {
         if (queued != pendingSpawns.end() && std::none_of(pendingSpawns.begin(), pendingSpawns.end(),
                 [](const PendingSpawn& spawn) { return spawn.sample && !spawn.reportedDelayed; })) {
             auto& retry = *queued;
-            if (canWaitForPedOwner && !shvi::invoke<std::int32_t>(requestPedOwner)) {
+            std::optional<Vec3> position;
+            bool validRecipient = true;
+            if (valid(retry.recipient)) {
+                const auto target = find_active_clone(clones, retry.slotId);
+                validRecipient = target != clones.end() && same(target->actor, retry.recipient) &&
+                    !A::IS_PED_IN_ANY_VEHICLE(target->actor, false, false, true);
+                if (validRecipient) {
+                    const Vec3 origin = A::GET_ENTITY_COORDS(retry.recipient, true);
+                    validRecipient = finite(origin);
+                    if (validRecipient) position = Vec3{origin.x + 1.2f, origin.y, origin.z};
+                }
+            }
+            if (!validRecipient) {
+                pendingSpawns.erase(queued);
+                set_status("Character change cancelled");
+            } else if (canWaitForPedOwner && !shvi::invoke<std::int32_t>(requestPedOwner)) {
                 if (!retry.waitingSinceMs) {
                     retry.waitingSinceMs = tNow;
                     api->log("story_probe: waiting for a game script that can create the requested clone");
@@ -5277,7 +5371,7 @@ void run(void*) {
                     pendingSpawns.erase(queued);
                     set_status("The game could not create this clone here. Try again.");
                 }
-            } else if (start_spawn(retry.sample, player, retry.slotId, hasForward, "queued spawn requested in formation")) {
+            } else if (start_spawn(retry.sample, player, retry.slotId, hasForward, "queued spawn requested", retry.model, position)) {
                 retry.startMs = tNow;
             } else {
                 spawnFailed[retry.slotId] = true;
