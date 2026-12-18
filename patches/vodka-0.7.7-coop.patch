@@ -7887,7 +7887,7 @@ index 528c71e..700682d 100644
  pub use modules::xmem::alias_pool_pages;
  pub use larp_gpu::title_wc_heap;
 diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
-index 9d95713..237bd6e 100644
+index 9d95713..6bc5336 100644
 --- a/crates/larp-hle/src/modules/gameinput.rs
 +++ b/crates/larp-hle/src/modules/gameinput.rs
 @@ -31,6 +31,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
@@ -7940,7 +7940,7 @@ index 9d95713..237bd6e 100644
      assert_eq!(back.held != 0, joined.buttons & B != 0);
      back
  }
-@@ -856,8 +865,66 @@ impl HidPresses {
+@@ -856,8 +865,144 @@ impl HidPresses {
      }
  }
  
@@ -7972,6 +7972,9 @@ index 9d95713..237bd6e 100644
 +            }
 +            let preferred = match source {
 +                MotorTarget::Host(index) if self.0[index].is_none() => Some(index),
++                // A PlayStation pad plugged in again has a new connection id: give it the slot the old one left.
++                MotorTarget::Hid(_) => (0..PADS)
++                    .find(|&i| active[i].is_none() && matches!(self.0[i], Some(MotorTarget::Hid(_)))),
 +                _ => None,
 +            };
 +            let free = preferred
@@ -7999,15 +8002,90 @@ index 9d95713..237bd6e 100644
 +    assert_eq!(targets, [Some(MotorTarget::Host(0)), Some(MotorTarget::Hid(11)), Some(MotorTarget::Hid(22)), None]);
 +    assert_eq!(slots.sample(&hosts, &[(22, b)]).0, [Some(x), None, Some(b), None]);
 +    assert_eq!(slots.sample(&hosts, &[(22, b), (11, a)]).0, pads);
++    // Unplugged, then plugged in again under a new connection id.
++    slots.sample(&hosts, &[(22, b)]);
++    assert_eq!(slots.sample(&hosts, &[(22, b), (33, a)]).0, pads);
++}
++
++/// Auto mode only. DS4Windows or Steam Input show one PlayStation pad twice, over HID and as an Xbox pad:
++/// next to a host pad, a HID pad gets a co-op slot once it has pressed a button that no host pad echoed.
++#[derive(Default)]
++struct OwnHid {
++    hosts: [HostOverlap; PADS],
++    host_press: Option<Instant>,
++    /// Connection id, buttons down, unechoed press under test, proven own.
++    pads: Vec<(u64, u32, Option<Instant>, bool)>,
++}
++
++impl OwnHid {
++    const ECHO: Duration = Duration::from_millis(100);
++
++    fn retain(&mut self, host: &[Option<PadState>; PADS], hid: &mut Vec<(u64, PadState)>, now: Instant) {
++        for (slot, pad) in self.hosts.iter_mut().zip(host) {
++            let Some(pad) = *pad else {
++                *slot = HostOverlap::default();
++                continue;
++            };
++            if slot.sample(pad) {
++                self.host_press = Some(now);
++                self.pads.iter_mut().for_each(|known| known.2 = None);
++            }
++        }
++        let quiet = self.host_press.is_none_or(|at| now - at >= Self::ECHO);
++        hid.retain(|&(id, pad)| {
++            let index = self.pads.iter().position(|known| known.0 == id).unwrap_or_else(|| {
++                self.pads.push((id, pad.buttons, None, false));
++                self.pads.len() - 1
++            });
++            let (_, down, press, own) = &mut self.pads[index];
++            if pad.buttons & !*down != 0 && quiet && press.is_none() {
++                *press = Some(now);
++            }
++            *down = pad.buttons;
++            *own |= press.is_some_and(|at| now - at >= Self::ECHO);
++            *own || host.iter().all(Option::is_none)
++        });
++    }
++}
++
++#[test]
++fn coop_auto_gives_slots_to_real_hid_pads_not_to_remapped_copies() {
++    let idle = PadState::default();
++    let held = PadState { buttons: A, ..idle };
++    let remapped = PadState { buttons: B, ..idle };
++    let start = Instant::now();
++    let mut own = OwnHid::default();
++    let mut read = |ms, host: [Option<PadState>; PADS], hid: &[(u64, PadState)]| {
++        let mut hid = hid.to_vec();
++        own.retain(&host, &mut hid, start + Duration::from_millis(ms));
++        hid.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
++    };
++    // No Xbox pad: both PlayStation pads count at once.
++    assert_eq!(read(0, [None; PADS], &[(1, idle), (2, idle)]), [1, 2]);
++    // Next to an Xbox pad they wait for a press of their own.
++    let host = |pad| [Some(pad), None, None, None];
++    assert_eq!(read(10, host(idle), &[(1, idle), (2, idle)]), []);
++    // Pad 1 is remapped: its press comes back from the Xbox pad 20 ms later, or 20 ms earlier.
++    assert_eq!(read(20, host(idle), &[(1, held), (2, idle)]), []);
++    assert_eq!(read(40, host(remapped), &[(1, held), (2, idle)]), []);
++    assert_eq!(read(200, host(idle), &[(1, idle), (2, idle)]), []);
++    assert_eq!(read(300, host(remapped), &[(1, idle), (2, idle)]), []);
++    assert_eq!(read(320, host(remapped), &[(1, held), (2, idle)]), []);
++    assert_eq!(read(500, host(idle), &[(1, idle), (2, idle)]), []);
++    // Pad 2 is a real second pad: no echo, so it stays after the Xbox pad is used again.
++    assert_eq!(read(600, host(idle), &[(1, idle), (2, held)]), []);
++    assert_eq!(read(700, host(idle), &[(1, idle), (2, held)]), [2]);
++    assert_eq!(read(720, host(held), &[(1, held), (2, idle)]), [2]);
 +}
 +
  #[derive(Default)]
  struct AutoHid {
 +    coop_slots: CoopSlots,
++    own_hid: OwnHid,
      id: Option<u64>,
      presses: HidPresses,
      slots: [HostOverlap; PADS],
-@@ -1781,6 +1848,16 @@ impl Hub {
+@@ -1781,6 +1926,16 @@ impl Hub {
          let hub = Hub::new(source);
          larp_gpu::on_every_report(stats::report);
          larp_gpu::queue::on_present(stats::presented);
@@ -8024,7 +8102,7 @@ index 9d95713..237bd6e 100644
          let mut auto = AutoHid::default();
          let mut reports = Vec::new();
          hub.poll(&mut auto, &mut reports);
-@@ -1788,7 +1865,7 @@ impl Hub {
+@@ -1788,7 +1943,7 @@ impl Hub {
              larp_tracy::thread_name("gameinput: poll");
              super::placement::title_thread();
              loop {
@@ -8033,21 +8111,25 @@ index 9d95713..237bd6e 100644
                  hub.poll(&mut auto, &mut reports);
              }
          });
-@@ -1859,7 +1936,39 @@ impl Hub {
+@@ -1859,7 +2014,45 @@ impl Hub {
              stats::poll_host(wait, typed.elapsed());
              (pads, host_ids, ps_slots, keys, scripted, script_b)
          };
 -        auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
-+        // Both is the existing explicit HID + host mode. SDL Sony pads already
++        // In co-op every PlayStation pad can be a player. SDL Sony pads already
 +        // appear in host slots, so do not read a second copy over HID.
-+        let coop_hid = mode == playstation::Mode::Both && coop_input::active() && !ps_slots.contains(&true);
++        let coop_hid = mode != playstation::Mode::Off && coop_input::active() && !ps_slots.contains(&true);
 +        let mut combined_sources = [None; PADS];
 +        let mut slot_is_ps = ps_slots;
 +        let mut menu_ids = host_ids.map(u64::from);
 +        let route = if coop_hid {
 +            reports.clear();
 +            playstation::pads_into(reports);
-+            let (combined, sources) = auto.coop_slots.sample(&pads, reports);
++            let mut own = reports.clone();
++            if mode == playstation::Mode::Auto {
++                auto.own_hid.retain(&pads, &mut own, Instant::now());
++            }
++            let (combined, sources) = auto.coop_slots.sample(&pads, &own);
 +            let route = coop_input::exchange(&combined);
 +            if route.is_some() {
 +                pads = combined;
@@ -8063,6 +8145,8 @@ index 9d95713..237bd6e 100644
 +                    Some(MotorTarget::Hid(id)) => id,
 +                    None => 0,
 +                });
++            } else if mode == playstation::Mode::Auto {
++                auto.route(&pads, reports.first_mut());
 +            }
 +            route
 +        } else {
@@ -8074,7 +8158,7 @@ index 9d95713..237bd6e 100644
          {
              let mut targets = lock(&self.motor_targets);
              if mode == playstation::Mode::Native {
-@@ -1869,14 +1978,37 @@ impl Hub {
+@@ -1869,14 +2062,37 @@ impl Hub {
                      tracing::info!(active, "native PlayStation input");
                  }
              }
@@ -8117,7 +8201,7 @@ index 9d95713..237bd6e 100644
          if let Some(input) = activity {
              note_input(input);
              menumouse::on_pad_activity();
-@@ -1888,9 +2020,8 @@ impl Hub {
+@@ -1888,9 +2104,8 @@ impl Hub {
          stats::host_pads(&pads, now());
          #[cfg(feature = "diagnostics")]
          let keys = record_keys(keys);
@@ -8128,7 +8212,7 @@ index 9d95713..237bd6e 100644
          } else {
              Default::default()
          };
-@@ -1900,14 +2031,16 @@ impl Hub {
+@@ -1900,14 +2115,16 @@ impl Hub {
          // the original reading for prompt arbitration even with keys held.
          let pad_pressed = pad.is_some_and(|p| p.pressed());
          let pad = pad.map(|raw| {
@@ -8147,7 +8231,7 @@ index 9d95713..237bd6e 100644
          stats::polled();
          self.deliver(events);
      }
-@@ -1956,6 +2089,7 @@ impl State {
+@@ -1956,6 +2173,7 @@ impl State {
          pad: Option<PadState>,
          pad_pressed: bool,
          keys: Vec<KeyState>,
@@ -8155,7 +8239,7 @@ index 9d95713..237bd6e 100644
      ) -> Vec<Event> {
          let now = now();
          let mut events = std::mem::take(&mut self.pending);
-@@ -1970,8 +2104,9 @@ impl State {
+@@ -1970,8 +2188,9 @@ impl State {
          // when it is on (`mnk`), with a host pad or without; else the fixed
          // table's keys until a host pad has pressed something (with a pad
          // in the user's hands the keyboard is a keyboard).
@@ -8166,7 +8250,7 @@ index 9d95713..237bd6e 100644
              Some(sample) => (sample.pad, sample.retain_taps),
              None if HOST_PAD_USED.load(Ordering::Relaxed) => (PadState::default(), false),
              None => (fallback(&keys), false),
-@@ -1980,7 +2115,9 @@ impl State {
+@@ -1980,7 +2199,9 @@ impl State {
              note_input(LastInput::KeyboardMouse);
          }
          let typed = self.taps.poll(typed, retain_taps, now);
