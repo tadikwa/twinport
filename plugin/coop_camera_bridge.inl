@@ -1620,6 +1620,8 @@ void BindLodTrace(std::uintptr_t base, std::size_t size) {
     constexpr std::uint8_t extraCall[]{0xE8, 0x46, 0x8F, 0x4A, 0x01};
     constexpr std::uint8_t bounds[]{0x48, 0x83, 0xEC, 0x38, 0xC5, 0xF8, 0x28, 0x02};
     constexpr std::uint8_t boundsCall[]{0xE8, 0x63, 0x02, 0x00, 0x00};  // at 0x51ECE38, the main candidate
+    constexpr std::uint8_t pedComponent[]{0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D};  // ProbePedLod's two calls
+    constexpr std::uint8_t pedLevel[]{0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCF};
     const auto matches = [base](std::uintptr_t rva, const auto& bytes) {
         return std::memcmp(reinterpret_cast<const void*>(base + rva), bytes, sizeof(bytes)) == 0;
     };
@@ -1627,7 +1629,9 @@ void BindLodTrace(std::uintptr_t base, std::size_t size) {
         !matches(kLodQueryRva, query) ||
         !matches(kLodQueryPrimaryCallRva, primaryCall) ||
         !matches(kLodQueryExtraCallRva, extraCall) ||
-        !matches(kLodBoundsRva, bounds) || !matches(0x51ECE38, boundsCall)) {
+        !matches(kLodBoundsRva, bounds) || !matches(0x51ECE38, boundsCall) ||
+        !matches(0x4E726B0, pedComponent) || !matches(0x4E72600, pedLevel)) {
+        lodTraceEnabled = false;
         SHVI_LOG("coop lod: LOD query signature mismatch");
         return;
     }
