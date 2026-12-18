@@ -1,8 +1,8 @@
-# Building TwinPort 0.8.0 Beta 2 from source
+# Building TwinPort 0.8.0 Beta 4 from source
 
-`TwinPort-0.8.0-beta2-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.8.0-beta2-win64.zip`:
+`TwinPort-0.8.0-beta4-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.8.0-beta4-win64.zip`:
 
-TwinPort 0.8.0 Beta 2 rebuilds the VODKA core from VODKA 0.7.7 with the TwinPort changes (build ID `0.8.0-beta2-twinport+vodka.0.7.7`, with the independent views and the NVENC encoder of TwinPort Remote) and the launcher (TwinPort.exe). `shvi_core.dll` and the in-game plugin are the Beta 1 files; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
+TwinPort 0.8.0 Beta 4 rebuilds the VODKA core from VODKA 0.7.7 with the TwinPort changes (build ID `0.8.0-beta4+vodka.0.7.7`, with the independent views, the per-view auto exposure and the NVENC encoder of TwinPort Remote) and the launcher (TwinPort.exe). `shvi_core.dll` and the in-game plugin are the Beta 3 files; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
@@ -38,7 +38,7 @@ subst Z: $root
 $env:DXC = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe'
 $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
 $env:CARGO_TARGET_DIR = 'Z:\rust-release-077'
-$env:VODKA_BUILD_ID = '0.8.0-beta2-twinport+vodka.0.7.7'
+$env:VODKA_BUILD_ID = '0.8.0-beta4+vodka.0.7.7'
 # The release read the crates from Cargo's cache: the third remap gives vendor/ the same path in the binary.
 $env:CARGO_ENCODED_RUSTFLAGS = @('--remap-path-prefix=Z:\=/build/vodka-coop/', '--remap-path-prefix=Z:/=/build/vodka-coop/',
   '--remap-path-prefix=Z:\vodka-077\..\vendor=/build/vodka-coop/cargo-home\registry\src\index.crates.io-1949cf8c6b5b557f',

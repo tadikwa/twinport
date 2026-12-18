@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0 Beta 4 "Independent Exposure"
+
+Still on VODKA 0.7.7. `vodka-coop.exe` (build ID `0.8.0-beta4+vodka.0.7.7`) and TwinPort.exe change; `shvi_core.dll`, the plugin and the Remote client are the Beta 3 files, the NativeDB table the Alpha 1 file.
+
+- Split screen: each view now keeps its own auto exposure. The game adapts the picture's brightness from one image to the next, and the two views, drawn one after the other, used to share that history: when player 2 turned toward a brighter or darker place, player 1's half darkened or brightened with it. `vodka-coop.exe` now gives each view its own copy of those two small textures (option `TWINPORT_ROUTE_PAIRS`, on by default).
+- Measured on the test PC, player 1 standing still while player 2 turns: the median shift of player 1's half drops from about 5 to 8 levels (out of 255) to about 2, in 1080p and in 4K.
+- This is one step toward a stable split-screen picture, not the last one: some flicker of the scenery can remain and is still being analysed.
+
+Known limitations
+
+- Some flicker of the scenery can remain in split screen.
+- Those of Beta 3 otherwise: the two main characters and nearby pedestrians can still switch to simplified geometry when far apart, sound can misbehave while both views run, about 17 to 21 images per second for each player, Remote tested on one PC only.
+
 ## 0.8.0 Beta 3 "Cleaner Split Screen"
 
 Still on VODKA 0.7.7. `shvi_core.dll`, the plugin, TwinPort.exe and the Remote client change; `vodka-coop.exe` is the Beta 2 file (build ID `0.8.0-beta2-twinport+vodka.0.7.7`), the NativeDB table the Alpha 1 file.

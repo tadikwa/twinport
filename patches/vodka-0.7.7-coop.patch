@@ -25,7 +25,7 @@ index 8a14a5a..6bdc435 100644
          return original();
      }
 diff --git a/apps/larp/src/hooks.rs b/apps/larp/src/hooks.rs
-index a347d43..3b69a1f 100644
+index a347d43..cee943f 100644
 --- a/apps/larp/src/hooks.rs
 +++ b/apps/larp/src/hooks.rs
 @@ -1396,6 +1396,7 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
@@ -36,6 +36,67 @@ index a347d43..3b69a1f 100644
      larp_hle::dlss::render_frame_begins();
      original(token)
  }
+@@ -2004,6 +2005,50 @@ fn camera() -> Option<larp_hle::dlssfg::Camera> {
+     }
+ }
+ 
++/// TwinPort Labs: appends the viewport record the drawing thread uses to the
++/// file `TWINPORT_VIEWPORT_DUMP` names, for the dispatches `TWINPORT_VIEWPORT_DUMP_AT`
++/// lists per view ("first,count"): view, dispatch, then the record's bytes.
++fn dump_record(view: u8, dispatch: u64) {
++    use std::io::Write;
++    static WINDOW: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
++    let (first, count) = *WINDOW.get_or_init(|| {
++        let at = std::env::var("TWINPORT_VIEWPORT_DUMP_AT").unwrap_or_default();
++        let mut it = at.split(',').filter_map(|x| x.trim().parse().ok());
++        (it.next().unwrap_or(600), it.next().unwrap_or(24))
++    });
++    if !(first..first + count).contains(&dispatch) {
++        return;
++    }
++    let (Some((v, base, tls_index)), Some(path)) = (VIEWPORTS.get(), std::env::var_os("TWINPORT_VIEWPORT_DUMP")) else {
++        return;
++    };
++    let array: usize;
++    // SAFETY: as in `camera`.
++    unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
++    if array == 0 {
++        return;
++    }
++    // SAFETY: as in `camera`: the title's records in its image, the index bounded.
++    let bytes = unsafe {
++        let block = ((array + 8 * *tls_index as usize) as *const usize).read();
++        if block == 0 {
++            return;
++        }
++        let flags = ((block + v.thread_flags) as *const u32).read_unaligned();
++        let index = ((base + v.index[usize::from(flags & v.thread_mask != 0)]) as *const i32).read_volatile();
++        if !(0..16).contains(&index) {
++            return;
++        }
++        let record = base + v.table + index as usize * v.record;
++        std::slice::from_raw_parts(record as *const u8, v.record).to_vec()
++    };
++    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
++        let _ = f.write_all(&[view]);
++        let _ = f.write_all(&dispatch.to_le_bytes());
++        let _ = f.write_all(&bytes);
++    }
++}
++
+ /// Gives frame generation the title's camera, if this build's viewport
+ /// records are known; false if not. Call before the title runs.
+ pub fn camera_source(blake3_hex: &str, base: usize) -> bool {
+@@ -2015,6 +2060,9 @@ pub fn camera_source(blake3_hex: &str, base: usize) -> bool {
+     };
+     let _ = VIEWPORTS.set((viewports, base, tls_index));
+     larp_hle::dlssfg::set_camera_source(camera);
++    if std::env::var_os("TWINPORT_VIEWPORT_DUMP").is_some() {
++        larp_hle::dlssfg::set_record_probe(dump_record);
++    }
+     true
+ }
+ 
 diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
 index 2c39ee0..9949f39 100644
 --- a/apps/larp/src/main.rs
@@ -5279,10 +5340,10 @@ index c7023cb..6891420 100644
  /// depth plane's twin into the plane (`crate::host::HostList::twin_out`),
 diff --git a/crates/larp-gpu/src/coopview.rs b/crates/larp-gpu/src/coopview.rs
 new file mode 100644
-index 0000000..0ec7f15
+index 0000000..9eaa0d1
 --- /dev/null
 +++ b/crates/larp-gpu/src/coopview.rs
-@@ -0,0 +1,1153 @@
+@@ -0,0 +1,1308 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +//! TwinPort, experimental: the frames the game renders from the second
@@ -5440,6 +5501,23 @@ index 0000000..0ec7f15
 +    alternating() && !KEEP_HISTORY.load(Ordering::Relaxed)
 +}
 +
++/// TwinPort Labs: the title's upscaler resets per view, counted, and dropped
++/// while the views alternate with a history each when `TWINPORT_IGNORE_TITLE_RESET=1`
++/// (the title sees the other view's camera as a cut).
++pub(crate) fn title_reset(second: bool, reset: bool) -> bool {
++    static SEEN: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
++    static IGNORE: OnceLock<bool> = OnceLock::new();
++    let v = usize::from(second);
++    let n = SEEN[v].fetch_add(1, Ordering::Relaxed) + 1;
++    let r = SEEN[2 + v].fetch_add(u64::from(reset), Ordering::Relaxed) + u64::from(reset);
++    let ignore = *IGNORE.get_or_init(|| std::env::var("TWINPORT_IGNORE_TITLE_RESET").as_deref() == Ok("1"));
++    let alternating = alternating() && KEEP_HISTORY.load(Ordering::Relaxed);
++    if n % 300 == 0 {
++        tracing::info!(view = v, dispatches = n, title_resets = r, alternating, ignore, "TwinPort views: upscaler resets asked by the title");
++    }
++    reset && !(ignore && alternating)
++}
++
 +static DIVERTED: AtomicU64 = AtomicU64::new(0);
 +static SHOWN: AtomicU64 = AtomicU64::new(0);
 +static NOT_BEGUN: AtomicU64 = AtomicU64::new(0);
@@ -5529,6 +5607,53 @@ index 0000000..0ec7f15
 +    bytes: u64,
 +    swaps: u64,
 +    refused: u64,
++    /// Textures already described in the log ([`plan_swap`]).
++    logged: std::collections::HashSet<usize>,
++    /// Per routed texture ([`route_pairs`]): consecutive frames of each view
++    /// that wrote it, and that did not.
++    wrote: std::collections::HashMap<usize, [[u32; 2]; 2]>,
++    routed: u64,
++}
++
++/// Compute submissions made while a swap was due: they ran on the view that
++/// ended, or raced its copies (the swap goes ahead of the first graphics one).
++static COMPUTE_AHEAD: AtomicU64 = AtomicU64::new(0);
++
++/// The submit thread sends title lists to the compute queue.
++pub(crate) fn compute_submitted() {
++    if SWAP_DUE.load(Ordering::Relaxed) != NONE {
++        COMPUTE_AHEAD.fetch_add(1, Ordering::Relaxed);
++    }
++}
++
++/// Textures twinned beyond the screen-shaped ones (`TWINPORT_SWAP_EXTRA`:
++/// `WxHfN` outside the alias pool, `WxHfN*` in it too, comma separated).
++fn swap_extra() -> &'static [(u64, u32, i32, bool)] {
++    static EXTRA: OnceLock<Vec<(u64, u32, i32, bool)>> = OnceLock::new();
++    EXTRA.get_or_init(|| {
++        // Default: the exposure pair (1x1 f2) and its downsample pair (2x2 f2), routed
++        // per view ([`route_shape`]); an empty value twins none.
++        let list: Vec<_> = std::env::var("TWINPORT_SWAP_EXTRA")
++            .unwrap_or_else(|_| DEFAULT_ROUTED.to_owned())
++            .split(',')
++            .filter_map(|e| {
++                let e = e.trim();
++                let (e, pooled) = e.strip_suffix('*').map_or((e, false), |e| (e, true));
++                let (w, rest) = e.split_once('x')?;
++                let (h, f) = rest.split_once('f')?;
++                Some((w.parse().ok()?, h.parse().ok()?, f.parse().ok()?, pooled))
++            })
++            .collect();
++        tracing::info!(?list, "TwinPort views: extra textures twinned (TWINPORT_SWAP_EXTRA)");
++        list
++    })
++}
++
++/// Whether `TWINPORT_SWAP_EXTRA` names this texture.
++fn extra_kept(desc: &D3D12_RESOURCE_DESC, pooled: bool) -> bool {
++    swap_extra().iter().any(|&(w, h, f, any_pool)| {
++        desc.Width == w && desc.Height == h && desc.Format.0 == f && (any_pool || !pooled)
++    })
 +}
 +
 +static TWINS: Mutex<Option<Twins>> = Mutex::new(None);
@@ -5555,17 +5680,40 @@ index 0000000..0ec7f15
 +/// needed, within [`swap_budget`].
 +pub(crate) fn plan_swap(host: &crate::host::Host, from: u8, to: u8) -> Swap {
 +    let (from, to) = (usize::from(from == SECOND), usize::from(to == SECOND));
-+    let live = crate::resource::written_kept();
++    let live = crate::resource::written_all();
 +    let mut guard = TWINS.lock().unwrap_or_else(PoisonError::into_inner);
-+    let twins = guard.get_or_insert_with(|| Twins { by_host: Default::default(), bytes: 0, swaps: 0, refused: 0 });
++    let twins = guard.get_or_insert_with(|| Twins {
++        by_host: Default::default(),
++        bytes: 0,
++        swaps: 0,
++        refused: 0,
++        logged: Default::default(),
++        wrote: Default::default(),
++        routed: 0,
++    });
 +    let mut swap = Swap { saves: Vec::new(), restores: Vec::new(), gone: Vec::new() };
 +    let mut seen = std::collections::HashSet::with_capacity(live.len());
 +    let first = twins.swaps == 0;
 +    let mut shapes: std::collections::BTreeMap<(bool, u64, u32, i32), u32> = Default::default();
-+    for texture in live {
++    // Routed shapes: (shape, key, title object, locked to view 0, to view 1).
++    let mut routed: Vec<((u64, u32, i32), usize, usize, bool, bool)> = Vec::new();
++    for (this, pooled, texture) in live {
 +        // SAFETY: a plain query on a live resource.
 +        let desc = unsafe { texture.texture.GetDesc() };
-+        let kept = screen_shaped(&desc);
++        let kept = (screen_shaped(&desc) && !pooled) || extra_kept(&desc, pooled);
++        if twins.swaps < 1200 && twins.logged.insert(this) {
++            tracing::info!(
++                swaps = twins.swaps,
++                resource = format_args!("{this:#x}"),
++                shape = format_args!("{}x{} f{} d{} m{}", desc.Width, desc.Height, desc.Format.0, desc.DepthOrArraySize, desc.MipLevels),
++                pooled,
++                kept,
++                "TwinPort views: written texture"
++            );
++        }
++        if pooled && !kept {
++            continue;
++        }
 +        if first {
 +            *shapes.entry((kept, desc.Width, desc.Height, desc.Format.0)).or_default() += 1;
 +        }
@@ -5573,6 +5721,15 @@ index 0000000..0ec7f15
 +            continue;
 +        }
 +        let key = std::sync::Arc::as_ptr(&texture) as usize;
++        if !pooled && route_shape(&desc) {
++            // Written since the last swap: by the view that ends.
++            let wrote = texture.take_swap_write();
++            let w = twins.wrote.entry(key).or_default();
++            w[from][usize::from(!wrote)] = w[from][usize::from(!wrote)].saturating_add(1);
++            w[from][usize::from(wrote)] = 0;
++            let locked = |v: usize| w[v][0] >= ROUTE_STREAK && w[1 - v][1] >= ROUTE_STREAK;
++            routed.push(((desc.Width, desc.Height, desc.Format.0), key, this, locked(0), locked(1)));
++        }
 +        seen.insert(key);
 +        if let Some(t) = twins.by_host.get(&key)
 +            && !t.host.upgrade().is_some_and(|h| std::sync::Arc::ptr_eq(&h, &texture))
@@ -5610,6 +5767,34 @@ index 0000000..0ec7f15
 +            swap.restores.push((texture, back.clone()));
 +        }
 +    }
++    // A ping-pong pair under A/B cadence: the title writes one member on
++    // view 0's frames, the other on view 1's, and reads the other member as
++    // the previous result. Each view's previous result goes to the member it
++    // reads: the restores of the two members are exchanged.
++    let mut shapes_routed: Vec<(u64, u32, i32)> = routed.iter().map(|r| r.0).collect();
++    shapes_routed.sort_unstable();
++    shapes_routed.dedup();
++    for shape in shapes_routed {
++        let of: Vec<_> = routed.iter().filter(|r| r.0 == shape).collect();
++        let (zero, one): (Vec<_>, Vec<_>) = (of.iter().filter(|r| r.3).collect(), of.iter().filter(|r| r.4).collect());
++        let ([a], [b]) = (zero.as_slice(), one.as_slice()) else { continue };
++        let at = |key: usize| swap.restores.iter().position(|(live, _)| std::sync::Arc::as_ptr(live) as usize == key);
++        if let (Some(l), Some(r)) = (at(a.1), at(b.1)) {
++            let left = swap.restores[l].1.clone();
++            swap.restores[l].1 = swap.restores[r].1.clone();
++            swap.restores[r].1 = left;
++            twins.routed += 1;
++            if twins.routed.is_power_of_two() {
++                tracing::info!(
++                    from, to, routes = twins.routed,
++                    shape = format_args!("{}x{} f{}", shape.0, shape.1, shape.2),
++                    view0 = format_args!("{:#x}", a.2), view1 = format_args!("{:#x}", b.2),
++                    "TwinPort views: ping-pong history routed to each view (TWINPORT_ROUTE_PAIRS)"
++                );
++            }
++        }
++    }
++    twins.wrote.retain(|key, _| seen.contains(key));
 +    let dead: Vec<usize> = twins.by_host.keys().copied().filter(|k| !seen.contains(k)).collect();
 +    for key in dead {
 +        let t = twins.by_host.remove(&key).expect("present");
@@ -5635,10 +5820,41 @@ index 0000000..0ec7f15
 +            restores = swap.restores.len(),
 +            twins_mb = twins.bytes >> 20,
 +            refused = twins.refused,
++            compute_ahead = COMPUTE_AHEAD.load(Ordering::Relaxed),
 +            "TwinPort views: state swap (R1b), each view's screen-shaped textures kept apart"
 +        );
 +    }
 +    swap
++}
++
++/// The ping-pong pairs routed by default: the auto exposure (`PS_CalculateExposure`,
++/// 1x1 f2) and the colour downsample it reads (`ColorDownsampleCS`, 2x2 f2). Shared,
++/// they gave both views one exposure: one player turning darkened the other's picture.
++const DEFAULT_ROUTED: &str = "1x1f2,2x2f2";
++
++/// Frames of each view in a row a member must show its pattern before routing.
++const ROUTE_STREAK: u32 = 4;
++
++/// Shapes whose ping-pong pairs are routed per view (`TWINPORT_ROUTE_PAIRS`,
++/// `WxHfN` comma separated; they must be twinned too, `TWINPORT_SWAP_EXTRA`
++/// for any not screen-shaped).
++fn route_shape(desc: &D3D12_RESOURCE_DESC) -> bool {
++    static LIST: OnceLock<Vec<(u64, u32, i32)>> = OnceLock::new();
++    LIST.get_or_init(|| {
++        let list: Vec<_> = std::env::var("TWINPORT_ROUTE_PAIRS")
++            .unwrap_or_else(|_| DEFAULT_ROUTED.to_owned())
++            .split(',')
++            .filter_map(|e| {
++                let (w, rest) = e.trim().split_once('x')?;
++                let (h, f) = rest.split_once('f')?;
++                Some((w.parse().ok()?, h.parse().ok()?, f.parse().ok()?))
++            })
++            .collect();
++        tracing::info!(?list, "TwinPort views: ping-pong pairs routed per view (TWINPORT_ROUTE_PAIRS)");
++        list
++    })
++    .iter()
++    .any(|&(w, h, f)| desc.Width == w && desc.Height == h && desc.Format.0 == f && desc.DepthOrArraySize == 1)
 +}
 +
 +/// Whether a written texture is shaped like the screen (one 2D picture in
@@ -6437,7 +6653,7 @@ index 0000000..0ec7f15
 +    }
 +}
 diff --git a/crates/larp-gpu/src/dlss.rs b/crates/larp-gpu/src/dlss.rs
-index 0b3dfca..cecb433 100644
+index 0b3dfca..71cd383 100644
 --- a/crates/larp-gpu/src/dlss.rs
 +++ b/crates/larp-gpu/src/dlss.rs
 @@ -1004,6 +1004,10 @@ struct Context {
@@ -6482,12 +6698,14 @@ index 0b3dfca..cecb433 100644
              let Some(feature) = feature else {
                  if made {
                      state.after_foreign(list);
-@@ -2116,11 +2128,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+@@ -2116,11 +2128,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
              };
              let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
              crate::cardzones::own(list, "layer: DLSS upscale");
 -            let sr_reset = reset || crate::rr::switching(false);
-+            let sr_reset = reset || crate::rr::switching(false) || crate::coopview::history_reset();
++            let title_reset = crate::coopview::title_reset(second, reset);
++            crate::dlssfg::probe_record(u8::from(second), view_dispatch);
++            let sr_reset = title_reset || crate::rr::switching(false) || crate::coopview::history_reset();
              let sr_reactive = bias_mask::for_dispatch(false, reactive, None);
              let result = {
                  let _held = lock();
@@ -6496,6 +6714,30 @@ index 0b3dfca..cecb433 100644
                      set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, reset);
                      map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", sr_reactive.unwrap_or(std::ptr::null_mut()));
                      // SAFETY: an open host list, a live feature and its map.
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+index af0c54b..d05228e 100644
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -408,6 +408,19 @@ pub struct Camera {
+ }
+ 
+ static CAMERA_SOURCE: OnceLock<fn() -> Option<Camera>> = OnceLock::new();
++static RECORD_PROBE: OnceLock<fn(u8, u64)> = OnceLock::new();
++
++/// TwinPort Labs: what dumps the title's viewport record at each upscaler
++/// dispatch (view, dispatch of that view), on the recording thread.
++pub fn set_record_probe(probe: fn(u8, u64)) {
++    let _ = RECORD_PROBE.set(probe);
++}
++
++pub(crate) fn probe_record(view: u8, dispatch: u64) {
++    if let Some(probe) = RECORD_PROBE.get() {
++        probe(view, dispatch);
++    }
++}
+ 
+ /// Sets what reads the title's camera on the thread that records its
+ /// upscaler dispatch. Without one no frame is generated.
 diff --git a/crates/larp-gpu/src/frame.rs b/crates/larp-gpu/src/frame.rs
 index e0b3400..7c531f1 100644
 --- a/crates/larp-gpu/src/frame.rs
@@ -6509,7 +6751,7 @@ index e0b3400..7c531f1 100644
              // SAFETY: checked non-null; the title passes its token.
              unsafe { token.write(frame) };
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index d61ae0e..ea39ed4 100644
+index d61ae0e..7d3143e 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -10861,6 +10861,115 @@ impl Host {
@@ -6656,17 +6898,27 @@ index d61ae0e..ea39ed4 100644
      }
  
      /// Waits until the thread that lands flights ([`relay_worker`]) has
-@@ -12954,6 +13069,9 @@ impl Host {
+@@ -12954,6 +13069,11 @@ impl Host {
          // (`crate::texevents`, the video planes): on the queue ahead of
          // every list of this submission.
          self.object_send(this_submission, prelude_sends.as_mut());
 +        if !own && queue == crate::queues::GRAPHICS {
 +            self.views_send(this_submission, prelude_sends.as_mut());
++        } else if !own && queue == crate::queues::COMPUTE {
++            crate::coopview::compute_submitted();
 +        }
          // The ranges shaders write are counted for it (with the relay).
          crate::shadow::preparing(this_submission);
          let started = std::time::Instant::now();
-@@ -17127,10 +17245,44 @@ struct Presenter {
+@@ -14509,6 +14629,7 @@ impl HostList {
+                 deferred.wrote.entry(resource as usize).or_insert_with(|| copy.clone());
+                 self.mark_dirty(DIRTY_WROTE);
+             }
++            copy.note_swap_write();
+             // Diagnostics: a GPU writer of a texture whose lock writes go
+             // into its host copy (`crate::texevents` `lock_written`).
+             #[cfg(feature = "diagnostics")]
+@@ -17127,10 +17248,44 @@ struct Presenter {
      /// present in the air, and the submission it last flew as (it is used
      /// again once that one has finished).
      ahead: Vec<(HostList, u64)>,
@@ -6711,7 +6963,7 @@ index d61ae0e..ea39ed4 100644
  /// The profiler's plots (`larp_tracy`), at each present: the frame's
  /// time and its share of counters, some of which the lines below take
  /// every second (`Second`) or every five (`Lines`, diagnostics builds).
-@@ -17283,6 +17435,7 @@ struct Meter {
+@@ -17283,6 +17438,7 @@ struct Meter {
      copy_stats_frames: u64,
      drawn: u64,
      logged: std::time::Instant,
@@ -6719,7 +6971,7 @@ index d61ae0e..ea39ed4 100644
      /// When the frame before was presented, and the times between
      /// presents since the last logged line, in microseconds
      /// ([`Meter::intervals_line`]).
-@@ -17305,6 +17458,7 @@ impl Meter {
+@@ -17305,6 +17461,7 @@ impl Meter {
              copy_stats_frames: 0,
              drawn: crate::draw::drawn(),
              logged: now,
@@ -6727,7 +6979,7 @@ index d61ae0e..ea39ed4 100644
              presented: None,
              intervals: Vec::new(),
              prep_copies: HitchCopies::default(),
-@@ -17411,6 +17565,7 @@ impl Meter {
+@@ -17411,6 +17568,7 @@ impl Meter {
          #[cfg(feature = "diagnostics")]
          crate::copystat::presented();
          self.frames += 1;
@@ -6735,7 +6987,7 @@ index d61ae0e..ea39ed4 100644
          #[cfg(feature = "diagnostics")]
          {
              self.copy_stats_frames += 1;
-@@ -17622,7 +17777,8 @@ impl Meter {
+@@ -17622,7 +17780,8 @@ impl Meter {
          if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
              self.logged = std::time::Instant::now();
              self.intervals_line();
@@ -6745,7 +6997,7 @@ index d61ae0e..ea39ed4 100644
              crate::reflex::line();
              #[cfg(feature = "diagnostics")]
              crate::descriptor::makings_line();
-@@ -17830,7 +17986,12 @@ impl Host {
+@@ -17830,7 +17989,12 @@ impl Host {
              .collect();
          // The scene plane sets the presentation size. Overlay planes, including
          // the Series S 4K UI, are sampled at that size when composed.
@@ -6759,7 +7011,7 @@ index d61ae0e..ea39ed4 100644
          if !over.is_empty() {
              static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
              if !ONCE.swap(true, Ordering::Relaxed) {
-@@ -17856,6 +18017,8 @@ impl Host {
+@@ -17856,6 +18020,8 @@ impl Host {
              };
          }
          let p = presenter.as_mut()?;
@@ -6768,7 +7020,7 @@ index d61ae0e..ea39ed4 100644
          // Issue #96: if the HWND was destroyed under the swap chain (session change, a close
          // that reached the title's own procedure), end the run instead of running on as a
          // headless zombie process; #267: through the title's ending, not `process::exit`.
-@@ -17926,7 +18089,8 @@ impl Host {
+@@ -17926,7 +18092,8 @@ impl Host {
          let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
          let xefg = crate::xefg::presents();
          let dlssfg_t0 = std::time::Instant::now();
@@ -6778,7 +7030,7 @@ index d61ae0e..ea39ed4 100644
          note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
          if dlssfg_presented {
              p.meter.frame(p.hwnd);
-@@ -17969,7 +18133,8 @@ impl Host {
+@@ -17969,7 +18136,8 @@ impl Host {
              crate::cardzones::layer(list, false, "layer: the present's copy");
              // The picture: the first plane, then the others over it. With
              // planes drawn, a saved frame is read from the picture.
@@ -6788,7 +7040,7 @@ index d61ae0e..ea39ed4 100644
              let mut state = D3D12_RESOURCE_STATE_PRESENT;
              let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                  list.ResourceBarrier(&[transition(&back, *state, next)]);
-@@ -17980,7 +18145,7 @@ impl Host {
+@@ -17980,7 +18148,7 @@ impl Host {
              // scene before `planes::record` and `overlay::record` composite the
              // HUD/UI unwarped on top.
              let sl_warped = crate::dlssfg::take_streamline_warped();
@@ -6797,7 +7049,7 @@ index d61ae0e..ea39ed4 100644
                  crate::dlssfg::take_for_framewarp().and_then(|fw_in| {
                      let mut work = crate::framewarp::WarpWork::default();
                      let target = crate::framewarp::record_warp(
-@@ -18008,12 +18173,25 @@ impl Host {
+@@ -18008,12 +18176,25 @@ impl Host {
                  unread.extend(from);
              }
              crate::barriers::record_textures(list, &read);
@@ -6825,7 +7077,17 @@ index d61ae0e..ea39ed4 100644
                      copy.hold(Box::new(inputs));
                  }
              }
-@@ -18108,6 +18286,106 @@ impl Host {
+@@ -18024,7 +18205,8 @@ impl Host {
+                 }
+             }
+ 
+-            let diagnostic_composed = diagnostic_capture && drawn && !crate::capture::scene_only();
++            // In split screen the saved frame is the window's picture (both halves), planes or not.
++            let diagnostic_composed = diagnostic_capture && (drawn || split.is_some()) && !crate::capture::scene_only();
+             let composed_capture = (diagnostic_composed || photo.is_some())
+                 .then(|| {
+                     to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+@@ -18108,6 +18290,106 @@ impl Host {
          }
      }
  
@@ -6932,7 +7194,7 @@ index d61ae0e..ea39ed4 100644
      /// Graphics queue timestamp frequency in Hz for GPU timing passes (`framewarp`).
      pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
          // SAFETY: live graphics command queue.
-@@ -18262,6 +18540,10 @@ impl Host {
+@@ -18262,6 +18544,10 @@ impl Host {
                  format,
                  copy,
                  ahead: Vec::new(),
@@ -7415,31 +7677,51 @@ index 6ea1872..8183221 100644
          let before = Instant::now();
          let slept_ok = match api {
 diff --git a/crates/larp-gpu/src/resource.rs b/crates/larp-gpu/src/resource.rs
-index 69ef251..7aca364 100644
+index 69ef251..622fbe3 100644
 --- a/crates/larp-gpu/src/resource.rs
 +++ b/crates/larp-gpu/src/resource.rs
-@@ -1561,6 +1561,20 @@ pub(crate) fn made_for_views(this: This) -> bool {
+@@ -1142,6 +1142,9 @@ pub(crate) struct HostTexture {
+     /// Its contents went up at one of the title's events (`crate::texevents`,
+     /// the video write-back) since it was made.
+     fed: std::sync::atomic::AtomicBool,
++    /// TwinPort: a list recorded it in a write state since the last view swap
++    /// (`crate::coopview::plan_swap`, its ping-pong routing).
++    swap_wrote: std::sync::atomic::AtomicBool,
+     /// Diagnostics: a list recorded it in a write state since its last
+     /// upload at a lock of a texture the host writes (`crate::texevents`
+     /// `lock_written`; set in `HostList::uses`).
+@@ -1561,6 +1564,22 @@ pub(crate) fn made_for_views(this: This) -> bool {
      !this.is_null() && resource(this).host.placed.load(std::sync::atomic::Ordering::Relaxed)
  }
  
 +/// TwinPort Labs: the host copies, made so far, of the title textures the
-+/// host writes that lie outside the alias pool (the pool's are taken into
-+/// use anew at each frame, discarded or cleared): what a view's state on
-+/// the card is made of (`crate::coopview::plan_swap`).
-+pub(crate) fn written_kept() -> Vec<std::sync::Arc<HostTexture>> {
-+    // Under the table's lock: a texture leaves it before it is freed.
++/// host writes: what a view's state on the card is made of
++/// (`crate::coopview::plan_swap`). The alias pool's are taken into use anew
++/// at each frame, discarded or cleared: kept apart only when asked for.
++/// For each: the title's object (the name the
++/// capture gives it), whether it lies in a title alias pool, and the copy.
++pub(crate) fn written_all() -> Vec<(usize, bool, std::sync::Arc<HostTexture>)> {
 +    let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
 +    targets
 +        .iter()
-+        .filter(|(at, _)| crate::regions::pool_at(**at as usize).is_none())
-+        .filter_map(|(_, &this)| host_copy_made(this as This))
++        .filter_map(|(at, &this)| {
++            host_copy_made(this as This).map(|h| (this, crate::regions::pool_at(*at as usize).is_some(), h))
++        })
 +        .collect()
 +}
 +
  /// Whether a texture described by `desc` takes its contents from title
  /// memory: one the host neither renders to nor writes (no target, depth or
  /// unordered access flag). Its host copy can be made again from that
-@@ -2017,6 +2031,11 @@ impl HostTexture {
+@@ -1989,6 +2008,7 @@ impl HostTexture {
+             flags: desc.Flags.0 as u32,
+             filled: false,
+             fed: std::sync::atomic::AtomicBool::new(false),
++            swap_wrote: std::sync::atomic::AtomicBool::new(false),
+             #[cfg(feature = "diagnostics")]
+             list_wrote: std::sync::atomic::AtomicBool::new(false),
+             casts: Box::default(),
+@@ -2017,6 +2037,11 @@ impl HostTexture {
          own
      }
  
@@ -7451,6 +7733,23 @@ index 69ef251..7aca364 100644
      /// The state it rests in, if it is a texture of the layer's own
      /// ([`HostTexture::rest`]).
      pub(crate) fn rest(&self) -> Option<u32> {
+@@ -2101,6 +2126,16 @@ impl HostTexture {
+         self.fed.swap(true, std::sync::atomic::Ordering::Relaxed)
+     }
+ 
++    /// TwinPort: a list records it in a write state ([`HostTexture::swap_wrote`]).
++    pub(crate) fn note_swap_write(&self) {
++        self.swap_wrote.store(true, std::sync::atomic::Ordering::Relaxed);
++    }
++
++    /// TwinPort: whether a list wrote it since the last ask.
++    pub(crate) fn take_swap_write(&self) -> bool {
++        self.swap_wrote.swap(false, std::sync::atomic::Ordering::Relaxed)
++    }
++
+     /// Diagnostics: a list records it in a write state ([`HostTexture::list_wrote`]).
+     #[cfg(feature = "diagnostics")]
+     pub(crate) fn note_list_write(&self) {
 diff --git a/crates/larp-gpu/src/rt.rs b/crates/larp-gpu/src/rt.rs
 index 0ac2369..f54700d 100644
 --- a/crates/larp-gpu/src/rt.rs
