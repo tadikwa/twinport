@@ -37,10 +37,12 @@ Invoke-WithInstallLock $target {
     foreach ($file in $build.PSObject.Properties) {
         Assert-Digest (Join-Path $game $file.Name) $file.Value
     }
-    foreach ($dll in Get-ChildItem -LiteralPath $game -Filter '*.dll' -File) {
-        if ($dll.Name -notin $build.PSObject.Properties.Name) {
-            throw "Unexpected game directory DLL: $($dll.Name)"
-        }
+    $extra = @(Get-ChildItem -LiteralPath $game -Filter '*.dll' -File | Where-Object Name -NotIn $build.PSObject.Properties.Name)
+    if ($extra) {
+        throw "Unexpected game directory DLL: $($extra.Name -join ', '). " +
+            "Co-op starts only with the original DLL files in the game folder: $game. " +
+            "These files come from something else (ReShade, a mod loader, an emulator or VODKA extracted there). " +
+            "Move them out of that folder, then click Play again."
     }
     $hashes = Get-Content -Raw -LiteralPath "$runner\hashes.json" | ConvertFrom-Json
     if ($portable) { Complete-CoopPayload $runner $reference $hashes }

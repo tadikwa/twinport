@@ -19,7 +19,7 @@ Later 4PlayersCoop work by vyksav, adapted to TwinPort and VODKA 0.7.7 on 2026-1
 | Analog walk pace, secondary driving (brake/handbrake, smoothed steering) | v2.0.1, [`aeac5bf`](https://github.com/vyksav/4PlayersCoop/commit/aeac5bf73f25811e9deec6131876e6d7fbb3459e) |
 | Boarding: a seat in player 1's car first, entry into a parked locked car | v2.0.2, [`8cfa50f`](https://github.com/vyksav/4PlayersCoop/commit/8cfa50f05857b5d8e1fd767b143ea7814d059886) |
 | Passenger button held until released (runner) | v2.0.0, [`30fda1f`](https://github.com/vyksav/4PlayersCoop/commit/30fda1f575b30a470897049ab1ae5d254557717c) |
-| Exclusive driver for player 2, opt-in | v2.0.0, [`30fda1f`](https://github.com/vyksav/4PlayersCoop/commit/30fda1f575b30a470897049ab1ae5d254557717c) |
+| Exclusive driver for player 2 | v2.0.0, [`30fda1f`](https://github.com/vyksav/4PlayersCoop/commit/30fda1f575b30a470897049ab1ae5d254557717c) |
 | Co-op ABI 1.8 `native_call_succeeded`, creation confirmed by the pinned task result | v1.1.0, [`99a2173`](https://github.com/vyksav/4PlayersCoop/commit/99a21739b0e05092b1ca8af618d4cf265995252b), [`dafc4e5`](https://github.com/vyksav/4PlayersCoop/commit/dafc4e5d02ecffde3e224f3ee7e650a9864906a9) |
 | Creation in formation | v2.0.0, [`6ff9b84`](https://github.com/vyksav/4PlayersCoop/commit/6ff9b8472c1631351b2b2ba67315fd577cfe8859) |
 | Player removal in a valid script context, NPC handback | v1.1.0, [`3d15b20`](https://github.com/vyksav/4PlayersCoop/commit/3d15b204a5abd9d1910706208d2ba8e9ce5a5858), [`bce0729`](https://github.com/vyksav/4PlayersCoop/commit/bce07296700f4f124a05a1db281c45898165249d) |

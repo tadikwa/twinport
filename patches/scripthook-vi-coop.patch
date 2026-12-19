@@ -1,96 +1,96 @@
-diff --git a/src/games/gta6/gta6_profile.cpp b/src/games/gta6/gta6_profile.cpp
---- a/src/games/gta6/gta6_profile.cpp
-+++ b/src/games/gta6/gta6_profile.cpp
-@@ -37,6 +37,10 @@
- // Engine functions are bound by signature through core/engine_call.h; RAGE
- // handlers will join them once the VM's native dispatch is found.
- #include "core/engine_call.h"
-+#include "coop_camera_view.h"
-+#include <cmath>
-+#include <cstddef>
-+#include <cstring>
- #include "core/game_profile.h"
- #include "core/log.h"
- #include "core/pattern.h"
-@@ -1035,6 +1039,7 @@ std::uint64_t NowUs() {
- // thread if the menu was opened on another worker. Keep regular menu ticks alive.
- constexpr std::uint32_t kMainStory = 0x5B5EEFFEu;
- std::atomic<bool> g_wantStoryTick{false};
-+std::atomic<std::uint64_t> g_wantStoryUntilUs{0};
- 
- bool IsMainStoryTick() {
-     __try {
-@@ -1044,6 +1049,8 @@ bool IsMainStoryTick() {
-     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
- }
- 
-+#include "coop_camera_bridge.inl"
-+
- bool IsStoryObject(std::uintptr_t object, std::uint32_t program, std::uint32_t typeIndex) {
-     if (!object) return false;
-     const auto type = *reinterpret_cast<const std::uintptr_t*>(object);
-@@ -1090,9 +1097,12 @@ void TickAfterScriptCall() {
-     static std::atomic_flag busy = ATOMIC_FLAG_INIT;
-     if (busy.test_and_set(std::memory_order_acquire)) return;
-     struct Release { ~Release() { busy.clear(std::memory_order_release); } } release;
--    const bool storyTick = g_wantStoryTick.load(std::memory_order_relaxed) && IsMainStoryTick() &&
--                           g_wantStoryTick.exchange(false, std::memory_order_relaxed);
--    if (!g_vi.gate.Allow(GetCurrentThreadId(), NowUs()) && !storyTick) return;
-+    const std::uint64_t nowUs = NowUs();
-+    const bool storyTick = IsMainStoryTick() &&
-+                           ((g_wantStoryTick.load(std::memory_order_relaxed) &&
-+                             g_wantStoryTick.exchange(false, std::memory_order_relaxed)) ||
-+                            nowUs < g_wantStoryUntilUs.load(std::memory_order_relaxed));
-+    if (!g_vi.gate.Allow(GetCurrentThreadId(), nowUs) && !storyTick) return;
-     std::uint64_t n = ticks.fetch_add(1, std::memory_order_relaxed);
-     if (n == 0) SHVI_LOG("gta6: first tick (after script_call, thread %lu)", GetCurrentThreadId());
-     // T1.4 runtime check: script_call rate per tick (async continuations resume through it).
-@@ -1269,6 +1279,7 @@ public:
-         return true;
-     }
-     void RemoveTick() override {
-+        coop_camera::Disable();
-         if (g_link.target) MH_DisableHook(g_link.target);
-         if (g_call.target) MH_DisableHook(g_call.target);
-         g_vi.tick = nullptr;
-@@ -1341,6 +1352,9 @@ public:
-         if (logged.fetch_add(1) < 16)
-             SHVI_LOG("gta6: script_function_call program 0x%08X (%p) offset 0x%X argc %u retc %u on thread %p", program,
-                      reinterpret_cast<void*>(prog), offset, argc, retc, t_tickThread);
-+        if (!IsMainStoryTick()) {
-+            g_wantStoryUntilUs.store(NowUs() + 3000000ull, std::memory_order_relaxed);
-+        }
-         int heap = -2;
-         if (g_heaps.imageBase) {
-             HeapProbe hp{};
-@@ -1488,6 +1502,7 @@ private:
-         };
-         NativeBindReport rep = BindNativeTable(t, build_, exe.image.begin, exe.image.size, readId, engine_);
-         if (build_ == 1794606036u && g_call.original) {
-+            coop_camera::Bind(engine_, exe.image.begin, exe.image.size);
-             engine_.Bind<std::uint64_t()>(EngineHash("VI_GET_JASON_VEHICLE_SERVICE"), &JasonVehicleService);
-             engine_.Bind<std::uint32_t(std::uintptr_t)>(EngineHash("VI_GET_JASON_VEHICLE_ITEM_SERIAL"), &JasonVehicleItemSerial);
-         }
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 423ea1c..844507c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -245,6 +245,6 @@ endif()
+ add_executable(shvi_overlay_warp tests/overlay/warp_test.cpp)
+ target_link_libraries(shvi_overlay_warp PRIVATE shvi_overlay)
+ add_test(NAME overlay_warp_early COMMAND shvi_overlay_warp early)
+-foreach(mode late fp16 fault drawfault closefault disable stale recreate)
++foreach(mode idle late fp16 fault drawfault closefault disable stale recreate)
+   add_test(NAME overlay_warp_${mode} COMMAND shvi_overlay_warp ${mode})
+ endforeach()
 diff --git a/samples/trainer/trainer.hpp b/samples/trainer/trainer.hpp
+index 75f123f..192d509 100644
 --- a/samples/trainer/trainer.hpp
 +++ b/samples/trainer/trainer.hpp
-@@ -227,6 +227,7 @@ struct Settings {
+@@ -221,12 +221,18 @@ struct Settings {
+     bool allowExperimental = false;  // run features whose natives are not corroborated
+     int reapplyMs = 750;             // Hold::Interval period
+     bool showStatus = true;
++    bool strictPedSpawn = false;
++    std::uint64_t pedModelOverride = 0;
++    std::function<Vec3(Ref)> pedSpawnPosition;
+     bool pinTask = false;            // run-22 experiment, autorun step settings.pintask
+     bool runBlocked = false;         // run features marked blocked anyway: for tests and for retrying them in a run, not in the menu
+ };
  
  class Trainer {
  public:
 +    Ref ConfirmedSpawn() const { return confirmedSpawn_; }
++    bool SpawnPending() const { return watch_.active || retry_.active; }
++    bool SpawnUncertain() const { return spawnUncertain_; }
      using Exists = std::function<bool(const char*)>;
      using Clock = std::function<std::uint32_t()>;
  
-@@ -769,6 +770,7 @@ private:
+@@ -693,7 +699,7 @@ private:
+         char m[160];
+         std::snprintf(m, sizeof(m), "trainer: %s 0x%llX -> status %d, task 0x%llX", what, static_cast<unsigned long long>(model), rc, static_cast<unsigned long long>(task));
+         Log(m);
+-        if (rc == SHVI_OK && task) DumpTask(task, "at return");
++        if (!settings.strictPedSpawn && rc == SHVI_OK && task) DumpTask(task, "at return");
+     }
+     static void BumpWord(std::uint64_t at) { guarded::Bump16(static_cast<std::uintptr_t>(at)); }
+     static bool ReadWordsAt(std::uint64_t at, std::uint64_t* q, int n) {
+@@ -769,6 +775,8 @@ private:
          return guarded::Copy(out, static_cast<std::uintptr_t>(task) + 0x28, sizeof(Ref));
      }
      SpawnWatch watch_;
 +    Ref confirmedSpawn_{};
++    bool spawnUncertain_ = false;
      Ref lastSpawned_{};
      Ref lastCharacter_{};
      int CountModelNear(std::uint32_t kind, ModelKey model, const Vec3& pos, float radius) {
-@@ -845,6 +847,7 @@ private:
+@@ -814,7 +822,38 @@ private:
+             ++watch_.newLogged;
+         }
+     }
++    // 4PlayersCoop v1.1.0 (vyksav), adapted for TwinPort on 2026-12-18.
++    bool ReadPinnedSpawn(Ref& made, bool& terminal) const {
++        std::uint64_t words[7]{};
++        if (!watch_.pin || !ReadWordsAt(watch_.task, words, 7)) return false;
++        terminal = ((words[2] >> 16) & 0xFF) == 5;
++        made = Ref{words[5], words[6]};
++        return true;
++    }
++    void CheckPinnedPedSpawn() {
++        if (!watch_.active || !watch_.pin || retry_.active ||
++            static_cast<std::int32_t>(ctx_.nowMs - watch_.next) < 0) return;
++        watch_.next = ctx_.nowMs + 1000;
++        Ref made{};
++        bool terminal = false;
++        if (!ReadPinnedSpawn(made, terminal)) {
++            spawnUncertain_ = true;
++            return;
++        }
++        const bool exists = Valid(made) && A::DOES_ENTITY_EXIST(made);
++        if (Valid(made) && !shvi::api()->native_call_succeeded()) {
++            spawnUncertain_ = true;
++            return;
++        }
++        spawnUncertain_ = false;
++        if (exists) confirmedSpawn_ = lastSpawned_ = made;
++        if (exists || terminal) EndWatch();
++    }
+     void CheckSpawnWatch() {
++        if (settings.strictPedSpawn) {
++            CheckPinnedPedSpawn();
++            return;
++        }
+         LogNewEntities();
+         if (watch_.active && watch_.task && watch_.changes < 14) {  // every tick: log the task whenever it changes
+             std::uint64_t q[12] = {};
+@@ -845,6 +884,7 @@ private:
                            static_cast<unsigned long long>(made.lo), static_cast<unsigned long long>(made.hi), static_cast<unsigned long long>(mdl), at.x, at.y, at.z);
              Log(m);
              lastSpawned_ = made;
@@ -98,7 +98,56 @@ diff --git a/samples/trainer/trainer.hpp b/samples/trainer/trainer.hpp
              EndWatch();
              return;
          }
-@@ -905,13 +908,15 @@ private:
+@@ -869,7 +909,18 @@ private:
+     }
+     void SpawnPed(const Ctx& c, ModelKey model) {
+         if (!model) { Log("trainer: no model selected"); return; }
+-        Vec3 p = Ahead(c);
++        if (settings.strictPedSpawn) {
++            const auto* api = shvi::api();
++            if (!api || !SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded ||
++                spawnUncertain_ || (watch_.active && !retry_.active)) return;
++            confirmedSpawn_ = {};
++        }
++        const Vec3 p = settings.pedSpawnPosition ? settings.pedSpawnPosition(c.ped) : Ahead(c);
++        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
++            retry_.active = false;
++            EndWatch();
++            return;
++        }
+         StartSpawnWatch(SHVI_ENTITY_PED, model, p);
+         std::uint64_t a[13] = {};
+         a[0] = model;
+@@ -882,6 +933,28 @@ private:
+         int rc = callScript_(kNativeModule, kCreatePedWrapper, a, 13, &task, 1);
+         LogScriptCall("ped creation", model, rc, task);
+         watch_.task = rc == SHVI_OK ? task : 0;
++        if (settings.strictPedSpawn) {
++            if (!task && (rc == SHVI_E_NOT_READY || rc == SHVI_E_BLOCKED || rc == SHVI_E_UNSUPPORTED)) {
++                ScheduleRetry(true, model);
++                return;
++            }
++            PinWatchedTask();
++            Ref made{};
++            bool terminal = false;
++            if (ReadPinnedSpawn(made, terminal) && terminal && !Valid(made)) {
++                EndWatch();
++                ScheduleRetry(true, model);
++                return;
++            }
++            retry_.active = false;
++            if (!watch_.pin) {
++                watch_.task = 0;
++                spawnUncertain_ = true;
++                Log("trainer: missing pinned creation task; slot remains reserved");
++                EndWatch();
++            }
++            return;
++        }
+         if (FailedAtOnce(watch_.task)) { ScheduleRetry(true, model); return; }
+         retry_.active = false;
+         PinWatchedTask();
+@@ -905,13 +978,15 @@ private:
      Retry retry_;
      void ScheduleRetry(bool ped, ModelKey model) {
          if (!retry_.active || retry_.model != model || retry_.ped != ped) retry_ = Retry{true, ped, model, 0, 0};
@@ -117,7 +166,42 @@ diff --git a/samples/trainer/trainer.hpp b/samples/trainer/trainer.hpp
          watch_.task = 0;
          if (retry_.attempts == 1 || retry_.attempts % 10 == 0) {
              char m[128];
+@@ -1590,7 +1665,9 @@ private:
+             if (Valid(lastCharacter_)) A::_FORCE_DESPAWN_PERSCHAR(lastCharacter_);
+         });
+         { Feature& sf = Action(C::Spawn, "spawn.clone", "Spawn ped: same model as player", {"GET_ENTITY_MODEL", "GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR", "GET_ENTITY_HEADING"},
+-               [this](Ctx& c, Feature&) { SpawnPed(c, ModelOf(c.ped)); }); sf.scriptCall = true; sf.checked = kSpawnChecked; }
++               [this](Ctx& c, Feature&) {
++                   SpawnPed(c, settings.pedModelOverride ? settings.pedModelOverride : ModelOf(c.ped));
++               }); sf.scriptCall = true; sf.checked = kSpawnChecked; }
+         { Feature& sf = Action(C::Spawn, "spawn.object", "Spawn object: listed model", {"GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR"},
+                [this](Ctx& c, Feature&) { SpawnObject(c, SelectedModel()); }); sf.scriptCall = true; sf.checked = kSpawnChecked; }
+         { Feature& sf = Action(C::Spawn, "spawn.objectcopy", "Spawn object: same model as nearest", {"GET_ENTITY_MODEL", "GET_ENTITY_COORDS", "GET_ENTITY_FORWARD_VECTOR"},
+diff --git a/sdk/include/shvi/shvi.h b/sdk/include/shvi/shvi.h
+index 8624c01..1d7fb7d 100644
+--- a/sdk/include/shvi/shvi.h
++++ b/sdk/include/shvi/shvi.h
+@@ -59,7 +59,7 @@ extern "C" {
+ #endif
+ 
+ #define SHVI_ABI_MAJOR 1
+-#define SHVI_ABI_MINOR 7
++#define SHVI_ABI_MINOR 8
+ 
+ #define SHVI_OK               0
+ #define SHVI_E_INVALID_ARG   -1
+@@ -194,6 +194,9 @@ typedef struct shvi_api {
+        Check SHVI_API_HAS(api, script_object_pin). */
+     int       (*script_object_pin)(uint64_t object, uint64_t* pin);
+     int       (*script_object_unpin)(uint64_t pin);
++    /* Co-op ABI 1.8. Check immediately after native_call in the same
++       script callback. Success means dispatched, not accepted by the game. */
++    int       (*native_call_succeeded)(void);
+ } shvi_api;
+ 
+ /* Plugin entry points (exported by the plugin with these exact C names). */
 diff --git a/sdk/include/shvi/ui.hpp b/sdk/include/shvi/ui.hpp
+index 4f222af..3aaf599 100644
 --- a/sdk/include/shvi/ui.hpp
 +++ b/sdk/include/shvi/ui.hpp
 @@ -70,7 +70,8 @@ inline constexpr int Regular = 0, Bold = 1, Display = 2;
@@ -138,18 +222,137 @@ diff --git a/sdk/include/shvi/ui.hpp b/sdk/include/shvi/ui.hpp
          else if (ch >= 0xC0 || ch < 0x80) sum += 450;  // a UTF-8 lead byte or control: about one glyph
      }
      return static_cast<float>(sum) / 1000.0f * scale * st.textHeight / st.aspect;
+diff --git a/src/core/core_main.cpp b/src/core/core_main.cpp
+index 6c51a09..1410a70 100644
+--- a/src/core/core_main.cpp
++++ b/src/core/core_main.cpp
+@@ -212,7 +212,12 @@ void ApiNativePush64(std::uint64_t v) {
+     ++g->pushes;
+     g->invoker->Push64(v);
+ }
++// 4PlayersCoop v1.1.0 (vyksav), integrated into TwinPort on 2026-12-18.
++thread_local bool lastDispatchOk = false;
++int ApiNativeCallSucceeded() { return lastDispatchOk ? 1 : 0; }
++
+ std::uint64_t* ApiNativeCall() {
++    lastDispatchOk = false;
+     std::memset(g_zero, 0, sizeof(g_zero));
+     if (!g || !g->invoker) return g_zero;
+     if (!FiberScheduler::InScript() && !t_inTickCallback) {  // not on the game thread in a callback: refuse
+@@ -226,7 +231,9 @@ std::uint64_t* ApiNativeCall() {
+         // in a tick callback WAIT would stall the game thread: ignored (return instead)
+         return g_zero;
+     }
+-    return g->invoker->Call();
++    auto* result = g->invoker->Call();
++    lastDispatchOk = !g->invoker->LastCallFailed();
++    return result;
+ }
+ int ApiNativeExists(std::uint64_t hash) {
+     if (!g || !g->invoker) return 0;
+@@ -393,6 +400,7 @@ const shvi_api g_api = {
+     ApiNativeExists,                           // 1.5
+     ApiScriptFunctionCall,                     // 1.6
+     ApiScriptObjectPin, ApiScriptObjectUnpin,  // 1.7
++    ApiNativeCallSucceeded,                    // 1.8
+ };
+ 
+ // ------------------------------------------------------------------ startup
 diff --git a/src/core/overlay_d3d12.cpp b/src/core/overlay_d3d12.cpp
+index 7b96966..055ee58 100644
 --- a/src/core/overlay_d3d12.cpp
 +++ b/src/core/overlay_d3d12.cpp
-@@ -13,6 +13,7 @@
+@@ -12,7 +12,9 @@
+ #include <imgui_impl_dx12.h>
  #include <windows.h>
  
++#include <algorithm>
  #include <cfloat>
 +#include <cstdio>
  #include <cstring>
  #include <mutex>
  #include <string>
-@@ -389,6 +390,29 @@ void LoadFonts(Chain& c, ImGuiIO& io) {
+@@ -66,9 +68,11 @@ struct Chain {
+ 
+     // per-buffer state, rebuilt after a resize
+     bool built = false;
++    bool submittedSinceBuild = false;
+     UINT width = 0, height = 0, bufferCount = 0;
+     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+     std::vector<BufferState> buffers;
++    UINT nextFrameSlot = 0;  // advances with the ImGui DX12 frame counter
+     ID3D12DescriptorHeap* rtvHeap = nullptr;
+     UINT rtvSize = 0;
+     ID3D12GraphicsCommandList* list = nullptr;
+@@ -134,6 +138,49 @@ struct Global {
+     ULONGLONG generationSeenAt = 0;
+ };
+ Global* G = nullptr;
++
++// TwinPort measurement (TWINPORT_OVERLAY_STATS=1): overlay time on the present thread and
++// fence waits, logged every 1000 presents. Off = two branches per present.
++struct OverlayStats {
++    bool on = false;
++    double usPerTick = 0;
++    std::uint32_t hist[1000] = {};  // 20 us buckets, the last one is 20 ms and more
++    std::uint64_t n = 0, drawn = 0, waits = 0;
++    double sumUs = 0, maxUs = 0, waitUs = 0;
++};
++OverlayStats S;
++
++double StatsNowUs() {
++    LARGE_INTEGER t;
++    QueryPerformanceCounter(&t);
++    return static_cast<double>(t.QuadPart) * S.usPerTick;
++}
++
++std::uint32_t StatsPercentile(double q) {
++    const std::uint64_t want = static_cast<std::uint64_t>(q * static_cast<double>(S.n));
++    std::uint64_t seen = 0;
++    for (std::uint32_t k = 0; k < 1000; ++k)
++        if ((seen += S.hist[k]) > want) return k * 20;
++    return 20000;
++}
++
++void StatsAdd(double us, bool drew) {
++    ++S.n;
++    S.drawn += drew;
++    S.sumUs += us;
++    if (us > S.maxUs) S.maxUs = us;
++    ++S.hist[us >= 20000 ? 999 : static_cast<std::uint32_t>(us / 20)];
++    if (S.n < 1000) return;
++    SHVI_LOG("overlay stats: %llu presents, %llu drawn, avg %.0f us, p50 %u us, p99 %u us, max %.0f us, "
++             "fence waits %llu (%.0f us)",
++             static_cast<unsigned long long>(S.n), static_cast<unsigned long long>(S.drawn), S.sumUs / S.n,
++             StatsPercentile(0.50), StatsPercentile(0.99), S.maxUs, static_cast<unsigned long long>(S.waits),
++             S.waitUs);
++    const double usPerTick = S.usPerTick;
++    S = OverlayStats{};
++    S.on = true;
++    S.usPerTick = usPerTick;
++}
+ thread_local int t_depth = 0;  // >0 inside a hooked DXGI call: nested hooked calls pass straight through
+ // Late attach: the last DIRECT queue that executed on this thread since its last present
+ // (no reference: it is used, and cleared, by the present that follows on the same thread).
+@@ -193,7 +240,9 @@ D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* r, D3D12_RESOURCE_STATES from,
+ void WaitFence(Chain& c, UINT64 value) {
+     if (!c.fence || c.fence->GetCompletedValue() >= value) return;
+     c.fence->SetEventOnCompletion(value, c.event);
++    const double t0 = S.on ? StatsNowUs() : 0;
+     WaitForSingleObject(c.event, INFINITE);
++    if (S.on) ++S.waits, S.waitUs += StatsNowUs() - t0;
+ }
+ 
+ void WaitAll(Chain& c) { WaitFence(c, c.fenceLast); }
+@@ -213,6 +262,7 @@ void ReleaseBuffers(Chain& c) {
+         c.offscreenSrv = false;
+     }
+     c.built = false;
++    c.submittedSinceBuild = false;
+ }
+ 
+ void SrvAlloc(ImGui_ImplDX12_InitInfo* info, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu) {
+@@ -389,6 +439,29 @@ void LoadFonts(Chain& c, ImGuiIO& io) {
          ImFontConfig cfg;
          cfg.OversampleH = 2;
          c.fonts[i] = io.Fonts->AddFontFromFileTTF(path.c_str(), 0.0f, &cfg);
@@ -179,12 +382,162 @@ diff --git a/src/core/overlay_d3d12.cpp b/src/core/overlay_d3d12.cpp
      }
      if (!c.fonts[draw::kFontRegular]) c.fonts[draw::kFontRegular] = io.Fonts->AddFontDefaultVector();
      SHVI_LOG("overlay: fonts %s / %s / %s", c.fonts[0] ? "regular" : "-", c.fonts[1] ? "bold" : "-", c.fonts[2] ? "display" : "-");
+@@ -406,7 +479,9 @@ bool Build(Chain& c, const DXGI_SWAP_CHAIN_DESC1& d) {
+     D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, d.BufferCount};
+     if (FAILED(c.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&c.rtvHeap)))) return false;
+     c.rtvSize = c.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+-    c.buffers.resize(d.BufferCount);
++    // 4PlayersCoop v2.0.1 (vyksav), adapted for TwinPort on 2026-12-18.
++    const UINT ringSize = std::max<UINT>(d.BufferCount, 6u);
++    c.buffers.resize(ringSize);
+     for (auto& b : c.buffers) {
+         if (FAILED(c.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&b.alloc))))
+             return false;
+@@ -437,7 +512,7 @@ bool Build(Chain& c, const DXGI_SWAP_CHAIN_DESC1& d) {
+     if (composite && (!BuildCompositePipeline(c) || !BuildOffscreen(c))) return false;
+     DXGI_FORMAT rtvFormat = composite ? DXGI_FORMAT_R8G8B8A8_UNORM : d.Format;
+     ImGui::SetCurrentContext(c.imgui);
+-    if (c.backendInit && (c.backendFormat != rtvFormat || c.backendFrames != d.BufferCount)) {
++    if (c.backendInit && (c.backendFormat != rtvFormat || c.backendFrames != ringSize)) {
+         ImGui_ImplDX12_Shutdown();  // the GPU is idle: WaitAll ran before the rebuild
+         c.backendInit = false;
+     }
+@@ -445,7 +520,7 @@ bool Build(Chain& c, const DXGI_SWAP_CHAIN_DESC1& d) {
+         ImGui_ImplDX12_InitInfo info;
+         info.Device = c.device;
+         info.CommandQueue = c.queue;
+-        info.NumFramesInFlight = static_cast<int>(d.BufferCount);
++        info.NumFramesInFlight = static_cast<int>(ringSize);
+         info.RTVFormat = rtvFormat;
+         info.DSVFormat = DXGI_FORMAT_UNKNOWN;
+         info.UserData = &c;
+@@ -455,7 +530,8 @@ bool Build(Chain& c, const DXGI_SWAP_CHAIN_DESC1& d) {
+         if (!ImGui_ImplDX12_Init(&info)) return false;
+         c.backendInit = true;
+         c.backendFormat = rtvFormat;
+-        c.backendFrames = d.BufferCount;
++        c.backendFrames = ringSize;
++        c.nextFrameSlot = 0;
+     }
+     c.built = true;
+     return true;
+@@ -548,6 +624,12 @@ void DrawFrame(void* p) {
+         c.width = d.Width, c.height = d.Height, c.format = d.Format;
+         return;
+     }
++    // 4PlayersCoop v2.0.0 (vyksav), adapted for TwinPort on 2026-12-18.
++    a->frame = G->list ? G->list->Front() : nullptr;
++    if (c.built && c.submittedSinceBuild && !G->testPattern && !G->faultNextFrame &&
++        G->callbacks.empty() && (!a->frame || a->frame->empty())) {
++        return;
++    }
+     if (!c.built && !Build(c, d)) {
+         SHVI_LOG("overlay: building D3D12 state failed; overlay off");
+         G->disabled = true;
+@@ -556,11 +638,8 @@ void DrawFrame(void* p) {
+     }
+ 
+     UINT i = sc3->GetCurrentBackBufferIndex();
+-    if (i >= c.buffers.size()) {
+-        return;
+-    }
+-    BufferState& b = c.buffers[i];
+-    WaitFence(c, b.fenceValue);  // normally already complete
++    if (i >= c.bufferCount || !d.Width || !d.Height) return;
++    BufferState& b = c.buffers[c.nextFrameSlot % c.buffers.size()];
+     ID3D12Resource*& bb = a->bb;
+     if (FAILED(sc3->GetBuffer(i, IID_PPV_ARGS(&bb)))) {
+         return;
+@@ -572,8 +651,12 @@ void DrawFrame(void* p) {
+     D3D12_CPU_DESCRIPTOR_HANDLE rtv = c.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+     rtv.ptr += SIZE_T(i) * c.rtvSize;
+     c.device->CreateRenderTargetView(bb, nullptr, rtv);
+-    b.alloc->Reset();
+-    c.list->Reset(b.alloc, nullptr);
++    WaitFence(c, b.fenceValue);
++    if (FAILED(b.alloc->Reset()) || FAILED(c.list->Reset(b.alloc, nullptr))) {
++        SHVI_LOG("overlay: failed to reset the frame allocator or list; overlay off");
++        G->disabled = true;
++        return;
++    }
+     const bool composite = path == FormatPath::Composite;
+     D3D12_RESOURCE_BARRIER barriers[2] = {
+         Transition(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET),
+@@ -601,7 +684,6 @@ void DrawFrame(void* p) {
+     ImGui::NewFrame();
+     ImDrawList* dl = ImGui::GetBackgroundDrawList();
+     std::shared_ptr<const draw::Frame>& frame = a->frame;
+-    frame = G->list ? G->list->Front() : nullptr;
+     // Stale cut-off: ticks publish every frame, so a generation that stops moving means ticks stopped.
+     const ULONGLONG now = GetTickCount64();
+     const std::uint64_t gen = G->list ? G->list->Generation() : 0;
+@@ -649,8 +731,14 @@ void DrawFrame(void* p) {
+     }
+     ID3D12CommandList* lists[] = {c.list};
+     c.queue->ExecuteCommandLists(1, lists);
+-    c.queue->Signal(c.fence, ++c.fenceLast);
+-    b.fenceValue = c.fenceLast;
++    if (FAILED(c.queue->Signal(c.fence, c.fenceLast + 1))) {
++        SHVI_LOG("overlay: failed to signal the frame fence; overlay off");
++        G->disabled = true;
++        return;
++    }
++    b.fenceValue = ++c.fenceLast;
++    ++c.nextFrameSlot;
++    c.submittedSinceBuild = true;
+     ++G->frames;
+ }
+ 
+@@ -759,7 +847,11 @@ void OnPresent(IDXGISwapChain* sc, ID3D12CommandQueue* lastDirect) {
+     a.sc = sc;
+     DWORD code = 0;
+     void* addr = nullptr;
+-    if (!SehRun(&DrawFrame, &a, &code, &addr)) {
++    const double t0 = S.on ? StatsNowUs() : 0;
++    const std::uint64_t framesBefore = G->frames;
++    const bool ran = SehRun(&DrawFrame, &a, &code, &addr);
++    if (S.on) StatsAdd(StatsNowUs() - t0, G->frames != framesBefore);
++    if (!ran) {
+         G->disabled = true;
+         SHVI_LOG("overlay: fault 0x%08lX at %s on the present thread; overlay off for this session",
+                  static_cast<unsigned long>(code), ModuleRva(addr).c_str());
+@@ -971,6 +1063,14 @@ struct HookSpec {
+ bool InstallOnce(draw::DrawList* list) {
+     G = new Global;  // lives for the process: hooks may run until exit
+     G->list = list;
++    char statsEnv[4] = {};
++    if (GetEnvironmentVariableA("TWINPORT_OVERLAY_STATS", statsEnv, sizeof(statsEnv)) == 1 && statsEnv[0] == '1') {
++        LARGE_INTEGER f;
++        QueryPerformanceFrequency(&f);
++        S.usPerTick = 1e6 / static_cast<double>(f.QuadPart);
++        S.on = true;
++        SHVI_LOG("overlay: stats on (TWINPORT_OVERLAY_STATS=1)");
++    }
+     Targets t;
+     std::string err;
+     if (!FindTargets(&t, &err)) {
+diff --git a/src/engine/draw.cpp b/src/engine/draw.cpp
+index 6abccdb..86a4f3b 100644
+--- a/src/engine/draw.cpp
++++ b/src/engine/draw.cpp
+@@ -29,7 +29,8 @@ void DrawList::AddText(std::string_view text, float x, float y, float scale, std
+ }
+ 
+ void DrawList::Swap(Frame next) {
+-    auto f = std::make_shared<const Frame>(std::move(next));
++    static const auto empty = std::make_shared<const Frame>();
++    auto f = next.empty() ? empty : std::make_shared<const Frame>(std::move(next));
+     std::shared_ptr<const Frame> old;
+     {
+         std::lock_guard<std::mutex> lock(mu_);
 diff --git a/src/games/gta6/coop_camera_bridge.inl b/src/games/gta6/coop_camera_bridge.inl
 new file mode 100644
+index 0000000..b064a82
 --- /dev/null
 +++ b/src/games/gta6/coop_camera_bridge.inl
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,1910 @@
 +// Included by the ScriptHook VI GTA VI profile for build 1794606036.
++#include <tlhelp32.h>
 +namespace coop_camera {
 +constexpr std::uintptr_t kApplyViewRva = 0x874E80;
 +constexpr std::uintptr_t kPublishCallRva = 0x4A24896;
@@ -243,6 +596,22 @@ new file mode 100644
 +UpdatePlayerControlCam originalUpdatePlayerControlCam = nullptr;
 +std::uintptr_t imageBase = 0;
 +
++constexpr std::uintptr_t kReadSceneMatrixRva = 0x520BD90;
++constexpr std::uintptr_t kReadSceneProviderRva = 0x3150D80;
++constexpr std::uintptr_t kReadScenePositionRva = 0x4EC37C0;
++constexpr std::uintptr_t kAudioPositionReadReturnRva = 0x10DFC77;
++struct alignas(16) SceneMatrixReadback { float rows[4][4]; };
++using ReadSceneMatrix = void (*)(SceneMatrixReadback*);
++using ReadSceneProvider = bool (*)(const void*, const void*, SceneMatrixReadback*);
++ReadSceneMatrix originalReadSceneMatrix = nullptr;
++ReadSceneProvider originalReadSceneProvider = nullptr;
++using ReadScenePosition = void (*)(float*);
++ReadScenePosition originalReadScenePosition = nullptr;
++std::atomic<unsigned> audioPositionTraceLines{0};
++std::atomic<bool> traceSceneReadersInSplit{false};
++std::atomic<bool> traceSceneReaders{false};
++std::atomic<unsigned> sceneReaderTraceLines{0};
++
 +SRWLOCK viewLock = SRWLOCK_INIT;
 +CoopCameraView requestedView{};
 +bool hasRequestedView = false;
@@ -267,13 +636,20 @@ new file mode 100644
 +TickView tickView = nullptr;
 +CoopCameraView secondView{};
 +bool hasSecondView = false;
++extern bool sharedLodActive;
++void ClearSharedLodView(bool reset);
 +std::uint64_t secondOnFrame = 0;
 +std::uint32_t secondPeriod = 3;
 +std::atomic<bool> observedSecondView{false};
++float lodSecondCamera[3]{};  // labs LOD trace: P2's camera position, last published
++std::atomic<bool> lodSecondCameraSet{false};
 +// The update side's scene camera also takes the second pose on the ticks that render it: hair strands
 +// and other camera-dependent work are prepared from it, so without it view 2 shows view 1's hair LOD.
 +// TWINPORT_SCENE_CAMERA=first restores the Alpha 3 behaviour for comparison.
 +bool sceneCameraSecond = true;
++bool audioCameraTrace = false;
++std::atomic<unsigned> audioCameraLines{0};
++LARGE_INTEGER audioCameraQpcFrequency{};
 +std::uint64_t sceneSecondFrame = 0;
 +std::atomic<bool> observedSceneMatch{false}, observedSceneMiss{false};
 +
@@ -300,6 +676,11 @@ new file mode 100644
 +};
 +LastCamera lastCamera[2]{};
 +bool viewHistoryKnown = false;
++thread_local int decorBuildThreadView = -1;
++bool discoverDecorPlayers = false;
++void BeginDecorDiscovery(std::uint64_t frame, int view);
++void EndDecorDiscovery();
++std::int32_t PublishLocalPed(std::uint64_t object);
 +thread_local int currentHistory = -1; // 0 first view, 1 second, -1 no alternation
 +// Diagnostic switch (VI_COOP_VIEW_HISTORY): 0 each view keeps its camera,
 +// 1 one shared camera (the title's own behaviour), 2 a camera cut every frame.
@@ -373,8 +754,12 @@ new file mode 100644
 +        secondView = *view;
 +        secondPeriod = static_cast<std::uint32_t>(period);
 +        secondOnFrame = gameplayFrame;
++        for (int n = 0; n < 3; ++n) lodSecondCamera[n] = view->pose[3][n];  // labs LOD trace
++        lodSecondCameraSet.store(true, std::memory_order_relaxed);
 +    }
 +    hasSecondView = view != nullptr;
++    if (!view) PublishLocalPed(0);
++    if (!view && sharedLodActive) ClearSharedLodView(true);
 +    ReleaseSRWLockExclusive(&viewLock);
 +    return SHVI_OK;
 +}
@@ -383,6 +768,127 @@ new file mode 100644
 +    std::memcpy(pose.axes, view.pose, sizeof(pose.axes));
 +    const auto& position = view.pose[3];
 +    pose.position = gta6::ecs::Encode({position[0], position[1], position[2]});
++}
++
++// Beta 3, split-screen LOD. The engine measures every entity's LOD distance from one origin, the camera
++// published on that tick, so in split each entity's request alternated between P1's and P2's distance
++// (trace: Jason at 2 m, then 87 m, every other tick). Each tick records both players' cameras; the bounds
++// distance of the main LOD query then takes the nearer one (same metric, same factor). Thresholds,
++// hysteresis and the ECS commit stay native. TWINPORT_LOD_MIN=0 turns it off.
++SRWLOCK lodCameraLock = SRWLOCK_INIT;
++float lodCamera[2][3]{};
++std::uint64_t lodCameraFrame[2]{}, lodLatestFrame = 0;
++constexpr std::uint64_t kLodCameraMaxAge = 8;
++
++void RecordLodCameras(std::uint64_t frame, const float* first, const float* second) {
++    AcquireSRWLockExclusive(&lodCameraLock);
++    lodLatestFrame = frame;
++    const float* sources[2]{first, second};
++    for (int n = 0; n < 2; ++n) {
++        if (!sources[n]) continue;
++        std::memcpy(lodCamera[n], sources[n], sizeof(lodCamera[n]));
++        lodCameraFrame[n] = frame;
++    }
++    ReleaseSRWLockExclusive(&lodCameraLock);
++}
++
++// Beta 3, split-screen LOD of the scene's entities (characters included). 0x7A340 measures each entity
++// from the render camera block 0x9A62E00, which PrepareScene fills for the view of the tick, and derives
++// its distance, screen size and detail level. In split the block alternates between P1's and P2's camera,
++// so the far view lowered the detail the near view needs. Each view's block is kept after PrepareScene;
++// an entity nearer to the other view's camera is measured from that block. TWINPORT_LOD_NEAR=0 turns it off.
++constexpr std::uintptr_t kCameraBlockRva = 0x9A62E00;
++constexpr std::size_t kCameraBlockSize = 0x180;
++struct alignas(16) CameraBlock { std::uint8_t bytes[kCameraBlockSize]; };
++SRWLOCK viewCameraLock = SRWLOCK_INIT;
++CameraBlock viewCamera[2]{};
++std::uint64_t viewCameraFrame[2]{};
++std::atomic<std::uint64_t> latestBuiltFrame{0};
++int currentSplitView = -1;  // the frame-building thread's view while split is on, else -1
++bool entityLodEnabled = false, keepViewCameras = false;
++bool sharedLodActive = false;
++#include "coop_shared_lod.inl"
++
++void (*pedLodProbe)(int view) = nullptr;  // labs trace, set when the LOD trace is on
++
++void KeepViewCamera() {
++    if (pedLodProbe) pedLodProbe(currentSplitView);
++    if (currentSplitView < 0 || !keepViewCameras) return;
++    AcquireSRWLockExclusive(&viewCameraLock);
++    std::memcpy(&viewCamera[currentSplitView], reinterpret_cast<const void*>(imageBase + kCameraBlockRva),
++                kCameraBlockSize);
++    viewCameraFrame[currentSplitView] = latestBuiltFrame.load(std::memory_order_relaxed);
++    ReleaseSRWLockExclusive(&viewCameraLock);
++}
++
++// The scene publisher is observed here; these samples are not listener data.
++void TraceAudioSceneCamera(std::uint64_t frame, const EngineCameraPose& p1, const EngineCameraPose& published,
++                           const EngineCameraPose& p2, bool second) {
++    if (!audioCameraTrace || audioCameraLines.fetch_add(1, std::memory_order_relaxed) >= 1800) return;
++    LARGE_INTEGER qpc{};
++    QueryPerformanceCounter(&qpc);
++    const auto a = gta6::ecs::Decode(p1.position);
++    const auto b = gta6::ecs::Decode(published.position);
++    const auto c = gta6::ecs::Decode(p2.position);
++    SHVI_LOG("coop audio camera: f=%llu qpc=%lld ms=%llu tid=%lu scene=P%d "
++             "p1=(%.3f %.3f %.3f) p1_axis1=(%.4f %.4f %.4f) p1_axis2=(%.4f %.4f %.4f) "
++             "published=(%.3f %.3f %.3f) axis1=(%.4f %.4f %.4f) axis2=(%.4f %.4f %.4f) "
++             "p2=(%.3f %.3f %.3f) p2_axis1=(%.4f %.4f %.4f) p2_axis2=(%.4f %.4f %.4f)",
++             static_cast<unsigned long long>(frame), static_cast<long long>(qpc.QuadPart),
++             static_cast<unsigned long long>(GetTickCount64()), GetCurrentThreadId(), second ? 2 : 1,
++             a.x, a.y, a.z, p1.axes[1][0], p1.axes[1][1], p1.axes[1][2], p1.axes[2][0], p1.axes[2][1], p1.axes[2][2],
++             b.x, b.y, b.z, published.axes[1][0], published.axes[1][1], published.axes[1][2],
++             published.axes[2][0], published.axes[2][1], published.axes[2][2],
++             c.x, c.y, c.z, p2.axes[1][0], p2.axes[1][1], p2.axes[1][2],
++             p2.axes[2][0], p2.axes[2][1], p2.axes[2][2]);
++}
++
++// Readback format: these two native getters decode the packed final row to
++// floating point. The caller and QPC distinguish consumers of the shared pose.
++void LogSceneReader(std::uintptr_t reader, std::uintptr_t caller, const SceneMatrixReadback* out) {
++    if (!out || !traceSceneReadersInSplit.load(std::memory_order_relaxed)) return;
++    if (sceneReaderTraceLines.load(std::memory_order_relaxed) >= 4096) return;
++    const auto frame = latestBuiltFrame.load(std::memory_order_relaxed);
++    struct Sample { std::uintptr_t reader, caller; std::uint64_t frame; };
++    thread_local Sample samples[64]{};
++    auto& sample = samples[((caller >> 4) ^ (caller >> 11) ^ reader) & 63];
++    if (sample.reader == reader && sample.caller == caller && sample.frame == frame) return;
++    sample = {reader, caller, frame};
++    if (sceneReaderTraceLines.fetch_add(1, std::memory_order_relaxed) >= 4096) return;
++    LARGE_INTEGER qpc{};
++    QueryPerformanceCounter(&qpc);
++    const auto& up = out->rows[1];
++    const auto& backward = out->rows[2];
++    const auto& position = out->rows[3];
++    SHVI_LOG("coop scene read: getter=%llX caller=%llX built_f=%llu qpc=%lld tid=%lu "
++             "pos=(%.4f,%.4f,%.4f) up=(%.4f,%.4f,%.4f) back=(%.4f,%.4f,%.4f)",
++             static_cast<unsigned long long>(reader), static_cast<unsigned long long>(caller - imageBase),
++             static_cast<unsigned long long>(frame), static_cast<long long>(qpc.QuadPart), GetCurrentThreadId(),
++             position[0], position[1], position[2], up[0], up[1], up[2],
++             backward[0], backward[1], backward[2]);
++}
++
++void TraceSceneMatrixRead(SceneMatrixReadback* out) {
++    originalReadSceneMatrix(out);
++    LogSceneReader(kReadSceneMatrixRva, reinterpret_cast<std::uintptr_t>(_ReturnAddress()), out);
++}
++
++bool TraceSceneProviderRead(const void* provider, const void* input, SceneMatrixReadback* out) {
++    const bool success = originalReadSceneProvider(provider, input, out);
++    if (success) LogSceneReader(kReadSceneProviderRva, reinterpret_cast<std::uintptr_t>(_ReturnAddress()), out);
++    return success;
++}
++
++void TraceAudioPositionRead(float* out) {
++    originalReadScenePosition(out);
++    if (!out || reinterpret_cast<std::uintptr_t>(_ReturnAddress()) != imageBase + kAudioPositionReadReturnRva ||
++        !traceSceneReadersInSplit.load(std::memory_order_relaxed) ||
++        audioPositionTraceLines.fetch_add(1, std::memory_order_relaxed) >= 1024) return;
++    LARGE_INTEGER qpc{};
++    QueryPerformanceCounter(&qpc);
++    SHVI_LOG("coop scene read position: getter=4EC37C0 caller=10DFC77 built_f=%llu qpc=%lld tid=%lu "
++             "pos=(%.4f,%.4f,%.4f)", static_cast<unsigned long long>(latestBuiltFrame.load(std::memory_order_relaxed)),
++             static_cast<long long>(qpc.QuadPart), GetCurrentThreadId(), out[0], out[1], out[2]);
 +}
 +
 +void PublishGameplaySceneCamera(const EngineCameraInput* input) {
@@ -397,20 +903,35 @@ new file mode 100644
 +    const bool haveView = hasRequestedView;
 +    const auto requestGeneration = generation;
 +    if (haveView) view = requestedView;
-+    const bool secondNext = !haveView && sceneCameraSecond && hasSecondView && tickView &&
-+                            (gameplayFrame + 1) % secondPeriod == 0;
-+    if (secondNext) view = secondView;
++    const bool split = !haveView && hasSecondView && tickView;
++    float secondCamera[3]{};
++    if (split) std::memcpy(secondCamera, secondView.pose[3], sizeof(secondCamera));
++    const bool secondNext = split && sceneCameraSecond && (gameplayFrame + 1) % secondPeriod == 0;
++    if (secondNext || (split && audioCameraTrace)) view = secondView;
 +    const auto nextFrame = gameplayFrame + 1;
 +    ReleaseSRWLockShared(&viewLock);
++    if (traceSceneReaders.load(std::memory_order_relaxed))
++        traceSceneReadersInSplit.store(split, std::memory_order_relaxed);
++    {   // every tick, so the recorded cameras go stale as soon as the split ends
++        const auto own = gta6::ecs::Decode(input->pose.position);
++        const float first[3]{own.x, own.y, own.z};
++        RecordLodCameras(nextFrame, split && !secondNext ? first : nullptr, split ? secondCamera : nullptr);
++    }
 +    if (secondNext) {
 +        EngineCameraInput adjusted = *input;
 +        SetPose(adjusted.pose, view);
 +        adjusted.fovDegrees = view.fovDegrees;
++        TraceAudioSceneCamera(nextFrame, input->pose, adjusted.pose, adjusted.pose, true);
 +        originalPublishSceneCamera(&adjusted);
 +        sceneSecondFrame = nextFrame;
 +        return;
 +    }
 +    if (!haveView) {
++        if (split && audioCameraTrace) {
++            EngineCameraPose secondPose{};
++            SetPose(secondPose, view);
++            TraceAudioSceneCamera(nextFrame, input->pose, input->pose, secondPose, false);
++        }
 +        originalPublishSceneCamera(input);
 +        return;
 +    }
@@ -466,7 +987,47 @@ new file mode 100644
 +    *reinterpret_cast<float*>(bytes + 0x7C) = pitch;
 +}
 +
++// Labs (Beta 3): the title's streaming pool, read only (RVAs of the 0.7.7 build, from the runner's
++// pager table): g_mem_stream_pool_used, _budget, _starved, the peak, ten category budgets.
++void LogStreamPool() {
++    static std::uint32_t calls = 0;
++    static int lines = 0;
++    const auto at = [](std::uintptr_t rva) { return *reinterpret_cast<const volatile std::uint64_t*>(imageBase + rva); };
++    const double mb = 1.0 / (1 << 20);
++    // TWINPORT_STREAM_SCALE (labs): raise the ten category targets once, inside the native pool.
++    static const bool scaled = [&] {
++        char value[16]{};
++        const DWORD n = GetEnvironmentVariableA("TWINPORT_STREAM_SCALE", value, sizeof(value));
++        const double k = n && n < sizeof(value) ? std::atof(value) : 0.0;
++        if (!(k > 1.0 && k <= 3.0)) return false;
++        const std::uint64_t pool = at(0x9C3E060);
++        std::uint64_t sum = 0;
++        for (int i = 0; i < 10; ++i) sum += at(0x98D26E0 + i * 8);
++        if (!pool || !sum) return false;
++        const double room = static_cast<double>(pool) * 0.9 / static_cast<double>(sum);
++        const double use = k < room ? k : room;
++        for (int i = 0; i < 10; ++i) {
++            auto* c = reinterpret_cast<volatile std::uint64_t*>(imageBase + 0x98D26E0 + i * 8);
++            *c = static_cast<std::uint64_t>(static_cast<double>(*c) * use) & ~0xFFFFull;
++        }
++        SHVI_LOG("coop camera: stream category targets scaled by %.2f (asked %.2f, pool %.0f MB, targets %.0f MB before)",
++                 use, k, pool * mb, sum * mb);
++        return true;
++    }();
++    (void)scaled;
++    if (++calls % 241 != 0 || lines >= 60) return;
++    ++lines;
++    const auto starved = *reinterpret_cast<const volatile std::uint8_t*>(imageBase + 0x98D26D0);
++    char cats[160]{};
++    int n = 0;
++    for (int i = 0; i < 10 && n < static_cast<int>(sizeof(cats)) - 12; ++i)
++        n += std::snprintf(cats + n, sizeof(cats) - n, " %.0f", at(0x98D26E0 + i * 8) * mb);
++    SHVI_LOG("coop camera: stream pool used %.1f MB budget %.1f MB peak %.1f MB starved %u categories%s",
++             at(0x98D26D8) * mb, at(0x9C3E060) * mb, at(0x75DDB98) * mb, starved, cats);
++}
++
 +void BuildGameplayFrame() {
++    LogStreamPool();
 +    FrameView frame{};
 +    AcquireSRWLockExclusive(&viewLock);
 +    ++gameplayFrame;
@@ -474,6 +1035,7 @@ new file mode 100644
 +        ClearView();
 +    }
 +    const bool haveView = hasSceneView;
++    const auto builtFrame = gameplayFrame;
 +    if (haveView) frame = {sceneView, generation, gameplayFrame, false};
 +    if (hasSecondView && gameplayFrame - secondOnFrame > kMaxFramesWithoutRequest) hasSecondView = false;
 +    // The shared camera wins: the second view runs only with each player's own camera.
@@ -503,9 +1065,19 @@ new file mode 100644
 +    const int mode = historyMode.load(std::memory_order_relaxed);
 +    if (!secondOn || mode == 1) lastCamera[0].valid = lastCamera[1].valid = false;
 +    currentHistory = secondOn && viewHistoryKnown && mode != 1 ? (second ? 1 : 0) : -1;
++    const int previousSplitView = currentSplitView;
++    currentSplitView = secondOn ? (second ? 1 : 0) : -1;
++    const int previousDecorView = decorBuildThreadView;
++    decorBuildThreadView = currentSplitView;
++    latestBuiltFrame.store(builtFrame, std::memory_order_relaxed);
++    if (sharedLodActive) ClearSharedLodView(!secondOn);
++    if (discoverDecorPlayers) BeginDecorDiscovery(builtFrame, currentSplitView);
 +    originalBuildFrame();
++    if (discoverDecorPlayers) EndDecorDiscovery();
 +    currentFrame = previousFrame;
 +    currentHistory = previousHistory;
++    currentSplitView = previousSplitView;
++    decorBuildThreadView = previousDecorView;
 +}
 +
 +void ApplyWithViewHistory(void* owner, const EngineCameraInput* input) {
@@ -528,11 +1100,84 @@ new file mode 100644
 +    last.valid = (bytes[kLastFlagsOffset] & kLastValid) != std::byte{0};
 +}
 +
++// Labs (Beta 3): which centre the scene's `focus` carries, and a switch to give the
++// second view its own. TWINPORT_SCENE_FOCUS: unset = keep, "raw" = P2 world position
++// in lanes 0-2, "packed" = P2 position in the engine's packed form, "crossed" = each
++// frame gets the other view's centre (P1 frames P2's camera, P2 frames P1's), for a
++// decision the title takes one frame ahead.
++int SceneFocusMode() {
++    static const int mode = [] {
++        char value[16]{};
++        const DWORD n = GetEnvironmentVariableA("TWINPORT_SCENE_FOCUS", value, sizeof(value));
++        const int m = n && !std::strcmp(value, "raw")       ? 1
++                      : n && !std::strcmp(value, "packed")  ? 2
++                      : n && !std::strcmp(value, "crossed") ? 3
++                                                            : 0;
++        SHVI_LOG("coop camera: scene focus mode %d (0 keep, 1 raw, 2 packed, 3 crossed)", m);
++        return m;
++    }();
++    return mode;
++}
++
++void LogSceneFocus(bool second, const EngineCameraPose* pose, const RenderVector* focus, const float* view) {
++    static std::atomic<std::uint32_t> calls{0};
++    static std::atomic<int> lines{0};
++    if (calls.fetch_add(1, std::memory_order_relaxed) % 241 != 0 || lines.load() >= 24 || !pose || !focus) return;
++    ++lines;
++    const auto camera = gta6::ecs::Decode(pose->position);
++    std::int16_t sectors[2];
++    std::memcpy(sectors, &focus->lane[3], sizeof(sectors));
++    SHVI_LOG("coop camera: focus %s game camera (%.1f %.1f %.1f) view (%.1f %.1f %.1f) focus lanes (%.2f %.2f %.2f | %d %d)",
++             second ? "P2" : "P1", camera.x, camera.y, camera.z, view ? view[0] : 0.0f, view ? view[1] : 0.0f,
++             view ? view[2] : 0.0f, focus->lane[0], focus->lane[1], focus->lane[2], sectors[0], sectors[1]);
++}
++
++void PrepareGameplaySceneView(const EngineCameraPose*, float, float, const RenderVector*);
++
 +void PrepareGameplayScene(const EngineCameraPose* pose, float fov, float lensScale, const RenderVector* focus) {
-+    if (!currentFrame ||
-+        reinterpret_cast<std::uintptr_t>(_ReturnAddress()) != imageBase + kPrepareSceneCallRva + 5) {
++    if (reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == imageBase + kPrepareSceneCallRva + 5) {
++        PrepareGameplaySceneView(pose, fov, lensScale, focus);
++        KeepViewCamera();
++        if (sharedLodActive) SetSharedLodView(currentSplitView, latestBuiltFrame.load(std::memory_order_relaxed));
++        return;
++    }
++    originalPrepareScene(pose, fov, lensScale, focus);
++}
++
++void PrepareGameplaySceneView(const EngineCameraPose* pose, float fov, float lensScale, const RenderVector* focus) {
++    if (!currentFrame) {
++        RenderVector crossed{};
++        {
++            LogSceneFocus(false, pose, focus, nullptr);
++            if (focus && SceneFocusMode() == 3) {
++                AcquireSRWLockShared(&viewLock);
++                const bool on = hasSecondView;
++                const auto other = secondView;
++                ReleaseSRWLockShared(&viewLock);
++                if (on) {
++                    crossed = *focus;
++                    for (int n = 0; n < 3; ++n) crossed.lane[n] = other.pose[3][n];
++                    focus = &crossed;
++                }
++            }
++        }
 +        originalPrepareScene(pose, fov, lensScale, focus);
 +        return;
++    }
++    LogSceneFocus(currentFrame->second, pose, focus, currentFrame->view.pose[3]);
++    RenderVector ownFocus{};
++    const int focusMode = currentFrame->second && SceneFocusMode() != 3 ? SceneFocusMode() : 0;
++    if (focusMode && focus) {
++        const auto& p = currentFrame->view.pose[3];
++        ownFocus = *focus;
++        if (focusMode == 1) {
++            for (int n = 0; n < 3; ++n) ownFocus.lane[n] = p[n];
++        } else {
++            const auto packed = gta6::ecs::Encode({p[0], p[1], p[2]});
++            static_assert(sizeof(packed) == sizeof(ownFocus));
++            std::memcpy(&ownFocus, &packed, sizeof(ownFocus));
++        }
++        focus = &ownFocus;
 +    }
 +    EngineCameraPose adjusted{};
 +    SetPose(adjusted, currentFrame->view);
@@ -618,6 +1263,1054 @@ new file mode 100644
 +    ReleaseSRWLockExclusive(&viewLock);
 +}
 +
++// Diagnostics only, for one ECS generation. The original LOD query still
++// computes and publishes all results. The latest camera tick is a timestamp
++// for correlation, not an attribution of a worker's job to P1 or P2.
++constexpr std::uintptr_t kLodQueryRva = 0x51ECDE0;
++constexpr std::uintptr_t kLodQueryPrimaryCallRva = 0x3D43D7B;
++constexpr std::uintptr_t kLodQueryExtraCallRva = 0x3D43E95;
++constexpr std::uintptr_t kLodOriginRva = 0xAB56F80;
++constexpr std::uintptr_t kLodOriginModeRva = 0xAB56F74;
++constexpr std::uintptr_t kLodFocusModeRva = 0xAB56F20;
++constexpr std::uintptr_t kLodExtraOriginsRva = 0xAB56FA4;
++using LodQuery = bool (*)(std::uintptr_t, const RenderVector*, float, float*, void*, std::uint32_t*, std::uint8_t);
++LodQuery originalLodQuery = nullptr;
++std::uint32_t lodTraceEntity = 0;
++std::atomic<std::uint32_t> lodTraceLines{0};
++bool lodTraceInstalled = false;
++// TWINPORT_LOD_TRACE_ECS=player follows the player's CPed (global set by the profile), whatever its ECS id.
++std::uintptr_t playerPedGlobal = 0;
++bool lodTracePlayer = false;
++// Bursts of 64 consecutive queries every 5 s, so 4096 lines cover the whole walk away and back (about 5 min).
++std::atomic<std::uint64_t> lodTraceNextBurst{0};
++std::atomic<std::uint32_t> lodTraceInBurst{0};
++constexpr std::uint32_t kLodTraceLimit = 4096;
++std::atomic<std::uintptr_t> lodNear[32]{};
++std::atomic<std::uint32_t> lodNearestToPed{~0u};
++std::atomic<std::uint32_t> lodOriginP2{0}, lodOriginOther{0};
++
++constexpr std::uintptr_t kLodBoundsRva = 0x51ED0A0;
++using LodBounds = float (*)(std::uintptr_t, const RenderVector*);
++bool lodMinEnabled = false, lodTraceEnabled = false;
++std::atomic<std::uint32_t> lodMinApplied{0};
++
++// The main candidate of 0x51ECDE0 (extra_point = 0) is 0x51ED0A0(entity, origin) / scale, appended to the
++// candidate list then kept in *best if smaller. Measured from the other player's camera too, the nearer
++// distance replaces that candidate and *best, as if the helper had returned it. Native when not split.
++bool NearestLodQuery(std::uintptr_t taggedEntity, const RenderVector* point, float scale, float* best,
++                     void* candidates, std::uint32_t* source, std::uint8_t extraPoint) {
++    std::uint32_t slot = 0;
++    if (candidates) std::memcpy(&slot, static_cast<const std::uint8_t*>(candidates) + 4, sizeof(slot));
++    const float before = *best;
++    const bool changed = originalLodQuery(taggedEntity, point, scale, best, candidates, source, extraPoint);
++    if (extraPoint || !candidates || !(scale > 0.0f) || !std::isfinite(scale)) return changed;
++
++    RenderVector origin{}, cameras[2]{};
++    AcquireSRWLockShared(&lodCameraLock);
++    const bool fresh = lodCameraFrame[0] && lodCameraFrame[1] &&
++                       lodLatestFrame - lodCameraFrame[0] <= kLodCameraMaxAge &&
++                       lodLatestFrame - lodCameraFrame[1] <= kLodCameraMaxAge;
++    for (int n = 0; fresh && n < 2; ++n) std::memcpy(cameras[n].lane, lodCamera[n], sizeof(lodCamera[n]));
++    ReleaseSRWLockShared(&lodCameraLock);
++    std::uint32_t count = 0;
++    std::memcpy(&count, static_cast<const std::uint8_t*>(candidates) + 4, sizeof(count));
++    if (!fresh || count <= slot) return changed;  // the engine appended no candidate for the main origin
++    std::memcpy(&origin, reinterpret_cast<const void*>(imageBase + kLodOriginRva), sizeof(origin));
++    for (auto& camera : cameras) camera.lane[3] = origin.lane[3];
++
++    const auto bounds = reinterpret_cast<LodBounds>(imageBase + kLodBoundsRva);
++    float nearest = INFINITY;
++    for (auto& camera : cameras) {
++        const float dx = camera.lane[0] - origin.lane[0], dy = camera.lane[1] - origin.lane[1],
++                    dz = camera.lane[2] - origin.lane[2];
++        if (dx * dx + dy * dy + dz * dz < 0.0625f) continue;  // the native origin, already measured
++        const float distance = bounds(taggedEntity, &camera) / scale;
++        if (distance < nearest) nearest = distance;
++    }
++    auto* entry = reinterpret_cast<float*>(static_cast<std::uint8_t*>(candidates) + 8 + 4 * std::size_t{slot});
++    if (!(nearest < *entry)) return changed;
++    *entry = nearest;
++    if (nearest < *best) {
++        *best = nearest;
++        *source = 0;  // the main origin's index, as the engine writes it for this candidate
++    }
++    if (lodTraceEnabled) lodMinApplied.fetch_add(1, std::memory_order_relaxed);
++    return before > *best;
++}
++
++bool TraceLodQuery(std::uintptr_t caller, std::uintptr_t taggedEntity, const RenderVector* point, float scale,
++                   float* best, void* candidates, std::uint32_t* source, std::uint8_t extraPoint);
++
++// The query as the game gets it through the hook: the nearest-camera rule when enabled, else native.
++bool RunLodQuery(std::uintptr_t caller, std::uintptr_t taggedEntity, const RenderVector* point, float scale,
++                 float* best, void* candidates, std::uint32_t* source, std::uint8_t extraPoint) {
++    if (lodMinEnabled && caller == kLodQueryPrimaryCallRva + 5 && best && source)
++        return NearestLodQuery(taggedEntity, point, scale, best, candidates, source, extraPoint);
++    return originalLodQuery(taggedEntity, point, scale, best, candidates, source, extraPoint);
++}
++
++bool LodQueryHook(std::uintptr_t taggedEntity, const RenderVector* point, float scale, float* best,
++                  void* candidates, std::uint32_t* source, std::uint8_t extraPoint) {
++    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - imageBase;
++    return (lodTraceEnabled ? TraceLodQuery : RunLodQuery)(caller, taggedEntity, point, scale, best, candidates,
++                                                            source, extraPoint);
++}
++
++bool TraceLodQuery(std::uintptr_t caller, std::uintptr_t taggedEntity, const RenderVector* point, float scale,
++                   float* best, void* candidates, std::uint32_t* source, std::uint8_t extraPoint) {
++    const auto entity = taggedEntity & ~std::uintptr_t{0xF};
++    {   // labs: a summary every 5 s, to see whether the hook fires and why the filter matches nothing
++        static std::atomic<std::uint64_t> next{0};
++        static std::atomic<std::uint32_t> all{0}, primary{0}, extra{0}, matched{0};
++        static std::atomic<std::uintptr_t> otherCaller{0}, sampleEntity{0};
++        all.fetch_add(1, std::memory_order_relaxed);
++        if (caller == kLodQueryPrimaryCallRva + 5) {
++            primary.fetch_add(1, std::memory_order_relaxed);
++            sampleEntity.store(entity, std::memory_order_relaxed);
++        } else if (caller == kLodQueryExtraCallRva + 5) {
++            extra.fetch_add(1, std::memory_order_relaxed);
++        } else {
++            otherCaller.store(caller, std::memory_order_relaxed);
++        }
++        std::uintptr_t ped = 0;
++        if (playerPedGlobal) std::memcpy(&ped, reinterpret_cast<const void*>(playerPedGlobal), sizeof(ped));
++        if (ped && entity == ped) matched.fetch_add(1, std::memory_order_relaxed);
++        const auto now = GetTickCount64();
++        auto due = next.load(std::memory_order_relaxed);
++        if (now >= due && next.compare_exchange_strong(due, now + 5000)) {
++            std::uint32_t pedId = 0, sampleId = 0;
++            const auto sample = sampleEntity.load(std::memory_order_relaxed);
++            if (ped) std::memcpy(&pedId, reinterpret_cast<const void*>(ped + 0x9C), sizeof(pedId));
++            if (sample) std::memcpy(&sampleId, reinterpret_cast<const void*>(sample + 0x9C), sizeof(sampleId));
++            SHVI_LOG("coop lod: summary calls=%u primary=%u extra=%u other_caller=%llX ped=%p ped_id=%08X "
++                     "ped_matched=%u sample=%p sample_id=%08X lines=%u origin_p2=%u origin_other=%u "
++                     "p2cam=(%.1f %.1f %.1f) min_applied=%u nearest_to_ped_mm=%u",
++                     all.exchange(0), primary.exchange(0), extra.exchange(0),
++                     static_cast<unsigned long long>(otherCaller.load()), reinterpret_cast<void*>(ped), pedId,
++                     matched.exchange(0), reinterpret_cast<void*>(sample), sampleId, lodTraceLines.load(),
++                     lodOriginP2.exchange(0), lodOriginOther.exchange(0), lodSecondCamera[0], lodSecondCamera[1],
++                     lodSecondCamera[2], lodMinApplied.exchange(0), lodNearestToPed.exchange(~0u));
++        }
++    }
++    if ((caller != kLodQueryPrimaryCallRva + 5 && caller != kLodQueryExtraCallRva + 5) ||
++        !entity || !point || !best || !source || lodTraceLines.load(std::memory_order_relaxed) >= kLodTraceLimit) {
++        return RunLodQuery(caller, taggedEntity, point, scale, best, candidates, source, extraPoint);
++    }
++
++    std::uint32_t id = 0;
++    std::memcpy(&id, reinterpret_cast<const void*>(entity + 0x9C), sizeof(id));
++    // The query runs on render-world entities (ECS world 4), not on the CPed (world 3): "player" follows
++    // the entities near the origin while that origin is not P2's camera and the entity is far from P2.
++    RenderVector liveOrigin{};
++    std::memcpy(&liveOrigin, reinterpret_cast<const void*>(imageBase + kLodOriginRva), sizeof(liveOrigin));
++    const float* p2 = lodSecondCamera;  // racy copy, diagnostics only
++    const auto dist = [](const float* a, const float* b) {
++        return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
++    };
++    const bool haveP2 = lodSecondCameraSet.load(std::memory_order_relaxed);
++    const bool originIsP2 = haveP2 && dist(liveOrigin.lane, p2) < 0.5f;
++    (originIsP2 ? lodOriginP2 : lodOriginOther).fetch_add(1, std::memory_order_relaxed);
++    bool tracked = id == lodTraceEntity && id;
++    if (lodTracePlayer) {
++        for (const auto& slot : lodNear) tracked |= slot.load(std::memory_order_relaxed) == entity;
++        std::uintptr_t ped = 0;
++        if (playerPedGlobal) std::memcpy(&ped, reinterpret_cast<const void*>(playerPedGlobal), sizeof(ped));
++        float pedAt[3]{INFINITY, INFINITY, INFINITY};
++        if (ped) {
++            gta6::ecs::PackedPosition packed{};
++            std::memcpy(&packed, reinterpret_cast<const void*>(ped + gta6::ecs::object::kPosition), sizeof(packed));
++            const auto p = gta6::ecs::Decode(packed);
++            pedAt[0] = p.x, pedAt[1] = p.y, pedAt[2] = p.z;
++        }
++        // the player's own render entities: their point lies on the CPed's position
++        {   // labs: the closest queried point to the player ped over the summary period (millimetres)
++            const float d = dist(point->lane, pedAt);
++            const auto mm = d < 1.0e6f ? static_cast<std::uint32_t>(d * 1000.0f) : ~0u;
++            auto seen = lodNearestToPed.load(std::memory_order_relaxed);
++            while (mm < seen && !lodNearestToPed.compare_exchange_weak(seen, mm)) {}
++        }
++        if (!tracked && haveP2 && dist(point->lane, pedAt) < 1.0f && dist(point->lane, p2) > 15.0f) {
++            for (auto& slot : lodNear) {
++                std::uintptr_t empty = 0;
++                if (slot.compare_exchange_strong(empty, entity)) {
++                    SHVI_LOG("coop lod: following entity %p ecs=%08X at %.2f m from the player ped, %.1f m from the "
++                             "origin", reinterpret_cast<void*>(entity), id, dist(point->lane, pedAt),
++                             dist(point->lane, liveOrigin.lane));
++                    tracked = true;
++                    break;
++                }
++            }
++        }
++    }
++    const auto tick = GetTickCount64();
++    if (!tracked) return RunLodQuery(caller, taggedEntity, point, scale, best, candidates, source, extraPoint);
++    if (lodTraceInBurst.load(std::memory_order_relaxed) >= 64) {
++        if (tick < lodTraceNextBurst.load(std::memory_order_relaxed))
++            return RunLodQuery(caller, taggedEntity, point, scale, best, candidates, source, extraPoint);
++        lodTraceInBurst.store(0, std::memory_order_relaxed);
++    }
++    if (lodTraceInBurst.fetch_add(1, std::memory_order_relaxed) == 63)
++        lodTraceNextBurst.store(tick + 5000, std::memory_order_relaxed);
++    if (lodTraceLines.fetch_add(1, std::memory_order_relaxed) >= kLodTraceLimit) {
++        return RunLodQuery(caller, taggedEntity, point, scale, best, candidates, source, extraPoint);
++    }
++
++    std::uint64_t lastBuild = 0;
++    AcquireSRWLockShared(&viewLock);
++    lastBuild = gameplayFrame;
++    ReleaseSRWLockShared(&viewLock);
++    RenderVector origin{};
++    std::uint32_t originMode = 0, focusMode = 0, extraOrigins = 0;
++    std::memcpy(&origin, reinterpret_cast<const void*>(imageBase + kLodOriginRva), sizeof(origin));
++    std::memcpy(&originMode, reinterpret_cast<const void*>(imageBase + kLodOriginModeRva), sizeof(originMode));
++    std::memcpy(&focusMode, reinterpret_cast<const void*>(imageBase + kLodFocusModeRva), sizeof(focusMode));
++    std::memcpy(&extraOrigins, reinterpret_cast<const void*>(imageBase + kLodExtraOriginsRva), sizeof(extraOrigins));
++    const auto before = *best;
++    const bool changed = RunLodQuery(caller, taggedEntity, point, scale, best, candidates, source, extraPoint);
++    SHVI_LOG("coop lod: tick=%llu latest_build=%llu tid=%lu ecs=%08X call=%llX "
++             "mode=%u focus=%u extra_origins=%u extra_point=%u "
++             "origin=(%.3f %.3f %.3f) point=(%.3f %.3f %.3f) "
++             "scale=%.4f distance_before=%.4g distance_after=%.4g source=%u changed=%u "
++             "origin_is_p2=%u point_to_p2cam=%.1f",
++             static_cast<unsigned long long>(tick), static_cast<unsigned long long>(lastBuild),
++             GetCurrentThreadId(), id, static_cast<unsigned long long>(caller - 5),
++             originMode, focusMode, extraOrigins, static_cast<unsigned>(extraPoint),
++             origin.lane[0], origin.lane[1], origin.lane[2], point->lane[0], point->lane[1], point->lane[2],
++             scale, before, *best, *source, static_cast<unsigned>(changed),
++             static_cast<unsigned>(originIsP2), haveP2 ? dist(point->lane, p2) : -1.0f);
++    return changed;
++}
++
++// Labs (trace only): the level the selector 0x4E6F7B0 returns for a followed entity, and the levels the
++// update state keeps (+0x4AC applied, +0x4B0 bounded, +0x4B4 after transition), with the player ped's distance.
++constexpr std::uintptr_t kLodSelectRva = 0x4E6F7B0;
++using LodSelect = int (*)(std::uint8_t*, std::uintptr_t, float, float);
++LodSelect originalLodSelect = nullptr;
++bool lodSelectInstalled = false;
++
++void LogDecorGeometry(const std::uint8_t* state, std::uintptr_t entity, float distance, int selected);
++float StableDecorDistance(const std::uint8_t* state, std::uintptr_t taggedEntity, float distance,
++                          float factor, std::uintptr_t caller);
++void ObserveDecorDiscovery(const std::uint8_t* state, std::uintptr_t entity, float distance,
++                           float factor, int selected, std::uintptr_t caller);
++void ObserveDecorUpdateSelection(const std::uint8_t* state, std::uintptr_t entity, std::uintptr_t caller,
++                                 float distance, float effective, float factor, int level);
++int TraceLodSelect(std::uint8_t* state, std::uintptr_t taggedEntity, float distance, float factor) {
++    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
++    const auto effective = StableDecorDistance(state, taggedEntity, distance, factor, caller);
++    const int level = originalLodSelect(state, taggedEntity, effective, factor);
++    const auto entity = taggedEntity & ~std::uintptr_t{0xF};
++    ObserveDecorUpdateSelection(state, entity, caller, distance, effective, factor, level);
++    if (discoverDecorPlayers) ObserveDecorDiscovery(state, entity, distance, factor, level, caller);
++    LogDecorGeometry(state, entity, distance, level);
++    bool tracked = false;
++    for (const auto& slot : lodNear) tracked |= entity && slot.load(std::memory_order_relaxed) == entity;
++    static std::atomic<std::uint64_t> next{0};
++    const auto now = GetTickCount64();
++    auto due = next.load(std::memory_order_relaxed);
++    if (!tracked || !state || now < due || !next.compare_exchange_strong(due, now + 100)) return level;
++    std::int32_t applied = 0, bounded = 0, shown = 0;
++    std::uint32_t id = 0;
++    std::memcpy(&applied, state + 0x4AC, sizeof(applied));
++    std::memcpy(&bounded, state + 0x4B0, sizeof(bounded));
++    std::memcpy(&shown, state + 0x4B4, sizeof(shown));
++    std::memcpy(&id, reinterpret_cast<const void*>(entity + 0x9C), sizeof(id));
++    gta6::ecs::PackedPosition packed{};
++    std::memcpy(&packed, reinterpret_cast<const void*>(entity + gta6::ecs::object::kPosition), sizeof(packed));
++    const auto at = gta6::ecs::Decode(packed);
++    float pedDistance = -1.0f;
++    std::uintptr_t ped = 0;
++    if (playerPedGlobal) std::memcpy(&ped, reinterpret_cast<const void*>(playerPedGlobal), sizeof(ped));
++    if (ped) {
++        std::memcpy(&packed, reinterpret_cast<const void*>(ped + gta6::ecs::object::kPosition), sizeof(packed));
++        const auto p = gta6::ecs::Decode(packed);
++        pedDistance = std::sqrt((p.x - at.x) * (p.x - at.x) + (p.y - at.y) * (p.y - at.y) + (p.z - at.z) * (p.z - at.z));
++    }
++    SHVI_LOG("coop lod: select ecs=%08X distance=%.2f factor=%.3f level=%d applied=%d bounded=%d shown=%d "
++             "to_player_ped=%.2f", id, distance, factor, level, applied, bounded, shown, pedDistance);
++    return level;
++}
++
++// 0x7A340(camera, settings, kind, entity): entity+0x10 is its world position, the camera's is at +0.
++constexpr std::uintptr_t kEntityLodRva = 0x7A340;
++using EntityLod = void (*)(const void*, void*, std::uint32_t, std::uint8_t*);
++EntityLod originalEntityLod = nullptr;
++bool entityLodInstalled = false;
++std::atomic<std::uint32_t> entityLodCalls{0}, entityLodSplit{0}, entityLodNearer{0}, entityLodNearestToPed{~0u};
++
++float Distance2(const float* a, const float* b) {
++    return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
++}
++
++bool PlayerPedPosition(float out[3]) {
++    std::uintptr_t ped = 0;
++    if (playerPedGlobal) std::memcpy(&ped, reinterpret_cast<const void*>(playerPedGlobal), sizeof(ped));
++    if (!ped) return false;
++    gta6::ecs::PackedPosition packed{};
++    std::memcpy(&packed, reinterpret_cast<const void*>(ped + gta6::ecs::object::kPosition), sizeof(packed));
++    const auto p = gta6::ecs::Decode(packed);
++    out[0] = p.x, out[1] = p.y, out[2] = p.z;
++    return true;
++}
++
++void TraceEntityLod(const std::uint8_t* entity, int liveView, float liveDistance, float otherDistance, bool nearer) {
++    const auto now = GetTickCount64();
++    static std::atomic<std::uint64_t> nextSummary{0}, nextLine{0};
++    static std::atomic<std::uint32_t> lines{0};
++    float ped[3]{};
++    const bool havePed = PlayerPedPosition(ped);
++    float at[3];
++    std::memcpy(at, entity + 0x10, sizeof(at));
++    const float toPed = havePed ? std::sqrt(Distance2(at, ped)) : INFINITY;
++    {
++        const auto mm = toPed < 1.0e6f ? static_cast<std::uint32_t>(toPed * 1000.0f) : ~0u;
++        auto seen = entityLodNearestToPed.load(std::memory_order_relaxed);
++        while (mm < seen && !entityLodNearestToPed.compare_exchange_weak(seen, mm)) {}
++    }
++    auto due = nextSummary.load(std::memory_order_relaxed);
++    if (now >= due && nextSummary.compare_exchange_strong(due, now + 5000)) {
++        SHVI_LOG("coop lod: entity summary calls=%u split=%u nearer=%u nearest_to_ped_mm=%u", entityLodCalls.exchange(0),
++                 entityLodSplit.exchange(0), entityLodNearer.exchange(0), entityLodNearestToPed.exchange(~0u));
++        // Labs: the player ped seen as a draw-list entity (0x25F7910 reads +0x28 handler, +0x30 type, +0x90 fade).
++        std::uintptr_t pedObject = 0;
++        if (playerPedGlobal) std::memcpy(&pedObject, reinterpret_cast<const void*>(playerPedGlobal), sizeof(pedObject));
++        MEMORY_BASIC_INFORMATION info{};
++        if (pedObject && VirtualQuery(reinterpret_cast<const void*>(pedObject), &info, sizeof(info)) &&
++            info.State == MEM_COMMIT) {
++            const auto* o = reinterpret_cast<const std::uint8_t*>(pedObject);
++            std::uintptr_t archetype = 0, handler = 0, vtable = 0, compute = 0;
++            std::memcpy(&archetype, o + 0x20, 8);
++            std::memcpy(&handler, o + 0x28, 8);
++            if (handler && VirtualQuery(reinterpret_cast<const void*>(handler), &info, sizeof(info)) &&
++                info.State == MEM_COMMIT) {
++                std::memcpy(&vtable, reinterpret_cast<const void*>(handler), 8);
++                if (vtable - imageBase < 0x10000000) std::memcpy(&compute, reinterpret_cast<const void*>(vtable + 0x60), 8);
++            }
++            std::uint16_t lodBits = 0;
++            std::memcpy(&lodBits, o + 0x96, 2);
++            SHVI_LOG("coop lod: ped object %p archetype=%p handler=%p vtable_rva=%llX compute_rva=%llX type=%u "
++                     "+34=%08X fade=%u +95=%02X +96=%04X",
++                     o, reinterpret_cast<void*>(archetype), reinterpret_cast<void*>(handler),
++                     static_cast<unsigned long long>(vtable ? vtable - imageBase : 0),
++                     static_cast<unsigned long long>(compute ? compute - imageBase : 0), o[0x30],
++                     *reinterpret_cast<const std::uint32_t*>(o + 0x34), o[0x90], o[0x95], lodBits);
++        }
++    }
++    due = nextLine.load(std::memory_order_relaxed);
++    if (!(toPed < 1.0f) || liveView < 0 || lines.load() >= 2000 || now < due ||
++        !nextLine.compare_exchange_strong(due, now + 100)) {
++        return;
++    }
++    ++lines;
++    float level[6];
++    std::memcpy(level, entity + 0x4C, sizeof(float));
++    std::memcpy(level + 1, entity + 0x60, 4 * sizeof(float));
++    std::memcpy(level + 5, entity + 0x70, sizeof(float));
++    std::uint32_t bits = 0;
++    std::memcpy(&bits, entity + 0x60, sizeof(bits));
++    SHVI_LOG("coop lod: ped entity %p live_view=P%d live=%.1f other=%.1f nearer=%u | +4C=%.2f +60=%08X +64=%.3f "
++             "+68=%.3f +6C=%.3f +70=%.3f +78=%u +84=%u +CA=%u +CB=%02X to_ped=%.2f",
++             entity, liveView + 1, liveDistance, otherDistance, nearer ? 1u : 0u, level[0], bits, level[2], level[3],
++             level[4], level[5], entity[0x78], entity[0x84], entity[0xCA], entity[0xCB], toPed);
++}
++
++// Labs: the ped's drawable LOD comes from 0x4E72600(handler, id) = component(id)+0x3B8 (0x4E726B0 finds it),
++// not from the camera at draw time (0x3AF0B0). Log the player ped's value whenever it changes.
++// Labs trace: a hardware write breakpoint (DR0) on the player ped's stored LOD byte, to name the code that writes it.
++// The exception handler only records; ProbePedLod logs from the render thread.
++struct LodWriter {
++    std::atomic<std::uintptr_t> rip;
++    std::uintptr_t callers[4];
++    std::atomic<std::uint32_t> hits;
++    std::uint8_t value;
++    DWORD thread;
++    bool logged;
++};
++LodWriter lodWriters[16]{};
++std::uintptr_t lodWatchAddress = 0;
++
++LONG CALLBACK LodWatchHandler(EXCEPTION_POINTERS* info) {
++    if (info->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !(info->ContextRecord->Dr6 & 1)) {
++        return EXCEPTION_CONTINUE_SEARCH;
++    }
++    info->ContextRecord->Dr6 = 0;
++    const auto rip = static_cast<std::uintptr_t>(info->ContextRecord->Rip);
++    for (auto& writer : lodWriters) {
++        std::uintptr_t expected = 0;
++        if (writer.rip.load() == rip || writer.rip.compare_exchange_strong(expected, rip)) {
++            if (writer.hits.fetch_add(1) == 0) {
++                writer.value = *reinterpret_cast<const std::uint8_t*>(lodWatchAddress);
++                writer.thread = GetCurrentThreadId();
++                CONTEXT context = *info->ContextRecord;
++                for (auto& caller : writer.callers) {
++                    DWORD64 base = 0;
++                    auto* function = RtlLookupFunctionEntry(context.Rip, &base, nullptr);
++                    if (function) {
++                        void* data = nullptr;
++                        DWORD64 frame = 0;
++                        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, context.Rip, function, &context, &data, &frame, nullptr);
++                    } else {
++                        context.Rip = *reinterpret_cast<const DWORD64*>(context.Rsp);
++                        context.Rsp += 8;
++                    }
++                    caller = static_cast<std::uintptr_t>(context.Rip);
++                    if (!caller) break;
++                }
++            }
++            break;
++        }
++    }
++    return EXCEPTION_CONTINUE_EXECUTION;
++}
++
++DWORD WINAPI ArmLodWatch(void*) {
++    const auto self = GetCurrentThreadId();
++    auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
++    THREADENTRY32 entry{sizeof(entry)};
++    std::uint32_t armed = 0;
++    for (BOOL more = Thread32First(snapshot, &entry); more; more = Thread32Next(snapshot, &entry)) {
++        if (entry.th32OwnerProcessID != GetCurrentProcessId() || entry.th32ThreadID == self) continue;
++        auto thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, entry.th32ThreadID);
++        if (!thread) continue;
++        if (SuspendThread(thread) != static_cast<DWORD>(-1)) {
++            CONTEXT context{};
++            context.ContextFlags = CONTEXT_DEBUG_REGISTERS;
++            if (GetThreadContext(thread, &context)) {
++                context.Dr0 = lodWatchAddress;
++                context.Dr7 = (context.Dr7 & ~0xF0003ull) | 1 | (1ull << 16);  // L0, write, 1 byte
++                armed += SetThreadContext(thread, &context) ? 1 : 0;
++            }
++            ResumeThread(thread);
++        }
++        CloseHandle(thread);
++    }
++    CloseHandle(snapshot);
++    SHVI_LOG("coop lod: write watch on %p armed in %u threads", reinterpret_cast<void*>(lodWatchAddress), armed);
++    return 0;
++}
++
++void WatchLodByte(std::uintptr_t address) {
++    if (lodWatchAddress) {
++        for (auto& writer : lodWriters) {
++            const auto rip = writer.rip.load();
++            if (!rip || writer.logged || !writer.hits.load()) continue;
++            writer.logged = true;
++            SHVI_LOG("coop lod: writer rip=+%llX value=%u thread=%lu callers +%llX +%llX +%llX +%llX",
++                     static_cast<unsigned long long>(rip - imageBase), writer.value, writer.thread,
++                     static_cast<unsigned long long>(writer.callers[0] - imageBase),
++                     static_cast<unsigned long long>(writer.callers[1] - imageBase),
++                     static_cast<unsigned long long>(writer.callers[2] - imageBase),
++                     static_cast<unsigned long long>(writer.callers[3] - imageBase));
++        }
++        static std::uint64_t lastSummary = 0;
++        const auto now = GetTickCount64();
++        if (now - lastSummary > 5000) {
++            lastSummary = now;
++            for (auto& writer : lodWriters) {
++                if (writer.rip.load()) {
++                    SHVI_LOG("coop lod: writer +%llX hits=%u", static_cast<unsigned long long>(writer.rip.load() - imageBase),
++                             writer.hits.load());
++                }
++            }
++        }
++        return;
++    }
++    char text[4]{};
++    if (!GetEnvironmentVariableA("TWINPORT_LOD_WATCH", text, sizeof(text)) || std::strcmp(text, "1") != 0) return;
++    lodWatchAddress = address;
++    AddVectoredExceptionHandler(1, &LodWatchHandler);
++    if (auto thread = CreateThread(nullptr, 0, &ArmLodWatch, nullptr, 0, nullptr)) CloseHandle(thread);
++}
++
++void ProbePedLod(int view) {
++    static std::uint8_t last[4]{0xFF, 0xFF, 0xFF, 0xFF};
++    static std::uint32_t lines = 0;
++    std::uintptr_t ped = 0;
++    if (playerPedGlobal) std::memcpy(&ped, reinterpret_cast<const void*>(playerPedGlobal), sizeof(ped));
++    if (!ped || lines >= 3000) return;
++    std::uint32_t id = 0;
++    std::uintptr_t handler = 0;
++    std::memcpy(&id, reinterpret_cast<const void*>(ped + 0x9C), 4);
++    std::memcpy(&handler, reinterpret_cast<const void*>(ped + 0x28), 8);
++    using Find = std::uint8_t* (*)(std::uint32_t);
++    using Level = std::uint8_t (*)(std::uintptr_t, std::uint32_t);
++    auto* component = reinterpret_cast<Find>(imageBase + 0x4E726B0)(id);
++    if (!component || !handler) return;
++    WatchLodByte(reinterpret_cast<std::uintptr_t>(component) + 0x3B8);
++    const std::uint8_t now[4]{component[0x3B8], component[0x3BB],
++                              reinterpret_cast<Level>(imageBase + 0x4E72600)(handler, id), static_cast<std::uint8_t>(view + 1)};
++    if (std::memcmp(now, last, 3) == 0) return;
++    std::memcpy(last, now, sizeof(last));
++    ++lines;
++    float ped3[3]{}, cam[3]{};
++    PlayerPedPosition(ped3);
++    std::memcpy(cam, reinterpret_cast<const void*>(imageBase + kCameraBlockRva), sizeof(cam));
++    SHVI_LOG("coop lod: ped level view=P%d frame=%llu comp=%p +3B8=%u +3BB=%02X level=%u ped_to_cam=%.1f", view + 1,
++             static_cast<unsigned long long>(latestBuiltFrame.load()), component, now[0], now[1], now[2],
++             std::sqrt(Distance2(ped3, cam)));
++}
++
++
++// Beta 3 labs (Codex R-20261217-01): coherent camera block for the two local characters only.
++// 0x7A340 reads the pose (+0x00/+0x20/+0x30) and the fields 0x10E5540 derives from it (+0xC0, +0xD0...).
++// The old rule swapped only the pose, so the angle test mixed two cameras (effective distance 500/1000).
++// Each view's whole block is now kept as 0x7A340 sees it during that view's own update (all fields of one
++// camera), and P1's and P2's characters, identified by the ECS key (+0x48) of their records' LOD objects,
++// are measured from the nearer view's block. Every other entity stays native.
++// TWINPORT_LOD_AB=1 alternates the rule on and off every 10 s, for a before/after in one run.
++// The trace (TWINPORT_LOD_TRACE_ECS=player) follows calculation, adjustment 0x7A1A0, record (L+0xA4),
++// copy 0x123D570 and draw mask 0x523B610 for those characters, 4 frames every 90.
++constexpr std::uintptr_t kRecordFindRva = 0x4D9FA40, kLodTypeRva = 0xABBE8D0;
++constexpr std::uintptr_t kWorkCallReturnRva = 0x4EEBCFA;  // 0x4EEBCF5: batched update, entity = work entry
++constexpr std::uintptr_t kLodAdjustRva = 0x7A1A0, kLodCopyRva = 0x123D570, kLodMaskRva = 0x523B610;
++std::atomic<std::uintptr_t> localPed[2]{};      // CPed objects: P1 (profile global), P2 (plugin)
++std::atomic<std::uint32_t> localKey[2][6]{};    // L+0x68 of each record slot, 0 = none
++std::atomic<std::uintptr_t> localL[2][6]{};
++CameraBlock derivedCamera[2]{};                 // under viewCameraLock
++std::uint64_t derivedFrame[2]{};
++constexpr std::uintptr_t kLodConeRva = 0x1644320;
++constexpr std::uintptr_t kFirstLodConeCallRva = 0x7A4CC, kSecondLodConeCallRva = 0x7A54C;
++std::atomic<bool> p1ConeReplayEnabled{false};
++struct P1ConeSample {
++    CameraBlock camera;
++    std::uint64_t frame;
++    std::uintptr_t persistent;
++    std::uint32_t key;
++};
++P1ConeSample p1ConeSample{};  // under viewCameraLock
++thread_local const std::uint8_t* p1ConeFlags = nullptr;
++
++using LodCone = std::uint64_t (*)(const void*, float, const void*, float, float, const void*,
++                                 float, std::uint8_t, const std::uint8_t*);
++LodCone originalLodCone = nullptr;
++
++struct ScopedP1ConeFlags {
++    explicit ScopedP1ConeFlags(const std::uint8_t* flags) : previous(p1ConeFlags) { p1ConeFlags = flags; }
++    ~ScopedP1ConeFlags() { p1ConeFlags = previous; }
++    const std::uint8_t* previous;
++};
++
++std::uint64_t ReplayP1LodCone(const void* derivedAxis, float lensCorrection, const void* poseAxis, float fov,
++                            float scale, const void* direction, float distance, std::uint8_t second,
++                            const std::uint8_t* flags) {
++    if (flags && flags == p1ConeFlags) {
++        const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
++        if (caller == imageBase + kFirstLodConeCallRva + 5 || caller == imageBase + kSecondLodConeCallRva + 5) {
++            const auto nativeVisible = static_cast<std::uint8_t>(*flags | 1);
++            return originalLodCone(derivedAxis, lensCorrection, poseAxis, fov, scale, direction,
++                                   distance, second, &nativeVisible);
++        }
++    }
++    return originalLodCone(derivedAxis, lensCorrection, poseAxis, fov, scale, direction, distance, second, flags);
++}
++
++bool lodAb = false, lodRuleOn = true;
++bool p1VisAb = false, p1VisOn = true;  // TWINPORT_LOD_P1_VIS_AB: P1 replay ON/OFF every 10 s, P2 rule stays on
++std::atomic<std::uint64_t> traceWindowEnd{0}, traceNextWindow{0};
++std::atomic<std::uint32_t> lodLines{0};
++constexpr std::uint32_t kLodLineLimit = 15000;
++thread_local int lastCalcPed = -1;
++thread_local std::uint8_t lastUsed8A = 0xFF;
++
++std::int32_t PublishLocalPed(std::uint64_t object) {
++    localPed[1].store(static_cast<std::uintptr_t>(object), std::memory_order_relaxed);
++    return 1;
++}
++
++bool InTraceWindow() {
++    return lodTraceEnabled && latestBuiltFrame.load(std::memory_order_relaxed) <= traceWindowEnd.load() &&
++           lodLines.fetch_add(1, std::memory_order_relaxed) < kLodLineLimit;
++}
++
++// SEH only: no C++ objects. P2's object can disappear between two ticks.
++void SehRefreshLocal(std::uintptr_t base, std::uintptr_t ped, int p) {
++    std::uint32_t keys[6]{};
++    std::uintptr_t objects[6]{};
++    __try {
++        if (ped) {
++            const auto id = *reinterpret_cast<const std::uint32_t*>(ped + 0x9C);
++            const auto record = reinterpret_cast<std::uintptr_t (*)(std::uint32_t)>(base + kRecordFindRva)(id);
++            const auto type = *reinterpret_cast<const std::uint8_t*>(base + kLodTypeRva);
++            for (int s = 0; record && s < 6; ++s) {  // as 0x123D570 reads it
++                const auto index = *reinterpret_cast<const std::uint8_t*>(record + 0x18 + 6 * type + s);
++                if (index >= 0x1E) continue;
++                objects[s] = *reinterpret_cast<const std::uintptr_t*>(record + 0xA0 + 8 * index);
++                if (objects[s]) keys[s] = *reinterpret_cast<const std::uint32_t*>(objects[s] + 0x68);
++            }
++        }
++    } __except (EXCEPTION_EXECUTE_HANDLER) {
++        for (int s = 0; s < 6; ++s) keys[s] = 0, objects[s] = 0;
++    }
++    for (int s = 0; s < 6; ++s) {
++        localKey[p][s].store(keys[s], std::memory_order_relaxed);
++        localL[p][s].store(objects[s], std::memory_order_relaxed);
++    }
++}
++
++int LocalPedOfKey(std::uint32_t key, int* slot) {
++    for (int p = 0; key && p < 2; ++p)
++        for (int s = 0; s < 6; ++s)
++            if (localKey[p][s].load(std::memory_order_relaxed) == key) return *slot = s, p;
++    return -1;
++}
++
++int LocalPedOfObject(std::uintptr_t object) {
++    if (!object) return -1;
++    return object == localPed[0].load(std::memory_order_relaxed) ? 0
++         : object == localPed[1].load(std::memory_order_relaxed) ? 1 : -1;
++}
++
++// After PrepareScene, on the frame-building thread, once per view.
++void LodViewTick(int view) {
++    std::uintptr_t p1 = 0;
++    if (playerPedGlobal) std::memcpy(&p1, reinterpret_cast<const void*>(playerPedGlobal), sizeof(p1));
++    localPed[0].store(p1, std::memory_order_relaxed);
++    for (int p = 0; p < 2; ++p) SehRefreshLocal(imageBase, localPed[p].load(std::memory_order_relaxed), p);
++    const bool on = !lodAb || (GetTickCount64() / 10000) % 2 == 0;
++    if (on != lodRuleOn) SHVI_LOG("coop lod: rule %s (A/B) frame=%llu", on ? "ON" : "OFF",
++                                  static_cast<unsigned long long>(latestBuiltFrame.load()));
++    lodRuleOn = on;
++    const bool p1On = !p1VisAb || (GetTickCount64() / 10000) % 2 == 0;
++    if (p1On != p1VisOn) SHVI_LOG("coop lod: P1 replay %s (A/B) frame=%llu", p1On ? "ON" : "OFF",
++                                  static_cast<unsigned long long>(latestBuiltFrame.load()));
++    p1VisOn = p1On;
++    if (!lodTraceEnabled) return;
++    const auto frame = latestBuiltFrame.load(std::memory_order_relaxed);
++    if (frame >= traceNextWindow.load()) {
++        traceWindowEnd.store(frame + 3);
++        traceNextWindow.store(frame + 90);
++        SHVI_LOG("coop lod: window frame=%llu view=P%d rule=%u p1=%p p2=%p keys P1 %08X %08X %08X %08X %08X %08X "
++                 "P2 %08X %08X %08X %08X %08X %08X", static_cast<unsigned long long>(frame), view + 1, on ? 1u : 0u,
++                 reinterpret_cast<void*>(localPed[0].load()), reinterpret_cast<void*>(localPed[1].load()),
++                 localKey[0][0].load(), localKey[0][1].load(), localKey[0][2].load(), localKey[0][3].load(),
++                 localKey[0][4].load(), localKey[0][5].load(), localKey[1][0].load(), localKey[1][1].load(),
++                 localKey[1][2].load(), localKey[1][3].load(), localKey[1][4].load(), localKey[1][5].load());
++    }
++    ProbePedLod(view);
++}
++
++void NearestEntityLod(const void* camera, void* settings, std::uint32_t kind, std::uint8_t* entity) {
++    if (!entity || camera != reinterpret_cast<const void*>(imageBase + kCameraBlockRva)) {
++        originalEntityLod(camera, settings, kind, entity);
++        return;
++    }
++    const bool work = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == imageBase + kWorkCallReturnRva;
++    std::uint32_t key = 0;
++    std::memcpy(&key, entity + 0x48, sizeof(key));
++    if (sharedLodActive && work && kind == 1) PrepareSharedLodVisibility(settings, entity, key);
++    int slot = -1;
++    const int ped = LocalPedOfKey(key, &slot);
++    const auto* live = static_cast<const float*>(camera);
++    float at[3];
++    std::memcpy(at, entity + 0x10, sizeof(at));
++    int liveView = -1;
++    {
++        AcquireSRWLockShared(&viewCameraLock);
++        const auto latest = latestBuiltFrame.load(std::memory_order_relaxed);
++        for (int n = 0; n < 2; ++n)
++            if (viewCameraFrame[n] && latest - viewCameraFrame[n] <= kLodCameraMaxAge &&
++                Distance2(reinterpret_cast<const float*>(viewCamera[n].bytes), live) <= 1.0e-4f) liveView = n;
++        const bool record = liveView >= 0 && derivedFrame[liveView] != latest;
++        ReleaseSRWLockShared(&viewCameraLock);
++        if (record) {  // the live view's block as its own update uses it: one camera, all derived fields
++            AcquireSRWLockExclusive(&viewCameraLock);
++            std::memcpy(derivedCamera[liveView].bytes, camera, kCameraBlockSize);
++            derivedFrame[liveView] = latest;
++            ReleaseSRWLockExclusive(&viewCameraLock);
++        }
++    }
++    if (ped < 0) {
++        originalEntityLod(camera, settings, kind, entity);
++        return;
++    }
++    CameraBlock other;
++    bool use = false;
++    std::uint64_t usedFrame = 0;
++    float liveDistance = Distance2(at, live), otherDistance = INFINITY;
++    if (liveView >= 0) {
++        AcquireSRWLockShared(&viewCameraLock);
++        const int o = 1 - liveView;
++        const auto latest = latestBuiltFrame.load(std::memory_order_relaxed);
++        if (derivedFrame[o] && latest - derivedFrame[o] <= kLodCameraMaxAge) {
++            otherDistance = Distance2(at, reinterpret_cast<const float*>(derivedCamera[o].bytes));
++            use = entityLodEnabled && !sharedLodActive && lodRuleOn && otherDistance < liveDistance;
++            if (use) std::memcpy(other.bytes, derivedCamera[o].bytes, kCameraBlockSize), usedFrame = derivedFrame[o];
++        }
++        ReleaseSRWLockShared(&viewCameraLock);
++    }
++    const auto coneFlags = entity[0xC8];
++    const auto frame = latestBuiltFrame.load(std::memory_order_relaxed);
++    bool replayP1Cone = false;
++    bool recordP1Cone = false;
++    P1ConeSample sample{};
++    if (!sharedLodActive && ped == 0 && work && liveView >= 0 && p1VisOn && p1ConeReplayEnabled.load(std::memory_order_relaxed)) {
++        std::uintptr_t persistent = 0;
++        std::memcpy(&persistent, entity + 0xD0, sizeof(persistent));
++        if (persistent && localL[0][slot].load(std::memory_order_relaxed) + 0x20 == persistent) {
++            if (liveView == 0 && !use && (coneFlags & 1)) {
++                std::memcpy(sample.camera.bytes, camera, kCameraBlockSize);
++                sample.frame = frame;
++                sample.persistent = persistent;
++                sample.key = key;
++                recordP1Cone = true;
++            }
++            if (liveView == 1 && use && !(coneFlags & 1) && usedFrame && frame - usedFrame == 1) {
++                AcquireSRWLockShared(&viewCameraLock);
++                replayP1Cone = p1ConeSample.frame == usedFrame && p1ConeSample.key == key &&
++                               p1ConeSample.persistent == persistent &&
++                               Distance2(at, reinterpret_cast<const float*>(p1ConeSample.camera.bytes)) < liveDistance;
++                if (replayP1Cone) other = p1ConeSample.camera;
++                ReleaseSRWLockShared(&viewCameraLock);
++            }
++        }
++    }
++    const auto* used = use ? other.bytes : static_cast<const std::uint8_t*>(camera);
++    const std::uint8_t before84 = entity[0x84];
++    {
++        const ScopedP1ConeFlags coneScope(replayP1Cone ? entity + 0xC8 : nullptr);
++        originalEntityLod(used, settings, kind, entity);
++    }
++    if (recordP1Cone && entity[0x84] < 4) {
++        AcquireSRWLockExclusive(&viewCameraLock);
++        if (frame == latestBuiltFrame.load(std::memory_order_relaxed)) p1ConeSample = sample;
++        ReleaseSRWLockExclusive(&viewCameraLock);
++    }
++    lastCalcPed = ped;
++    lastUsed8A = used[0x8A];
++    if (!InTraceWindow()) return;
++    const auto* c = reinterpret_cast<const float*>(used);
++    const auto* l = static_cast<const float*>(camera);
++    std::uintptr_t persistent = 0;
++    std::uint8_t pubFlags = 0, pubLevel = 0xFF;
++    std::uint64_t pub40 = 0;
++    if (work) {
++        std::memcpy(&persistent, entity + 0xD0, sizeof(persistent));
++        if (persistent) {
++            pubFlags = reinterpret_cast<const std::uint8_t*>(persistent)[0xCB];
++            pubLevel = reinterpret_cast<const std::uint8_t*>(persistent)[0x84];
++            std::memcpy(&pub40, reinterpret_cast<const void*>(persistent + 0x40), sizeof(pub40));
++        }
++    }
++    const auto object = work ? (persistent ? persistent - 0x20 : 0) : reinterpret_cast<std::uintptr_t>(entity) - 0x20;
++    float raw = 0, first = 0, effective = 0;
++    std::memcpy(&raw, entity + 0x4C, 4);
++    std::memcpy(&first, entity + 0x60, 4);
++    std::memcpy(&effective, entity + 0x68, 4);
++    SHVI_LOG("coop lod: calc f=%llu tid=%lu P%d char s=%d key=%08X %s ent=%p L=%p lmatch=%u live=P%d used=%s/f%llu "
++             "d_live=%.1f d_other=%.1f raw=%.2f +60=%.3f eff=%.3f lvl %u->%u set9=%u kind=%u | cam pos=(%.1f %.1f %.1f) "
++             "c0=(%.3f %.3f %.3f %.3f) d0=%.3f d4=%.3f 88=%02X 8a=%u d8=%02X da=%02X db=%02X | live c0w=%.3f d0=%.3f 8a=%u "
++             "| rec cb=%02X p40=%llX recLvl=%u | cone c8=%02X workCB=%02X p1Replay=%u",
++             static_cast<unsigned long long>(latestBuiltFrame.load()), GetCurrentThreadId(), ped + 1, slot, key,
++             work ? "work" : "direct", entity, reinterpret_cast<void*>(object),
++             object == localL[ped][slot].load() ? 1u : 0u, liveView + 1, use ? "OTHER" : "live",
++             static_cast<unsigned long long>(usedFrame), std::sqrt(liveDistance), std::sqrt(otherDistance), raw, first,
++             effective, before84, entity[0x84], settings ? static_cast<const std::uint8_t*>(settings)[9] : 0xFFu, kind,
++             c[0], c[1], c[2], c[0x30], c[0x31], c[0x32], c[0x33], c[0x34], c[0x35], used[0x88], used[0x8A], used[0xD8],
++             used[0xDA], used[0xDB], l[0x33], l[0x34], static_cast<const std::uint8_t*>(camera)[0x8A], pubFlags,
++             static_cast<unsigned long long>(pub40), pubLevel, coneFlags, entity[0xCB], replayP1Cone ? 1u : 0u);
++}
++
++// 0x7A1A0(group, work, persistent) runs after 0x7A340 on the batched path. It reads the GLOBAL camera block
++// (+0x8A level floor, +0xD4, +0xDA, +0xDB), not the block given to 0x7A340: traced, not changed.
++using LodAdjust = std::uint64_t (*)(void*, std::uint8_t*, std::uint8_t*);
++LodAdjust originalLodAdjust = nullptr;
++std::uint64_t TraceLodAdjust(void* group, std::uint8_t* work, std::uint8_t* persistent) {
++    const int ped = lastCalcPed;
++    lastCalcPed = -1;
++    const std::uint8_t before = work ? work[0x84] : 0;
++    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
++    const auto result = originalLodAdjust(group, work, persistent);
++    if (sharedLodActive && caller == imageBase + 0x4EEBD0C) ObserveLodAdjust(group, work, persistent);
++    if (ped < 0 || !work || !InTraceWindow()) return result;
++    std::uint16_t c2 = 0;
++    std::memcpy(&c2, work + 0xC2, 2);
++    const auto* g = reinterpret_cast<const std::uint8_t*>(imageBase + kCameraBlockRva);
++    float d4 = 0;
++    std::memcpy(&d4, g + 0xD4, 4);
++    SHVI_LOG("coop lod: adjust f=%llu tid=%lu P%d work=%p lvl %u->%u 78=%u 85=%u c2=%04X cc=%02X | global 8a=%u da=%u "
++             "db=%u d4=%.2f | used 8a=%u", static_cast<unsigned long long>(latestBuiltFrame.load()),
++             GetCurrentThreadId(), ped + 1, work, before, work[0x84], work[0x78], work[0x85], c2, work[0xCC], g[0x8A],
++             g[0xDA], g[0xDB], d4, lastUsed8A);
++    return result;
++}
++
++// 0x123D570(component) copies the first present slot's L+0xA4 into component+0x3B8.
++using LodCopy = std::uint64_t (*)(std::uint8_t*);
++LodCopy originalLodCopy = nullptr;
++std::uint64_t TraceLodCopy(std::uint8_t* component) {
++    const std::uint8_t before = component ? component[0x3B8] : 0;
++    const auto result = originalLodCopy(component);
++    if (!component) return result;
++    std::uintptr_t object = 0;
++    std::memcpy(&object, component + 8, sizeof(object));
++    const int ped = LocalPedOfObject(object & ~std::uintptr_t{0xF});
++    if (ped < 0 || !InTraceWindow()) return result;
++    std::uint8_t levels[6];
++    for (int s = 0; s < 6; ++s) {
++        const auto l = localL[ped][s].load();
++        levels[s] = l ? reinterpret_cast<const std::uint8_t*>(l)[0xA4] : 0xFF;
++    }
++    SHVI_LOG("coop lod: copy f=%llu tid=%lu P%d comp=%p 3B8 %u->%u fade=%u | recLvl slots %u %u %u %u %u %u",
++             static_cast<unsigned long long>(latestBuiltFrame.load()), GetCurrentThreadId(), ped + 1, component, before,
++             component[0x3B8], component[0x60], levels[0], levels[1], levels[2], levels[3], levels[4], levels[5]);
++    return result;
++}
++
++// 0x523B610(handler, object, r8, word*): the drawable mask, 1 << level in the low bits (LOD 4 = 0x10).
++using LodMask = std::uint64_t (*)(void*, std::uint8_t*, void*, std::uint16_t*);
++LodMask originalLodMask = nullptr;
++std::uint64_t TraceLodMask(void* handler, std::uint8_t* object, void* extra, std::uint16_t* word) {
++    const auto result = originalLodMask(handler, object, extra, word);
++    const int ped = LocalPedOfObject(reinterpret_cast<std::uintptr_t>(object));
++    if (ped < 0 || !word || !InTraceWindow()) return result;
++    SHVI_LOG("coop lod: mask f=%llu tid=%lu P%d view=P%d word=%04X bits=%02X fade=%u",
++             static_cast<unsigned long long>(latestBuiltFrame.load()), GetCurrentThreadId(), ped + 1,
++             currentSplitView + 1, *word, *word & 0x1F, object[0x90]);
++    return result;
++}
++
++bool HookAt(std::uintptr_t rva, const std::uint8_t* bytes, std::size_t count, void* detour, void** original,
++            const char* name) {
++    auto* entry = reinterpret_cast<void*>(imageBase + rva);
++    if (std::memcmp(entry, bytes, count) != 0) {
++        SHVI_LOG("coop lod: %s signature mismatch", name);
++        return false;
++    }
++    if (MH_CreateHook(entry, detour, original) != MH_OK) return false;
++    if (MH_EnableHook(entry) == MH_OK) return true;
++    MH_RemoveHook(entry);
++    SHVI_LOG("coop lod: %s hook failed", name);
++    return false;
++}
++
++void BindSceneReaderTrace(std::size_t size) {
++    char trace[2]{};
++    if (GetEnvironmentVariableA("TWINPORT_AUDIO_SCENE_READ_TRACE", trace, sizeof(trace)) != 1 || trace[0] != '1') return;
++    constexpr std::uint8_t matrix[]{0xC5, 0xF9, 0x6F, 0x15, 0xD8, 0x11, 0xE2, 0x04};
++    constexpr std::uint8_t provider[]{0xC5, 0xF9, 0x6F, 0x05, 0xE8, 0xC1, 0xED, 0x06};
++    const bool matrixOk = size >= kReadSceneMatrixRva + sizeof(matrix) &&
++        HookAt(kReadSceneMatrixRva, matrix, sizeof(matrix), reinterpret_cast<void*>(&TraceSceneMatrixRead),
++               reinterpret_cast<void**>(&originalReadSceneMatrix), "scene matrix reader");
++    const bool providerOk = size >= kReadSceneProviderRva + sizeof(provider) &&
++        HookAt(kReadSceneProviderRva, provider, sizeof(provider), reinterpret_cast<void*>(&TraceSceneProviderRead),
++               reinterpret_cast<void**>(&originalReadSceneProvider), "scene provider reader");
++    constexpr std::uint8_t position[]{0x56, 0x57, 0x48, 0x83, 0xEC, 0x58, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x40};
++    constexpr std::uint8_t positionCall[]{0xE8, 0x49, 0x3B, 0xDE, 0x03};
++    const bool positionOk = size >= kReadScenePositionRva + sizeof(position) &&
++        std::memcmp(reinterpret_cast<const void*>(imageBase + kAudioPositionReadReturnRva - sizeof(positionCall)),
++                    positionCall, sizeof(positionCall)) == 0 &&
++        HookAt(kReadScenePositionRva, position, sizeof(position), reinterpret_cast<void*>(&TraceAudioPositionRead),
++               reinterpret_cast<void**>(&originalReadScenePosition), "scene position reader");
++    traceSceneReaders.store(matrixOk || providerOk || positionOk, std::memory_order_relaxed);
++    SHVI_LOG("coop scene read: matrix=%u provider=%u audio_position_candidate=%u",
++             static_cast<unsigned>(matrixOk), static_cast<unsigned>(providerOk), static_cast<unsigned>(positionOk));
++}
++
++#include "coop_decor_trace.inl"
++
++void BindLodChainTrace() {
++    constexpr std::uint8_t copy[]{0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x79, 0x08, 0x48, 0x89, 0xCE};
++    constexpr std::uint8_t mask[]{0x48, 0x83, 0xEC, 0x28, 0xC6, 0x44, 0x24, 0x20, 0x01, 0xE8};
++    // push rsi; cmp byte ptr [rip -> 0x9A62EDA], 1
++    std::uint8_t adjust[8]{0x56, 0x80, 0x3D, 0, 0, 0, 0, 0x01};
++    const std::int32_t rel = static_cast<std::int32_t>(kCameraBlockRva + 0xDA - (kLodAdjustRva + 8));
++    std::memcpy(adjust + 3, &rel, 4);
++    const bool a = originalLodAdjust || HookAt(kLodAdjustRva, adjust, sizeof(adjust), reinterpret_cast<void*>(&TraceLodAdjust),
++                          reinterpret_cast<void**>(&originalLodAdjust), "adjust 0x7A1A0");
++    const bool b = HookAt(kLodCopyRva, copy, sizeof(copy), reinterpret_cast<void*>(&TraceLodCopy),
++                          reinterpret_cast<void**>(&originalLodCopy), "copy 0x123D570");
++    const bool m = HookAt(kLodMaskRva, mask, sizeof(mask), reinterpret_cast<void*>(&TraceLodMask),
++                          reinterpret_cast<void**>(&originalLodMask), "mask 0x523B610");
++    SHVI_LOG("coop lod: chain trace adjust=%u copy=%u mask=%u", a, b, m);
++}
++
++void BindSharedLod() {
++    // On by default: without it both characters drop to their far model when the players are apart (in game, about 65 m).
++    char mode[16] = "visibility";
++    char asked[16]{};
++    const auto n = GetEnvironmentVariableA("TWINPORT_LOD_SHARED", asked, sizeof(asked));
++    if (n && n < sizeof(asked)) std::memcpy(mode, asked, sizeof(mode));
++    if (n >= sizeof(asked) ||
++        (std::strcmp(mode, "observe") && std::strcmp(mode, "merge") &&
++         std::strcmp(mode, "hold") && std::strcmp(mode, "visibility"))) return;
++    sharedLodVisibility = std::strcmp(mode, "visibility") == 0;
++    sharedLodMerge = std::strcmp(mode, "merge") == 0;
++    sharedLodHold = std::strcmp(mode, "hold") == 0;
++    char traceHold[2]{};
++    traceSharedLodHold = GetEnvironmentVariableA("TWINPORT_LOD_HOLD_TRACE", traceHold, sizeof(traceHold)) == 1 &&
++                        traceHold[0] == '1';
++    char keys[80]{};
++    const auto keyLength = GetEnvironmentVariableA("TWINPORT_LOD_SHARED_KEYS", keys, sizeof(keys));
++    if (keyLength && keyLength < sizeof(keys)) {
++        const char* at = keys;
++        for (auto& key : sharedLodTraceKeys) {
++            if (std::strspn(at, "0123456789abcdefABCDEF") != 8) break;
++            char* next = nullptr;
++            key = std::strtoul(at, &next, 16);
++            if (*next != ',') break;
++            at = next + 1;
++        }
++    }
++
++    if (sharedLodHold && !sharedLodTraceKeys[0]) {
++        SHVI_LOG("coop lod: %s needs TWINPORT_LOD_SHARED_KEYS for the trial", mode);
++        return;
++    }
++    constexpr std::uint8_t batch[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
++    constexpr std::uint8_t allocate[]{0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
++    constexpr std::uint8_t adjust[]{0x56, 0x80, 0x3D, 0x32, 0x8D, 0x9E, 0x09, 0x01};
++    constexpr std::uint8_t adjustCall[]{0xE8, 0x94, 0xE4, 0x18, 0xFB};
++    if (std::memcmp(reinterpret_cast<const void*>(imageBase + 0x4EEBD07), adjustCall, sizeof(adjustCall))) {
++        SHVI_LOG("coop lod: shared selection call signature mismatch");
++        return;
++    }
++    const bool a = HookAt(kLodBatchRva, batch, sizeof(batch), reinterpret_cast<void*>(&ObserveLodBatch),
++                          reinterpret_cast<void**>(&originalLodBatch), "shared batch");
++    const bool b = a && HookAt(kLodAllocateRva, allocate, sizeof(allocate), reinterpret_cast<void*>(&AllocateSharedLod),
++                               reinterpret_cast<void**>(&originalLodAllocate), "shared allocation");
++    const bool c = b && HookAt(kLodAdjustRva, adjust, sizeof(adjust), reinterpret_cast<void*>(&TraceLodAdjust),
++                               reinterpret_cast<void**>(&originalLodAdjust), "shared adjust");
++    if (!c) {
++        if (b) MH_RemoveHook(reinterpret_cast<void*>(imageBase + kLodAllocateRva));
++        if (a) MH_RemoveHook(reinterpret_cast<void*>(imageBase + kLodBatchRva));
++        originalLodAllocate = nullptr;
++        originalLodBatch = nullptr;
++        originalLodAdjust = nullptr;
++    }
++    sharedLodActive = c;
++    char traceMask[2]{};
++    if (c && sharedLodTraceKeys[0] &&
++        GetEnvironmentVariableA("TWINPORT_LOD_VIS_TRACE", traceMask, sizeof(traceMask)) == 1 && traceMask[0] == '1') {
++        constexpr std::uint8_t refresh[]{0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00};
++        const bool ok = HookAt(0x4EEC500, refresh, sizeof(refresh), reinterpret_cast<void*>(&TraceSharedLodMaskRefresh),
++                               reinterpret_cast<void**>(&originalLodMaskRefresh), "LOD visibility source");
++        SHVI_LOG("coop lod: visibility source installed=%u", static_cast<unsigned>(ok));
++    }
++    SHVI_LOG("coop lod: shared selection mode=%s installed=%u", mode, static_cast<unsigned>(c));
++}
++
++void BindEntityLod(std::uintptr_t base, std::size_t size) {
++    char text[4]{};
++    entityLodEnabled = !(GetEnvironmentVariableA("TWINPORT_LOD_NEAR", text, sizeof(text)) && std::strcmp(text, "0") == 0);
++    // TWINPORT_LOD_NEAR=0 with the trace still hooks, to measure the native distances.
++    if (!entityLodEnabled && !lodTraceEnabled && !(sharedLodActive && sharedLodVisibility)) {
++        SHVI_LOG("coop lod: entity nearest-camera LOD off (TWINPORT_LOD_NEAR=0)");
++        return;
++    }
++    constexpr std::uint8_t prologue[]{0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x58, 0x01, 0, 0};
++    if (size < kCameraBlockRva + kCameraBlockSize ||
++        std::memcmp(reinterpret_cast<const void*>(base + kEntityLodRva), prologue, sizeof(prologue)) != 0) {
++        entityLodEnabled = false;
++        SHVI_LOG("coop lod: entity LOD signature mismatch");
++        return;
++    }
++    void* trampoline = nullptr;
++    auto* entry = reinterpret_cast<void*>(base + kEntityLodRva);
++    if (MH_CreateHook(entry, reinterpret_cast<void*>(&NearestEntityLod), &trampoline) != MH_OK) {
++        entityLodEnabled = false;
++        SHVI_LOG("coop lod: entity LOD could not create hook");
++        return;
++    }
++    originalEntityLod = reinterpret_cast<EntityLod>(trampoline);
++    entityLodInstalled = MH_EnableHook(entry) == MH_OK;
++    keepViewCameras = entityLodInstalled;
++    if (entityLodInstalled) pedLodProbe = &LodViewTick;  // local characters' keys, A/B phase, trace window
++    if (entityLodInstalled && lodTraceEnabled) BindLodChainTrace();
++    char coneOption[4]{};
++    if (entityLodInstalled && entityLodEnabled &&
++        !(GetEnvironmentVariableA("TWINPORT_LOD_P1_VIS", coneOption, sizeof(coneOption)) == 1 && coneOption[0] == '0')) {
++        constexpr std::uint8_t prefix[]{0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xB0, 0, 0, 0};
++        constexpr std::uint8_t firstCall[]{0xE8, 0x4F, 0x9E, 0x5C, 0x01};
++        constexpr std::uint8_t secondCall[]{0xE8, 0xCF, 0x9D, 0x5C, 0x01};
++        const bool installed = size >= kLodConeRva + sizeof(prefix) &&
++            std::memcmp(reinterpret_cast<const void*>(base + kFirstLodConeCallRva), firstCall, sizeof(firstCall)) == 0 &&
++            std::memcmp(reinterpret_cast<const void*>(base + kSecondLodConeCallRva), secondCall, sizeof(secondCall)) == 0 &&
++            HookAt(kLodConeRva, prefix, sizeof(prefix), reinterpret_cast<void*>(&ReplayP1LodCone),
++                   reinterpret_cast<void**>(&originalLodCone), "P1 native LOD cone");
++        p1ConeReplayEnabled.store(installed, std::memory_order_relaxed);
++        p1VisAb = GetEnvironmentVariableA("TWINPORT_LOD_P1_VIS_AB", coneOption, sizeof(coneOption)) == 1 &&
++                  coneOption[0] == '1';
++        SHVI_LOG("coop lod: P1 native visibility replay %s%s", installed ? "on" : "unavailable",
++                 p1VisAb ? ", A/B every 10 s" : "");
++    }
++    lodAb = GetEnvironmentVariableA("TWINPORT_LOD_AB", text, sizeof(text)) && std::strcmp(text, "1") == 0;
++    if (!entityLodInstalled) {
++        MH_RemoveHook(entry);
++        entityLodEnabled = false;
++    }
++    SHVI_LOG("coop lod: local characters coherent-camera LOD %s%s", !entityLodInstalled ? "failed" : entityLodEnabled ? "on" : "off (traced)",
++             lodAb ? ", A/B every 10 s" : "");
++}
++
++void BindLodTrace(std::uintptr_t base, std::size_t size) {
++    char minText[4]{};
++    lodMinEnabled = GetEnvironmentVariableA("TWINPORT_LOD_MIN", minText, sizeof(minText)) &&
++                    std::strcmp(minText, "1") == 0;  // objects only, not validated: opt-in
++    char idText[9]{};
++    const auto length = GetEnvironmentVariableA("TWINPORT_LOD_TRACE_ECS", idText, sizeof(idText));
++    unsigned id = 0;
++    lodTracePlayer = length && std::strcmp(idText, "player") == 0 && playerPedGlobal;
++    lodTraceEnabled = lodTracePlayer || (length == 8 && std::strspn(idText, "0123456789abcdefABCDEF") == 8 &&
++                                         sscanf_s(idText, "%8x", &id) == 1);
++    if (length && !lodTraceEnabled)
++        SHVI_LOG("coop lod: TWINPORT_LOD_TRACE_ECS needs eight hexadecimal digits without a prefix");
++    if (!lodTraceEnabled && !lodMinEnabled) {
++        SHVI_LOG("coop lod: nearest-camera LOD off (TWINPORT_LOD_MIN=0)");
++        return;
++    }
++
++    constexpr std::uint8_t query[]{0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x80, 0, 0, 0};
++    constexpr std::uint8_t primaryCall[]{0xE8, 0x60, 0x90, 0x4A, 0x01};
++    constexpr std::uint8_t extraCall[]{0xE8, 0x46, 0x8F, 0x4A, 0x01};
++    constexpr std::uint8_t bounds[]{0x48, 0x83, 0xEC, 0x38, 0xC5, 0xF8, 0x28, 0x02};
++    constexpr std::uint8_t boundsCall[]{0xE8, 0x63, 0x02, 0x00, 0x00};  // at 0x51ECE38, the main candidate
++    constexpr std::uint8_t pedComponent[]{0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D};  // ProbePedLod's two calls
++    constexpr std::uint8_t pedLevel[]{0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCF};
++    const auto matches = [base](std::uintptr_t rva, const auto& bytes) {
++        return std::memcmp(reinterpret_cast<const void*>(base + rva), bytes, sizeof(bytes)) == 0;
++    };
++    if (size < kLodExtraOriginsRva + sizeof(std::uint32_t) ||
++        !matches(kLodQueryRva, query) ||
++        !matches(kLodQueryPrimaryCallRva, primaryCall) ||
++        !matches(kLodQueryExtraCallRva, extraCall) ||
++        !matches(kLodBoundsRva, bounds) || !matches(0x51ECE38, boundsCall) ||
++        !matches(0x4E726B0, pedComponent) || !matches(0x4E72600, pedLevel)) {
++        lodTraceEnabled = false;
++        SHVI_LOG("coop lod: LOD query signature mismatch");
++        return;
++    }
++
++    auto* entry = reinterpret_cast<void*>(base + kLodQueryRva);
++    void* trampoline = nullptr;
++    const auto status = MH_CreateHook(entry, reinterpret_cast<void*>(&LodQueryHook), &trampoline);
++    if (status != MH_OK) {
++        SHVI_LOG("coop lod: LOD query could not create hook (%d)", static_cast<int>(status));
++        return;
++    }
++    originalLodQuery = reinterpret_cast<LodQuery>(trampoline);
++    lodTraceEntity = id;
++    lodTraceLines.store(0, std::memory_order_relaxed);
++    const auto enabled = MH_EnableHook(entry);
++    if (enabled != MH_OK) {
++        MH_RemoveHook(entry);
++        SHVI_LOG("coop lod: LOD query could not enable hook (%d)", static_cast<int>(enabled));
++        return;
++    }
++    lodTraceInstalled = true;
++    constexpr std::uint8_t select[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
++                                    0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00};
++    void* selectTrampoline = nullptr;
++    if (lodTraceEnabled && matches(kLodSelectRva, select) &&
++        MH_CreateHook(reinterpret_cast<void*>(base + kLodSelectRva), reinterpret_cast<void*>(&TraceLodSelect),
++                      &selectTrampoline) == MH_OK) {
++        originalLodSelect = reinterpret_cast<LodSelect>(selectTrampoline);
++        lodSelectInstalled = MH_EnableHook(reinterpret_cast<void*>(base + kLodSelectRva)) == MH_OK;
++        SHVI_LOG("coop lod: selector trace %s", lodSelectInstalled ? "on" : "failed");
++    }
++    SHVI_LOG("coop lod: nearest-camera LOD %s", lodMinEnabled ? "on" : "off (TWINPORT_LOD_MIN=0)");
++    if (lodTraceEnabled) SHVI_LOG("coop lod: trace enabled for ECS %08X, limit %u queries", id, kLodTraceLimit);
++}
++
 +void Bind(EngineTable& table, std::uintptr_t base, std::size_t size) {
 +    constexpr std::uint8_t framePrefix[]{0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53,
 +                                         0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00};
@@ -656,6 +2349,15 @@ new file mode 100644
 +    const auto sceneModeLength = GetEnvironmentVariableA("TWINPORT_SCENE_CAMERA", sceneMode, sizeof(sceneMode));
 +    sceneCameraSecond = !(sceneModeLength > 0 && sceneModeLength < sizeof(sceneMode) && std::strcmp(sceneMode, "first") == 0);
 +    if (!sceneCameraSecond) SHVI_LOG("coop camera: TWINPORT_SCENE_CAMERA=first, the scene camera stays the first view's");
++    char audioTrace[4]{};
++    audioCameraTrace = GetEnvironmentVariableA("TWINPORT_AUDIO_CAMERA_TRACE", audioTrace, sizeof(audioTrace)) == 1 &&
++                       audioTrace[0] == '1';
++    if (audioCameraTrace && QueryPerformanceFrequency(&audioCameraQpcFrequency)) {
++        SHVI_LOG("coop audio camera: scene publication probe enabled source=%s qpc_hz=%lld",
++                 sceneCameraSecond ? "alternating" : "P1", static_cast<long long>(audioCameraQpcFrequency.QuadPart));
++    } else {
++        audioCameraTrace = false;
++    }
 +    // ApplyView's reads of the last camera: lea r15,[rsi+830h] and test byte [rsi+8A0h],8.
 +    constexpr std::uint8_t lastPoseLoad[]{0x4C, 0x8D, 0xBE, 0x30, 0x08, 0x00, 0x00};
 +    constexpr std::uint8_t lastValidTest[]{0xF6, 0x86, 0xA0, 0x08, 0x00, 0x00, 0x08};
@@ -698,12 +2400,19 @@ new file mode 100644
 +        return;
 +    }
 +
++    BindLodTrace(base, size);
++    BindSharedLod();
++    BindEntityLod(base, size);
++    BindSceneReaderTrace(size);
++
 +    table.Bind<std::int32_t(const CoopCameraView*, CoopCameraView*)>(
 +        EngineHash("VI_COOP_SCENE_CAMERA"), &Publish);
++    BindDecorTrace(size);
 +    tickView = reinterpret_cast<TickView>(GetProcAddress(GetModuleHandleW(nullptr), "vodka_coop_tick_view"));
 +    table.Bind<std::int32_t(const CoopCameraView*, std::int32_t)>(
 +        EngineHash("VI_COOP_SECOND_VIEW"), &PublishSecond);
 +    table.Bind<std::int32_t(std::int32_t)>(EngineHash("VI_COOP_VIEW_HISTORY"), &SetViewHistory);
++    table.Bind<std::int32_t(std::uint64_t)>(EngineHash("VI_COOP_LOCAL_PED"), &PublishLocalPed);  // labs LOD
 +    SHVI_LOG("coop camera: second view output %s", tickView ? "available" : "not offered by this runner");
 +    SHVI_LOG("coop camera: scene camera, control heading and viewport hooks installed");
 +}
@@ -712,15 +2421,34 @@ new file mode 100644
 +    Publish(nullptr, nullptr);
 +    if (tickView) PublishSecond(nullptr, 0);
 +    if (!imageBase) return;
++    if (originalLodMaskRefresh) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + 0x4EEC500));
++    if (sharedLodActive) {
++        MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kLodBatchRva));
++        MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kLodAllocateRva));
++    }
++    if (lodTraceInstalled) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kLodQueryRva));
++    if (originalDecorMipAdd) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kDecorMipAddRva));
++    if (lodSelectInstalled) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kLodSelectRva));
++    if (entityLodInstalled) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kEntityLodRva));
++    for (const auto [hooked, rva] : {std::pair{originalLodAdjust != nullptr, kLodAdjustRva},
++                                     std::pair{originalLodCopy != nullptr, kLodCopyRva},
++                                     std::pair{originalLodMask != nullptr, kLodMaskRva}}) {
++        if (hooked) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + rva));
++    }
++    if (originalReadSceneMatrix) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kReadSceneMatrixRva));
++    if (originalReadSceneProvider) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kReadSceneProviderRva));
++    if (originalReadScenePosition) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kReadScenePositionRva));
 +    for (const auto rva : {kBuildFrameRva, kPrepareSceneRva, kBuildFrustumRva, kApplyViewRva,
 +                           kPublishSceneCameraRva, kUpdatePlayerControlCamRva}) {
 +        MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + rva));
 +    }
++    if (originalDecorUpdate) MH_QueueDisableHook(reinterpret_cast<void*>(imageBase + kDecorUpdateRva));
 +    MH_ApplyQueued();
 +}
 +} // namespace coop_camera
 diff --git a/src/games/gta6/coop_camera_view.h b/src/games/gta6/coop_camera_view.h
 new file mode 100644
+index 0000000..f30585d
 --- /dev/null
 +++ b/src/games/gta6/coop_camera_view.h
 @@ -0,0 +1,11 @@
@@ -735,3 +2463,1191 @@ new file mode 100644
 +
 +// The invoker returns a zero-filled result when an engine call fails.
 +inline constexpr int kCoopViewApplied = 1;
+diff --git a/src/games/gta6/coop_decor_trace.inl b/src/games/gta6/coop_decor_trace.inl
+new file mode 100644
+index 0000000..ab62a0e
+--- /dev/null
++++ b/src/games/gta6/coop_decor_trace.inl
+@@ -0,0 +1,501 @@
++// Optional Beta 4 decor diagnostics. Geometry and texture counters use separate native identities.
++std::uint32_t decorEcs[8]{};
++std::uint32_t decorSlots[8]{};
++unsigned decorEcsCount = 0, decorSlotCount = 0;
++std::atomic<unsigned> decorGeometryLines{0}, decorMipLines{0};
++bool decorUnion = false;
++std::atomic<unsigned> decorUnionLines{0};
++
++struct DecorDistanceSample {
++    std::uint64_t frame, ms;
++    std::uintptr_t taggedEntity;
++    const std::uint8_t* state;
++    std::uintptr_t model;
++    gta6::ecs::PackedPosition anchor;
++    float distance, factor;
++};
++
++// Only the frame builder supplies a usable view tag. Keep the samples there.
++thread_local DecorDistanceSample decorDistances[8][2]{};
++
++int DecorOriginView() {
++    float live[3]{};
++    std::memcpy(live, reinterpret_cast<const void*>(imageBase + kLodOriginRva), sizeof(live));
++    AcquireSRWLockShared(&lodCameraLock);
++    bool match[2]{};
++    for (int i = 0; i < 2; ++i) {
++        float distance = 0;
++        for (int j = 0; j < 3; ++j) {
++            const float dx = live[j] - lodCamera[i][j];
++            distance += dx * dx;
++        }
++        match[i] = lodCameraFrame[i] && lodLatestFrame - lodCameraFrame[i] <= 2 && distance < 0.25f;
++    }
++    ReleaseSRWLockShared(&lodCameraLock);
++    return match[0] == match[1] ? 0 : (match[0] ? 1 : 2);
++}
++
++constexpr unsigned kDiscoveryLineLimit = 8192;
++constexpr unsigned kDecorPerBand = 4;
++constexpr float kDecorRadius = 50;
++
++struct DecorCandidate {
++    std::uint32_t key;
++    std::uintptr_t entity, model;
++    const void* state;
++    gta6::ecs::Vec3 position;
++    float range2, distance, factor;
++    int origin, selected, applied, bounded, shown;
++};
++struct DecorDiscoveryFrame {
++    std::uint64_t frame;
++    int view;
++    bool valid[2];
++    gta6::ecs::Vec3 center[2];
++    DecorCandidate candidates[2][3][kDecorPerBand];
++};
++// The selector runs on worker threads, not on the frame builder (D-05 run: 0 lines with a thread_local frame).
++// One shared frame, opened by the builder and flushed when the next one starts, so late worker calls still count.
++DecorDiscoveryFrame decorDiscovery{};
++SRWLOCK decorDiscoveryLock = SRWLOCK_INIT;
++std::atomic<bool> decorDiscoveryOpen{false};
++unsigned decorDiscoveryLines = 0;
++std::atomic<std::uint32_t> decorCalls{0}, decorPrimary{0}, decorInFrame{0}, decorBuilder{0};
++std::atomic<std::uint32_t> decorCallers[8]{};
++
++// The script may remove P2 between frames. Copy the packed position without
++// keeping or dereferencing the game pointer after the snapshot.
++bool ReadDecorPlayerPosition(std::uintptr_t ped, gta6::ecs::Vec3* position) {
++    if (!ped) return false;
++    __try {
++        *position = gta6::ecs::Decode(ReadLod<gta6::ecs::PackedPosition>(
++            reinterpret_cast<const std::uint8_t*>(ped), gta6::ecs::object::kPosition));
++        return std::isfinite(position->x) && std::isfinite(position->y) && std::isfinite(position->z);
++    } __except (EXCEPTION_EXECUTE_HANDLER) {
++        return false;
++    }
++}
++
++void FlushDecorDiscovery();
++
++void BeginDecorDiscovery(std::uint64_t frame, int view) {
++    AcquireSRWLockExclusive(&decorDiscoveryLock);
++    FlushDecorDiscovery();
++    if (discoverDecorPlayers && lodSelectInstalled && view >= 0 && frame % 64 < 8 &&
++        decorDiscoveryLines < kDiscoveryLineLimit) {
++        decorDiscovery = {};
++        decorDiscovery.view = view;
++        const auto p1 = playerPedGlobal ? ReadLod<std::uintptr_t>(
++            reinterpret_cast<const std::uint8_t*>(playerPedGlobal), 0) : 0;
++        decorDiscovery.valid[0] = ReadDecorPlayerPosition(p1, &decorDiscovery.center[0]);
++        decorDiscovery.valid[1] = ReadDecorPlayerPosition(localPed[1].load(std::memory_order_relaxed),
++                                                         &decorDiscovery.center[1]);
++        if (decorDiscovery.valid[0] || decorDiscovery.valid[1]) decorDiscovery.frame = frame;
++    }
++    decorDiscoveryOpen.store(decorDiscovery.frame != 0, std::memory_order_release);
++    ReleaseSRWLockExclusive(&decorDiscoveryLock);
++    static ULONGLONG next = 0;
++    const auto now = GetTickCount64();
++    if (now >= next) {
++        next = now + 10000;
++        char callers[160]{};
++        int used = 0;
++        for (auto& c : decorCallers) {
++            const auto rva = c.load(std::memory_order_relaxed);
++            if (rva && used < 150) used += std::snprintf(callers + used, sizeof(callers) - used, " %X", rva);
++        }
++        SHVI_LOG("coop decor: discovery select calls=%u primary=%u in_frame=%u builder_thread=%u lines=%u callers%s",
++                 decorCalls.load(), decorPrimary.load(), decorInFrame.load(), decorBuilder.load(),
++                 decorDiscoveryLines, callers);
++    }
++}
++
++void ObserveDecorDiscovery(const std::uint8_t* state, std::uintptr_t entity, float distance,
++                           float factor, int selected, std::uintptr_t caller) {
++    constexpr std::uintptr_t kPrimaryCallReturn = 0x3D440BA;
++    decorCalls.fetch_add(1, std::memory_order_relaxed);
++    const auto rva = static_cast<std::uint32_t>(caller - imageBase);
++    for (auto& c : decorCallers) {
++        auto seen = c.load(std::memory_order_relaxed);
++        if (seen == rva) break;
++        if (!seen && c.compare_exchange_strong(seen, rva)) break;
++        if (seen == rva) break;
++    }
++    if (decorBuildThreadView >= 0) decorBuilder.fetch_add(1, std::memory_order_relaxed);
++    if (caller != imageBase + kPrimaryCallReturn) return;
++    decorPrimary.fetch_add(1, std::memory_order_relaxed);
++    if (!decorDiscoveryOpen.load(std::memory_order_acquire) || !state || !entity) return;
++    const auto* object = reinterpret_cast<const std::uint8_t*>(entity);
++    const auto key = ReadLod<std::uint32_t>(object, gta6::ecs::object::kEntityId);
++    const auto model = ReadLod<std::uintptr_t>(state, 0x298);
++    if (!key || !model) return;
++    const auto position = gta6::ecs::Decode(ReadLod<gta6::ecs::PackedPosition>(object, gta6::ecs::object::kPosition));
++    const int applied = ReadLod<std::int32_t>(state, 0x4AC);
++    const int bounded = ReadLod<std::int32_t>(state, 0x4B0);
++    const int shown = ReadLod<std::int32_t>(state, 0x4B4);
++    const int origin = DecorOriginView();
++    AcquireSRWLockExclusive(&decorDiscoveryLock);
++    auto& frame = decorDiscovery;
++    if (frame.frame) decorInFrame.fetch_add(1, std::memory_order_relaxed);
++    for (int p = 0; frame.frame && p < 2; ++p) {
++        if (!frame.valid[p]) continue;
++        const auto& center = frame.center[p];
++        const float dx = position.x - center.x, dy = position.y - center.y, dz = position.z - center.z;
++        const float range2 = dx * dx + dy * dy + dz * dz;
++        if (!(range2 <= kDecorRadius * kDecorRadius)) continue;
++        const unsigned band = range2 <= 100 ? 0 : range2 <= 625 ? 1 : 2;
++        auto& candidates = frame.candidates[p][band];
++        auto* pick = &candidates[0];
++        for (auto& sample : candidates) {
++            if (sample.key == key && sample.entity == entity && sample.state == state && sample.model == model) {
++                pick = &sample;
++                break;
++            }
++            if (!sample.key || (pick->key && sample.range2 > pick->range2)) pick = &sample;
++        }
++        const bool same = pick->key == key && pick->entity == entity && pick->state == state && pick->model == model;
++        if (pick->key && !same && pick->range2 <= range2) continue;
++        *pick = {key, entity, model, state, position, range2, distance, factor, origin,
++                 selected, applied, bounded, shown};
++    }
++    ReleaseSRWLockExclusive(&decorDiscoveryLock);
++}
++
++void EndDecorDiscovery() {}  // flushed by the next BeginDecorDiscovery: worker calls may land after the build
++
++// Under decorDiscoveryLock.
++void FlushDecorDiscovery() {
++    const auto& frame = decorDiscovery;
++    if (!frame.frame) return;
++    for (int p = 0; p < 2; ++p) {
++        for (const auto& band : frame.candidates[p]) {
++            for (const auto& hit : band) {
++                if (!hit.key || decorDiscoveryLines >= kDiscoveryLineLimit) continue;
++                ++decorDiscoveryLines;
++                SHVI_LOG("coop decor discover frame=%llu center=P%d view=P%d origin=P%d "
++                         "ecs=%08X entity=%p data=%p model=%p "
++                         "xyz=%.3f,%.3f,%.3f player=%.3f,%.3f,%.3f range=%.2f "
++                         "dist=%.4g factor=%.4g selected=%d state=%d/%d/%d",
++                         static_cast<unsigned long long>(frame.frame), p + 1, frame.view + 1, hit.origin,
++                         hit.key, reinterpret_cast<const void*>(hit.entity), hit.state,
++                         reinterpret_cast<const void*>(hit.model), hit.position.x, hit.position.y, hit.position.z,
++                         frame.center[p].x, frame.center[p].y, frame.center[p].z, std::sqrt(hit.range2),
++                         hit.distance, hit.factor, hit.selected, hit.applied, hit.bounded, hit.shown);
++            }
++        }
++    }
++    decorDiscovery.frame = 0;
++    if (decorDiscoveryLines == kDiscoveryLineLimit) SHVI_LOG("coop decor: discovery line limit reached");
++}
++
++// D-05: one LOD distance for both views (default; TWINPORT_LOD_UNION=0 turns it off). The level state of an object (+0x4AC applied,
++// +0x4B0 bounded, +0x4B4 shown) is shared by the two views: when each view selects from its own camera, an
++// object 22 m from P1 and 90 m from P2 is asked for level 1 then 3 on alternate frames and never settles
++// (decor-A: shown 3 for P1 at 22 m). The selector gets the nearer of the two views' distances instead.
++// The calls come from worker threads, so the view is the live LOD origin's, not the builder's.
++bool lodUnionAll = false;
++struct LodUnionSlot {
++    const std::uint8_t* state;
++    std::uintptr_t entity, model;
++    float distance[2];
++    std::uint64_t ms[2];
++};
++constexpr unsigned kUnionStripes = 64, kUnionPerStripe = 256, kUnionProbe = 16;
++LodUnionSlot lodUnionSlots[kUnionStripes][kUnionPerStripe]{};
++SRWLOCK lodUnionLocks[kUnionStripes]{};
++std::atomic<std::uint32_t> lodUnionCalls{0}, lodUnionApplied{0}, lodUnionEvicted{0}, lodUnionNoView{0},
++    lodUnionReset{0}, lodUnionStale{0}, lodUnionFarther{0}, lodUnionPredictive{0};
++
++float UnionLodDistance(const std::uint8_t* state, std::uintptr_t entity, float distance) {
++    const int view = DecorOriginView() - 1;
++    if (view < 0) {
++        lodUnionNoView.fetch_add(1, std::memory_order_relaxed);
++        return distance;
++    }
++    const auto model = ReadLod<std::uintptr_t>(state, 0x298);
++    if (!model) return distance;
++    const auto now = GetTickCount64();
++    const auto h = (reinterpret_cast<std::uintptr_t>(state) >> 4) * 0x9E3779B97F4A7C15ull;
++    const unsigned stripe = static_cast<unsigned>(h >> 58), home = static_cast<unsigned>(h >> 32) % kUnionPerStripe;
++    float result = distance;
++    AcquireSRWLockExclusive(&lodUnionLocks[stripe]);
++    LodUnionSlot* slot = nullptr;
++    LodUnionSlot* oldest = nullptr;
++    for (unsigned i = 0; i < kUnionProbe && !slot; ++i) {
++        auto& s = lodUnionSlots[stripe][(home + i) % kUnionPerStripe];
++        if (s.state == state) slot = &s;
++        else if (!oldest || std::max(s.ms[0], s.ms[1]) < std::max(oldest->ms[0], oldest->ms[1])) oldest = &s;
++    }
++    if (!slot || slot->entity != entity || slot->model != model) {
++        if (!slot) {
++            slot = oldest;
++            if (slot->state) lodUnionEvicted.fetch_add(1, std::memory_order_relaxed);
++        }
++        if (slot->state == state) lodUnionReset.fetch_add(1, std::memory_order_relaxed);
++        *slot = {state, entity, model, {distance, distance}, {0, 0}};
++    }
++    slot->distance[view] = distance;
++    slot->ms[view] = now;
++    const float peer = slot->distance[1 - view];
++    const auto age = now - slot->ms[1 - view];
++    if (age > 150) lodUnionStale.fetch_add(1, std::memory_order_relaxed);
++    else if (peer < distance) result = peer;
++    else lodUnionFarther.fetch_add(1, std::memory_order_relaxed);
++    ReleaseSRWLockExclusive(&lodUnionLocks[stripe]);
++    const auto calls = lodUnionCalls.fetch_add(1, std::memory_order_relaxed) + 1;
++    if (result != distance) lodUnionApplied.fetch_add(1, std::memory_order_relaxed);
++    static std::atomic<std::uint64_t> next{0};
++    auto due = next.load(std::memory_order_relaxed);
++    if (now >= due && next.compare_exchange_strong(due, now + 10000))
++        SHVI_LOG("coop lod union: calls=%u nearer_view_used=%u peer_farther=%u peer_stale=%u no_view=%u reset=%u "
++                 "evicted=%u predictive=%u", calls, lodUnionApplied.load(), lodUnionFarther.load(), lodUnionStale.load(),
++                 lodUnionNoView.load(), lodUnionReset.load(), lodUnionEvicted.load(), lodUnionPredictive.load());
++    return result;
++}
++
++float StableDecorDistance(const std::uint8_t* state, std::uintptr_t taggedEntity, float distance,
++                          float factor, std::uintptr_t caller) {
++    if (lodUnionAll) {
++        if (!state || caller != imageBase + 0x3D440BA || !std::isfinite(distance) || distance < 0 ||
++            !std::isfinite(factor) || factor <= 0) return distance;
++        // shortcut: the predictive branch (+0x4DC > 0) also gets the nearer distance; D-05 measures how often.
++        if (!(ReadLod<float>(state, 0x4DC) <= 0)) lodUnionPredictive.fetch_add(1, std::memory_order_relaxed);
++        const auto entity = taggedEntity & ~std::uintptr_t{0xF};
++        return entity ? UnionLodDistance(state, entity, distance) : distance;
++    }
++    // Primary selector call and the ordinary threshold branch. The refinement
++    // call and the predictive branch consume additional native state.
++    constexpr std::uintptr_t kPrimaryCallReturn = 0x3D440BA;
++    const int view = decorBuildThreadView;
++    if (!decorUnion || !state || view < 0 || caller != imageBase + kPrimaryCallReturn ||
++        !std::isfinite(distance) || distance < 0 || !std::isfinite(factor) || factor <= 0 ||
++        !(ReadLod<float>(state, 0x4DC) <= 0)) return distance;
++    const auto* entity = reinterpret_cast<const std::uint8_t*>(taggedEntity & ~std::uintptr_t{0xF});
++    if (!entity) return distance;
++    const auto key = ReadLod<std::uint32_t>(entity, 0x9C);
++    unsigned index = 0;
++    while (index < decorEcsCount && decorEcs[index] != key) ++index;
++    if (index == decorEcsCount || DecorOriginView() != view + 1) return distance;
++    const auto frame = latestBuiltFrame.load(std::memory_order_relaxed);
++    const auto model = ReadLod<std::uintptr_t>(state, 0x298);
++    if (!model || !frame) return distance;
++    const auto anchor = ReadLod<gta6::ecs::PackedPosition>(entity, gta6::ecs::object::kPosition);
++    const auto now = GetTickCount64();
++    const auto peer = decorDistances[index][1 - view];
++    decorDistances[index][view] = {frame, now, taggedEntity, state, model, anchor, distance, factor};
++    if (peer.frame != frame - 1 || now - peer.ms > 150 || peer.taggedEntity != taggedEntity ||
++        peer.state != state || peer.model != model || peer.factor != factor ||
++        std::memcmp(&peer.anchor, &anchor, sizeof(anchor)) || peer.distance >= distance) return distance;
++    if (decorUnionLines.fetch_add(1, std::memory_order_relaxed) < 1024)
++        SHVI_LOG("coop decor union f=%llu view=P%d ecs=%08X native=%.2f input=%.2f",
++                 static_cast<unsigned long long>(frame), view + 1, key, distance, peer.distance);
++    return peer.distance;
++}
++
++void LogDecorGeometry(const std::uint8_t* state, std::uintptr_t entity, float distance, int selected) {
++    if (!decorEcsCount || !state || !entity || decorGeometryLines.load(std::memory_order_relaxed) >= 4096) return;
++    std::uint32_t id = 0;
++    std::memcpy(&id, reinterpret_cast<const void*>(entity + 0x9C), sizeof(id));
++    unsigned i = 0;
++    while (i < decorEcsCount && decorEcs[i] != id) ++i;
++    if (i == decorEcsCount || decorGeometryLines.fetch_add(1, std::memory_order_relaxed) >= 4096) return;
++
++    std::int32_t applied = 0, bounded = 0, shown = 0;
++    std::memcpy(&applied, state + 0x4AC, sizeof(applied));
++    std::memcpy(&bounded, state + 0x4B0, sizeof(bounded));
++    std::memcpy(&shown, state + 0x4B4, sizeof(shown));
++    SHVI_LOG("coop decor geometry ms=%llu frame=%llu ecs=%08X entity=%p build_thread_view=P%d "
++             "origin_view=P%d dist=%.2f selected=%d state=%d/%d/%d",
++             static_cast<unsigned long long>(GetTickCount64()),
++             static_cast<unsigned long long>(latestBuiltFrame.load(std::memory_order_relaxed)),
++             id, reinterpret_cast<const void*>(entity), decorBuildThreadView + 1, DecorOriginView(),
++             distance, selected, applied, bounded, shown);
++}
++
++constexpr std::uintptr_t kDecorMipAddRva = 0xFCFB0;
++constexpr std::uintptr_t kDecorMipSlotsRva = 0x9C3E108;
++using DecorMipAdd = std::uint64_t (*)(std::uint64_t, const std::uint8_t*, std::uint64_t, std::uint64_t);
++DecorMipAdd originalDecorMipAdd = nullptr;
++
++std::uint64_t TraceDecorMip(std::uint64_t job, const std::uint8_t* info, std::uint64_t target, std::uint64_t priority) {
++    if (!info || decorMipLines.load(std::memory_order_relaxed) >= 4096)
++        return originalDecorMipAdd(job, info, target, priority);
++    std::uint16_t index = 0;
++    std::memcpy(&index, info + 6, sizeof(index));
++    unsigned i = 0;
++    while (i < decorSlotCount && decorSlots[i] != index) ++i;
++    if (i == decorSlotCount || decorMipLines.fetch_add(1, std::memory_order_relaxed) >= 4096)
++        return originalDecorMipAdd(job, info, target, priority);
++
++    const auto* slots = *reinterpret_cast<const std::uint8_t* const*>(imageBase + kDecorMipSlotsRva);
++    const auto* slot = slots ? slots + 16 * index : nullptr;
++    const void* texture = nullptr;
++    unsigned queued = 255, resident = 255;
++    if (slot) {
++        std::memcpy(&texture, slot, sizeof(texture));
++        queued = slot[13];
++        resident = slot[14];
++    }
++    const auto outcome = originalDecorMipAdd(job, info, target, priority);
++    SHVI_LOG("coop decor mip ms=%llu frame=%llu slot=%04X tex=%p requested=%u last_queued=%u "
++             "resident_at_request=%u outcome=%llu",
++             static_cast<unsigned long long>(GetTickCount64()),
++             static_cast<unsigned long long>(latestBuiltFrame.load(std::memory_order_relaxed)),
++             static_cast<unsigned>(index), texture, static_cast<unsigned>(target & 0xFF),
++             queued, resident, static_cast<unsigned long long>(outcome));
++    return outcome;
++}
++
++unsigned ReadDecorList(const char* variable, std::uint32_t (&values)[8], std::size_t digits) {
++    char text[80]{};
++    const auto length = GetEnvironmentVariableA(variable, text, sizeof(text));
++    if (!length || length >= sizeof(text)) return 0;
++    const char* at = text;
++    unsigned count = 0;
++    while (count < 8 && std::strspn(at, "0123456789abcdefABCDEF") == digits) {
++        char* next = nullptr;
++        values[count++] = std::strtoul(at, &next, 16);
++        if (!*next) return count;
++        if (*next != ',') return 0;
++        at = next + 1;
++    }
++    return 0;
++}
++
++// Read-only diagnostic around the native update that encloses both selector calls.
++constexpr std::uintptr_t kDecorUpdateRva = 0x3D43BD0;
++constexpr unsigned kDecorUpdateLinesPerKey = 512;
++using DecorUpdate = void (*)(std::uint8_t*);
++DecorUpdate originalDecorUpdate = nullptr;
++std::uint32_t decorUpdateKeys[8]{};
++unsigned decorUpdateCount = 0;
++std::atomic<unsigned> decorUpdateLines[8]{};
++
++struct DecorSelectorSample {
++    unsigned calls = 0;
++    float distance = 0, effective = 0, factor = 0, delta = 0, rate = 0;
++    int origin = 0, level = -1;
++};
++
++struct DecorUpdateSample {
++    const std::uint8_t* state;
++    std::uintptr_t entity;
++    DecorSelectorSample primary, refinement;
++};
++
++// Only correlate the nested calls from this native invocation and its object.
++thread_local DecorUpdateSample* decorUpdateSample = nullptr;
++
++void ObserveDecorUpdateSelection(const std::uint8_t* state, std::uintptr_t entity, std::uintptr_t caller,
++                                 float distance, float effective, float factor, int level) {
++    auto* sample = decorUpdateSample;
++    if (!sample || sample->state != state || sample->entity != entity) return;
++    const auto rva = caller - imageBase;
++    if (rva != 0x3D440BA && rva != 0x3D44505) return;
++    auto& hit = rva == 0x3D440BA ? sample->primary : sample->refinement;
++    hit = {hit.calls + 1, distance, effective, factor, ReadLod<float>(state, 0x4DC),
++           ReadLod<float>(state, 0x4E0), DecorOriginView(), level};
++}
++
++struct DecorUpdateLevels {
++    std::int32_t applied, bounded, shown;
++};
++
++DecorUpdateLevels ReadDecorUpdateLevels(const std::uint8_t* state) {
++    return {ReadLod<std::int32_t>(state, 0x4AC), ReadLod<std::int32_t>(state, 0x4B0),
++            ReadLod<std::int32_t>(state, 0x4B4)};
++}
++
++std::uint32_t ReadDecorUpdateKey(std::uintptr_t entity) {
++    __try {
++        return ReadLod<std::uint32_t>(reinterpret_cast<const std::uint8_t*>(entity), gta6::ecs::object::kEntityId);
++    } __except (EXCEPTION_EXECUTE_HANDLER) {
++        return 0;
++    }
++}
++
++void TraceDecorUpdate(std::uint8_t* state) {
++    const auto frame = latestBuiltFrame.load(std::memory_order_relaxed);
++    if (!state || !frame || frame % 64 >= 8) return originalDecorUpdate(state);
++    // This path first refreshes the state before dereferencing state+8.
++    if (state[0x4EC] == 1) return originalDecorUpdate(state);
++    const auto entity = ReadLod<std::uintptr_t>(state, 8) & ~std::uintptr_t{0xF};
++    if (!entity) return originalDecorUpdate(state);
++    const auto key = ReadDecorUpdateKey(entity);
++    unsigned index = 0;
++    while (index < decorUpdateCount && decorUpdateKeys[index] != key) ++index;
++    if (index == decorUpdateCount || decorUpdateLines[index].load(std::memory_order_relaxed) >= kDecorUpdateLinesPerKey)
++        return originalDecorUpdate(state);
++
++    const int origin = DecorOriginView();
++    const auto model = ReadLod<std::uintptr_t>(state, 0x298);
++    const auto before = ReadDecorUpdateLevels(state);
++    const auto previousDistance = ReadLod<float>(state, 0x4D8);
++    DecorUpdateSample sample{state, entity, {}, {}};
++    auto* prior = decorUpdateSample;
++    decorUpdateSample = &sample;
++    originalDecorUpdate(state);
++    decorUpdateSample = prior;
++
++    const auto frameAfter = latestBuiltFrame.load(std::memory_order_relaxed);
++    const int originAfter = DecorOriginView();
++    const bool same = (ReadLod<std::uintptr_t>(state, 8) & ~std::uintptr_t{0xF}) == entity &&
++                      ReadLod<std::uintptr_t>(state, 0x298) == model;
++    const auto after = same ? ReadDecorUpdateLevels(state) : DecorUpdateLevels{};
++    if (decorUpdateLines[index].fetch_add(1, std::memory_order_relaxed) >= kDecorUpdateLinesPerKey) return;
++    const auto& p = sample.primary;
++    const auto& r = sample.refinement;
++    SHVI_LOG("coop decor update ms=%llu frame=%llu/%llu origin=P%d/P%d tid=%lu ecs=%08X entity=%p data=%p model=%p "
++             "same=%u before=%d/%d/%d after=%d/%d/%d previous=%.9g "
++             "primary=%u,P%d,%.9g,%.9g,%.9g,%.9g,%.9g,%d refinement=%u,P%d,%.9g,%.9g,%.9g,%.9g,%.9g,%d",
++             static_cast<unsigned long long>(GetTickCount64()), static_cast<unsigned long long>(frame),
++             static_cast<unsigned long long>(frameAfter), origin, originAfter, GetCurrentThreadId(), key,
++             reinterpret_cast<const void*>(entity), static_cast<const void*>(state), reinterpret_cast<const void*>(model),
++             same ? 1u : 0u, before.applied, before.bounded, before.shown, after.applied, after.bounded, after.shown,
++             previousDistance, p.calls, p.origin, p.distance, p.effective, p.factor, p.delta, p.rate, p.level,
++             r.calls, r.origin, r.distance, r.effective, r.factor, r.delta, r.rate, r.level);
++}
++
++void BindDecorTrace(std::size_t size) {
++    decorEcsCount = ReadDecorList("TWINPORT_DECOR_LOD_ECS", decorEcs, 8);
++    decorUpdateCount = ReadDecorList("TWINPORT_DECOR_LOD_UPDATE_ECS", decorUpdateKeys, 8);
++    decorSlotCount = ReadDecorList("TWINPORT_DECOR_MIP_SLOTS", decorSlots, 4);
++    char useUnion[4]{};
++    decorUnion = decorEcsCount &&
++                 GetEnvironmentVariableA("TWINPORT_DECOR_LOD_UNION", useUnion, sizeof(useUnion)) == 1 &&
++                 useUnion[0] == '1';
++    char discovery[16]{};
++    discoverDecorPlayers = GetEnvironmentVariableA("TWINPORT_DECOR_LOD_DISCOVER", discovery, sizeof(discovery)) == 7 &&
++                           std::strcmp(discovery, "players") == 0;
++    char unionAll[4]{};
++    lodUnionAll = !(GetEnvironmentVariableA("TWINPORT_LOD_UNION", unionAll, sizeof(unionAll)) == 1 && unionAll[0] == '0');  // on by default, =0 turns it off
++    if (!decorEcsCount && !decorSlotCount && !discoverDecorPlayers && !lodUnionAll && !decorUpdateCount) return;
++
++    constexpr std::uint8_t select[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
++    if ((decorEcsCount || discoverDecorPlayers || lodUnionAll || decorUpdateCount) && !lodSelectInstalled) {
++        lodSelectInstalled = HookAt(kLodSelectRva, select, sizeof(select), reinterpret_cast<void*>(&TraceLodSelect),
++                                    reinterpret_cast<void**>(&originalLodSelect), "decor geometry");
++    }
++    if (decorUpdateCount) {
++        constexpr std::uint8_t update[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
++                                        0x48, 0x81, 0xEC, 0x68, 0x06, 0x00, 0x00};
++        const bool installed = lodSelectInstalled && size >= kDecorUpdateRva + sizeof(update) &&
++            HookAt(kDecorUpdateRva, update, sizeof(update), reinterpret_cast<void*>(&TraceDecorUpdate),
++                   reinterpret_cast<void**>(&originalDecorUpdate), "decor update trace");
++        if (!installed) originalDecorUpdate = nullptr;
++        SHVI_LOG("coop decor: update trace installed=%u keys=%u budget_per_key=%u", installed ? 1u : 0u,
++                 decorUpdateCount, kDecorUpdateLinesPerKey);
++    }
++    constexpr std::uint8_t add[]{0x41, 0x57, 0x41, 0x56, 0x41, 0x55};
++    if (decorSlotCount && size >= kDecorMipSlotsRva + sizeof(void*)) {
++        if (!HookAt(kDecorMipAddRva, add, sizeof(add), reinterpret_cast<void*>(&TraceDecorMip),
++                    reinterpret_cast<void**>(&originalDecorMipAdd), "decor mip requests")) originalDecorMipAdd = nullptr;
++    }
++    if (lodUnionAll) SHVI_LOG("coop lod union: one distance for both views installed=%u", lodSelectInstalled ? 1u : 0u);
++    if (discoverDecorPlayers)
++        SHVI_LOG("coop decor: player discovery installed=%u radius=%.0f budget=%u",
++                 static_cast<unsigned>(lodSelectInstalled), kDecorRadius, kDiscoveryLineLimit);
++    SHVI_LOG("coop decor: geometry=%u mip=%u (use runner mip diagnostics if the mip hook is already taken)",
++             lodSelectInstalled ? decorEcsCount : 0, originalDecorMipAdd ? decorSlotCount : 0);
++}
++
+diff --git a/src/games/gta6/coop_shared_lod.inl b/src/games/gta6/coop_shared_lod.inl
+new file mode 100644
+index 0000000..6c6fc3f
+--- /dev/null
++++ b/src/games/gta6/coop_shared_lod.inl
+@@ -0,0 +1,381 @@
++// Beta 4 Labs. Observe native requests, or arbitrate geometry before native allocation.
++constexpr std::uintptr_t kLodAllocateRva = 0x10E4630;
++constexpr std::uintptr_t kLodBatchRva = 0x4EEBCB0;
++constexpr std::size_t kLodWorkStride = 0xE0;
++constexpr unsigned kLodMaxGroup = 16384;
++constexpr auto kLodCacheSlots = 16384u;
++constexpr std::uintptr_t kLodFirstGroup = 0x983BD10;
++bool sharedLodMerge = false;
++bool sharedLodHold = false;
++bool sharedLodVisibility = false;
++std::atomic<unsigned> sharedLodVisibilityLines{0};
++bool traceSharedLodHold = false;
++std::atomic<unsigned> sharedLodHoldChecks{0};
++int LocalPedOfKey(std::uint32_t key, int* slot);
++std::uint32_t sharedLodTraceKeys[8]{};
++std::atomic<unsigned> sharedLodLines{0};
++SRWLOCK sharedLodLock = SRWLOCK_INIT;
++
++struct SharedLodView {
++    std::uint64_t frame, ms, epoch;
++    int view;
++    std::uint32_t period;
++    std::uint8_t camera[0x38];
++};
++SharedLodView sharedLodCamera{}, sharedLodLastView[2]{};
++std::uint64_t sharedLodEpoch = 1;
++
++template <class T>
++T ReadLod(const std::uint8_t* record, std::size_t at) {
++    T value;
++    std::memcpy(&value, record + at, sizeof(value));
++    return value;
++}
++
++void ClearSharedLodView(bool reset) {
++    AcquireSRWLockExclusive(&sharedLodLock);
++    if (reset) {
++        ++sharedLodEpoch;
++        sharedLodLastView[0] = sharedLodLastView[1] = {};
++    }
++    sharedLodCamera = {};
++    ReleaseSRWLockExclusive(&sharedLodLock);
++}
++
++void SetSharedLodView(int view, std::uint64_t frame) {
++    AcquireSRWLockShared(&viewLock);
++    const auto period = secondPeriod;
++    const bool split = hasSecondView && !hasRequestedView && tickView;
++    if (view < 0 || !split) {
++        ReleaseSRWLockShared(&viewLock);
++        return;
++    }
++
++    SharedLodView token{frame, GetTickCount64(), 0, view, period, {}};
++    std::memcpy(token.camera, reinterpret_cast<const void*>(imageBase + kCameraBlockRva), sizeof(token.camera));
++    AcquireSRWLockExclusive(&sharedLodLock);
++    const auto& prior = sharedLodLastView[view];
++    if (prior.frame) {
++        float oldQuaternion[4], newQuaternion[4];
++        std::memcpy(oldQuaternion, prior.camera + 0x10, sizeof(oldQuaternion));
++        std::memcpy(newQuaternion, token.camera + 0x10, sizeof(newQuaternion));
++        float dot = 0;
++        for (int i = 0; i < 4; ++i) dot += oldQuaternion[i] * newQuaternion[i];
++        float moved = 0;
++        for (int i = 0; i < 3; ++i) {
++            const float dx = ReadLod<float>(prior.camera, 4 * i) - ReadLod<float>(token.camera, 4 * i);
++            moved += dx * dx;
++        }
++        // Discard cached requests on cuts, large moves, a break in cadence or a period change.
++        if (!(moved <= 64 && std::abs(dot) >= 0.9659f) || token.ms - prior.ms > 250 ||
++            token.frame <= prior.frame || token.frame - prior.frame > period || period != prior.period) {
++            ++sharedLodEpoch;
++            sharedLodLastView[0] = sharedLodLastView[1] = {};
++        }
++    }
++    token.epoch = sharedLodEpoch;
++    sharedLodLastView[view] = sharedLodCamera = token;
++    ReleaseSRWLockExclusive(&sharedLodLock);
++    ReleaseSRWLockShared(&viewLock);
++}
++
++bool SharedLodViewMatches() {
++    return sharedLodCamera.frame &&
++           std::memcmp(sharedLodCamera.camera, reinterpret_cast<const void*>(imageBase + kCameraBlockRva),
++                       sizeof(sharedLodCamera.camera)) == 0;
++}
++
++struct SharedLodRequest {
++    std::uint64_t frame, epoch;
++    float anchor[3], raw, effective;
++    std::uint8_t detail[5];
++    std::uint8_t c8, cb;
++};
++struct SharedLodEntry {
++    const std::uint8_t* persistent;
++    const std::uint8_t* settings;
++    std::uintptr_t owner;
++    std::uint32_t key;
++    SharedLodRequest requests[2];
++    SharedLodRequest preceding[2];
++    struct Visibility {
++        std::uint64_t frame, epoch, ms;
++        float anchor[3];
++        std::uint8_t nativeMask;
++    } visibility[2];
++};
++SharedLodEntry sharedLodCache[kLodCacheSlots]{};
++
++SharedLodEntry& SharedLodEntryFor(const std::uint8_t* persistent, const std::uint8_t* settings, std::uint32_t key) {
++    const auto hash = (reinterpret_cast<std::uintptr_t>(persistent) >> 4) ^ (key * 0x9E3779B9u) ^
++                      (reinterpret_cast<std::uintptr_t>(settings) >> 3);
++    return sharedLodCache[hash & (kLodCacheSlots - 1)];
++}
++
++bool IsSharedLodGroup(const std::uint8_t* group) {
++    const auto address = reinterpret_cast<std::uintptr_t>(group);
++    const auto first = imageBase + kLodFirstGroup;
++    return address >= first && address - first <= 3 * 0xE8 && (address - first) % 0xE8 == 0;
++}
++
++bool SharedLodKeySelected(std::uint32_t key) {
++    for (const auto wanted : sharedLodTraceKeys) {
++        if (wanted && key == wanted) return true;
++    }
++    return false;
++}
++
++bool TraceSharedLodKey(std::uint32_t key) {
++    return SharedLodKeySelected(key) &&
++           sharedLodLines.fetch_add(1, std::memory_order_relaxed) < 4096;
++}
++
++using LodBatch = void (*)(std::uint8_t*, unsigned, unsigned);
++LodBatch originalLodBatch = nullptr;
++thread_local std::uint64_t sharedLodBatchFrame = 0;
++
++void ObserveLodBatch(std::uint8_t* group, unsigned from, unsigned to) {
++    const auto previous = sharedLodBatchFrame;
++    AcquireSRWLockShared(&sharedLodLock);
++    sharedLodBatchFrame = IsSharedLodGroup(group) && SharedLodViewMatches() ? sharedLodCamera.frame : 0;
++    ReleaseSRWLockShared(&sharedLodLock);
++    originalLodBatch(group, from, to);
++    sharedLodBatchFrame = previous;
++}
++
++void ObserveLodAdjust(const void* setting, const std::uint8_t* work, const std::uint8_t* persistent) {
++    const auto* settings = static_cast<const std::uint8_t*>(setting);
++    if (!sharedLodBatchFrame || !settings || !work || !persistent || !IsSharedLodGroup(reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(settings) - 0x44)) || settings[9] != 1 ||
++        ReadLod<const std::uint8_t*>(work, 0xD0) != persistent) return;
++    const auto owner = ReadLod<std::uintptr_t>(work, 0x40);
++    const auto key = ReadLod<std::uint32_t>(work, 0x48);
++    if (!key || !owner || (persistent[0xCB] & 1)) return;
++
++    AcquireSRWLockExclusive(&sharedLodLock);
++    if (sharedLodBatchFrame == sharedLodCamera.frame && SharedLodViewMatches()) {
++        auto& entry = SharedLodEntryFor(persistent, settings, key);
++        if (entry.persistent != persistent || entry.settings != settings || entry.owner != owner || entry.key != key)
++            entry = {persistent, settings, owner, key, {}, {}, {}};
++        auto& request = entry.requests[sharedLodCamera.view];
++        if ((sharedLodHold || traceSharedLodHold) && SharedLodKeySelected(key) && request.frame != sharedLodCamera.frame)
++            entry.preceding[sharedLodCamera.view] = request;
++        request.frame = sharedLodCamera.frame;
++        request.epoch = sharedLodCamera.epoch;
++        std::memcpy(request.anchor, work + 0x10, sizeof(request.anchor));
++        request.raw = ReadLod<float>(work, 0x4C);
++        request.effective = ReadLod<float>(work, 0x68);
++        std::memcpy(request.detail, work + 0x84, sizeof(request.detail));
++        request.c8 = work[0xC8];
++        request.cb = work[0xCB];
++    }
++    ReleaseSRWLockExclusive(&sharedLodLock);
++}
++
++// Only borrow an affirmative native visibility bit. The other view keeps its
++// own raw witness, and both requests still go through the native quota allocator.
++void PrepareSharedLodVisibility(const void* setting, std::uint8_t* work, std::uint32_t key) {
++    if (!sharedLodVisibility || !sharedLodBatchFrame || !setting) return;
++    if (sharedLodTraceKeys[0] && !SharedLodKeySelected(key)) return;  // no keys: every character
++    const auto* settings = static_cast<const std::uint8_t*>(setting);
++    if (!IsSharedLodGroup(reinterpret_cast<const std::uint8_t*>(reinterpret_cast<std::uintptr_t>(settings) - 0x44)) ||
++        settings[9] != 1) return;
++    const auto* persistent = ReadLod<const std::uint8_t*>(work, 0xD0);
++    const auto owner = ReadLod<std::uintptr_t>(work, 0x40);
++    if (!persistent || !owner || (persistent[0xCB] & 1) || (work[0xCB] & 1)) return;
++
++    SharedLodEntry::Visibility local{}, other{};
++    local.nativeMask = work[0xC8];
++    std::memcpy(local.anchor, work + 0x10, sizeof(local.anchor));
++    local.ms = GetTickCount64();
++    float anchorDeltaSquared = 0;
++    int view = -1;
++    bool use = false;
++    AcquireSRWLockExclusive(&sharedLodLock);
++    if (sharedLodBatchFrame == sharedLodCamera.frame && SharedLodViewMatches() &&
++        local.ms >= sharedLodCamera.ms && local.ms - sharedLodCamera.ms <= 150) {
++        view = sharedLodCamera.view;
++        local.frame = sharedLodCamera.frame;
++        local.epoch = sharedLodCamera.epoch;
++        auto& entry = SharedLodEntryFor(persistent, settings, key);
++        if (entry.persistent != persistent || entry.settings != settings || entry.owner != owner || entry.key != key)
++            entry = {persistent, settings, owner, key, {}, {}, {}};
++        other = entry.visibility[1 - view];
++        entry.visibility[view] = local;
++        for (int i = 0; i < 3; ++i) {
++            const float dx = local.anchor[i] - other.anchor[i];
++            anchorDeltaSquared += dx * dx;
++        }
++        use = local.nativeMask == 0 && (other.nativeMask & 1) && other.frame &&
++              local.frame - 1 == other.frame && other.epoch == local.epoch &&
++              local.ms >= other.ms && local.ms - other.ms <= 150 &&
++              anchorDeltaSquared <= 1.0f;
++        if (use) work[0xC8] |= 1;
++    }
++    ReleaseSRWLockExclusive(&sharedLodLock);
++    if (use && sharedLodVisibilityLines.fetch_add(1, std::memory_order_relaxed) < (sharedLodTraceKeys[0] ? 512u : 8u)) {
++        SHVI_LOG("coop lod visibility: f=%llu view=P%d key=%08X persistent=%p work=%p mask=%02X other=%02X used=01",
++                 static_cast<unsigned long long>(local.frame), view + 1, key, persistent, work,
++                 local.nativeMask, other.nativeMask);
++    }
++}
++
++using LodMaskRefresh = bool (*)(std::uint8_t*);
++LodMaskRefresh originalLodMaskRefresh = nullptr;
++std::atomic<unsigned> sharedLodMaskWrites{0};
++
++bool TraceSharedLodMaskRefresh(std::uint8_t* persistent) {
++    if (!persistent) return originalLodMaskRefresh(persistent);
++    const auto key = ReadLod<std::uint32_t>(persistent, 0x48);
++    const auto before = persistent[0xC8];
++    const auto result = originalLodMaskRefresh(persistent);
++    if (result && SharedLodKeySelected(key) &&
++        sharedLodMaskWrites.fetch_add(1, std::memory_order_relaxed) < 2048) {
++        const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
++        SHVI_LOG("coop lod visibility source: ms=%llu tid=%lu caller=%llX key=%08X persistent=%p mask=%02X->%02X",
++                 static_cast<unsigned long long>(GetTickCount64()), GetCurrentThreadId(),
++                 static_cast<unsigned long long>(caller - imageBase), key, persistent, before, persistent[0xC8]);
++    }
++    return result;
++}
++
++using LodAllocate = void (*)(std::uint8_t*);
++LodAllocate originalLodAllocate = nullptr;
++
++void AllocateSharedLod(std::uint8_t* group) {
++    if (!IsSharedLodGroup(group) || group[0x4D] != 1) {
++        originalLodAllocate(group);
++        return;
++    }
++    const auto count = ReadLod<unsigned>(group, 4);
++    auto* entries = ReadLod<std::uint8_t*>(group, 8);
++    if (!count || count > kLodMaxGroup || !entries) {
++        originalLodAllocate(group);
++        return;
++    }
++
++    SharedLodView token{};
++    const auto* settings = group + 0x44;
++    const auto now = GetTickCount64();
++    AcquireSRWLockShared(&sharedLodLock);
++    if (SharedLodViewMatches() && now - sharedLodCamera.ms <= 150) {
++        token = sharedLodCamera;
++        const auto otherToken = sharedLodLastView[1 - token.view];
++        const bool pair = otherToken.frame && otherToken.frame < token.frame && otherToken.epoch == token.epoch &&
++                          token.frame - otherToken.frame < token.period && now - otherToken.ms <= 150;
++        for (unsigned i = 0; i < count; ++i) {
++            auto* work = entries + i * kLodWorkStride;
++            const auto* persistent = ReadLod<const std::uint8_t*>(work, 0xD0);
++            if (!persistent || (persistent[0xCB] & 1) || !ReadLod<std::uintptr_t>(persistent, 0x40)) continue;
++            const auto key = ReadLod<std::uint32_t>(work, 0x48);
++            const auto& record = SharedLodEntryFor(persistent, settings, key);
++            if (record.persistent != persistent || record.settings != settings || record.key != key ||
++                record.owner != ReadLod<std::uintptr_t>(persistent, 0x40)) continue;
++            const auto& local = record.requests[token.view];
++            const auto& remote = record.requests[1 - token.view];
++            if (local.frame != token.frame || local.epoch != token.epoch ||
++                std::memcmp(work + 0x84, local.detail, sizeof(local.detail)) != 0 || work[0xC8] != local.c8) continue;
++            const bool fresh = pair && remote.frame == otherToken.frame && remote.epoch == token.epoch;
++            float anchorDelta = 0;
++            for (int axis = 0; axis < 3; ++axis) {
++                const auto dx = local.anchor[axis] - remote.anchor[axis];
++                anchorDelta += dx * dx;
++            }
++            // Only a freshly evaluated native visible/detail request can improve the live candidate.
++            // Special LODs, changed anchors, explicit entity overrides and dead owners stay native.
++            const bool takeRemote = fresh && (remote.c8 & 1) && (remote.cb & 1) == 0 &&
++                                    remote.detail[0] <= 4 && remote.detail[0] < local.detail[0] &&
++                                    local.detail[0] <= 4 &&
++                                    anchorDelta <= 9 && std::isfinite(remote.raw) && std::isfinite(remote.effective) &&
++                                    ReadLod<std::uint16_t>(work, 0xC2) == 0 &&
++                                    ((local.cb ^ remote.cb) & 0xA0) == 0;
++            // The allocator must already count geometry for this record in this view.
++            // Its visibility/override inputs remain native, including in the publication.
++            const bool quotaGate = (local.c8 & 0xFB) || (local.cb & 2);
++            if (TraceSharedLodKey(key)) {
++                SHVI_LOG("coop lod request f=%llu view=P%d key=%08X persistent=%p batch=%zu local=%u c8=%02X "
++                         "other=%u other_c8=%02X fresh=%u proposed=%u raw=%.2f effective=%.2f quota_gate=%u mode=%s",
++                         static_cast<unsigned long long>(token.frame), token.view + 1, key,
++                         static_cast<const void*>(persistent), static_cast<std::size_t>((reinterpret_cast<std::uintptr_t>(group) -
++                         imageBase - kLodFirstGroup) / 0xE8), local.detail[0], local.c8, remote.detail[0],
++                         remote.c8, static_cast<unsigned>(fresh), takeRemote ? remote.detail[0] : local.detail[0],
++                         takeRemote ? remote.raw : local.raw, takeRemote ? remote.effective : local.effective,
++                         static_cast<unsigned>(quotaGate), sharedLodHold ? "hold" : sharedLodMerge ? "merge" : "observe");
++            }
++            if ((sharedLodHold || traceSharedLodHold) && SharedLodKeySelected(key)) {
++                const auto& prior = record.preceding[token.view];
++                float shift = 0;
++                for (int axis = 0; axis < 3; ++axis) {
++                    const float delta = local.anchor[axis] - prior.anchor[axis];
++                    shift += delta * delta;
++                }
++                // Compare native requests from the same view. A single downgrade
++                // gets one revisit near the threshold. In particular, do not feed
++                // the held request into the next observation or open the gate.
++                const char* rejection = nullptr;
++                if (!quotaGate) rejection = "quota";
++                else if (token.period != 2 || token.frame < 3 || prior.frame != token.frame - 2)
++                    rejection = "cadence";
++                else if (prior.epoch != token.epoch) rejection = "epoch";
++                else if (local.detail[0] > 4 || local.detail[0] != prior.detail[0] + 1)
++                    rejection = "native_step";
++                else if (prior.detail[2] != prior.detail[0]) rejection = "secondary";
++                else if (!(local.c8 & prior.c8 & 1)) rejection = "visibility";
++                else if ((local.cb ^ prior.cb) & 0xA3) rejection = "flags";
++                else if (ReadLod<std::uint16_t>(work, 0xC2) != 0) rejection = "override";
++                else if (!(shift <= 0.25f)) rejection = "anchor";
++                else if (!(prior.raw > 0 && std::isfinite(local.raw) && std::isfinite(prior.raw) &&
++                           std::abs(local.raw - prior.raw) <= 0.05f * prior.raw)) rejection = "raw";
++                else if (!(local.effective >= prior.effective && std::isfinite(local.effective) &&
++                           prior.effective > 0 && std::isfinite(prior.effective) &&
++                           local.effective <= 1.05f * prior.effective)) rejection = "effective";
++
++                if (traceSharedLodHold && local.detail[0] != prior.detail[0] &&
++                    sharedLodHoldChecks.fetch_add(1, std::memory_order_relaxed) < 1024) {
++                    int slot = -1;
++                    const int ped = LocalPedOfKey(key, &slot);
++                    SHVI_LOG("coop lod hold_check f=%llu prior=%llu view=P%d key=%08X ped=P%d slot=%d "
++                             "mode=%s first=%s gate=%u lod=%u/%u c8=%02X/%02X epochs=%llu/%llu "
++                             "raw=%.6g/%.6g effective=%.6g/%.6g shift2=%.6g",
++                             static_cast<unsigned long long>(token.frame),
++                             static_cast<unsigned long long>(prior.frame), token.view + 1, key, ped + 1, slot,
++                             sharedLodHold ? "hold" : sharedLodMerge ? "merge" : "observe",
++                             rejection ? rejection : "eligible", static_cast<unsigned>(quotaGate),
++                             prior.detail[0], local.detail[0], prior.c8, local.c8,
++                             static_cast<unsigned long long>(prior.epoch),
++                             static_cast<unsigned long long>(local.epoch),
++                             prior.raw, local.raw, prior.effective, local.effective, shift);
++                }
++                if (sharedLodHold && !rejection) {
++                    work[0x84] = prior.detail[0];
++                    work[0x86] = prior.detail[2];
++                    if (TraceSharedLodKey(key))
++                        SHVI_LOG("coop lod hold f=%llu view=P%d key=%08X native=%u submitted=%u",
++                                 static_cast<unsigned long long>(token.frame), token.view + 1, key,
++                                 local.detail[0], prior.detail[0]);
++                }
++            }
++            if (!takeRemote || !quotaGate || !sharedLodMerge) continue;
++            std::memcpy(work + 0x4C, &remote.raw, sizeof(remote.raw));
++            std::memcpy(work + 0x68, &remote.effective, sizeof(remote.effective));
++            // Keep the live previous level (+85) and the separate secondary
++            // selection (+87/+88), which the allocator counts independently.
++            work[0x84] = remote.detail[0];
++            work[0x86] = remote.detail[2];
++        }
++    }
++    ReleaseSRWLockShared(&sharedLodLock);
++    originalLodAllocate(group);
++    if (!token.frame || !sharedLodTraceKeys[0] || ReadLod<unsigned>(group, 4) != count ||
++        ReadLod<std::uint8_t*>(group, 8) != entries) return;
++    for (unsigned i = 0; i < count; ++i) {
++        auto* work = entries + i * kLodWorkStride;
++        const auto key = ReadLod<std::uint32_t>(work, 0x48);
++        if (!TraceSharedLodKey(key)) continue;
++        const auto* persistent = ReadLod<const std::uint8_t*>(work, 0xD0);
++        if (!persistent || (persistent[0xCB] & 1) || !ReadLod<std::uintptr_t>(persistent, 0x40)) continue;
++        SHVI_LOG("coop lod allocated f=%llu view=P%d key=%08X persistent=%p geom=%u secondary=%u tier=%u c8=%02X raw=%.2f",
++                 static_cast<unsigned long long>(token.frame), token.view + 1, key,
++                 static_cast<const void*>(persistent), persistent[0x84], persistent[0x87],
++                 persistent[0x78], persistent[0xC8], ReadLod<float>(persistent, 0x4C));
++    }
++}
+diff --git a/src/games/gta6/coop_spawn_bridge.inl b/src/games/gta6/coop_spawn_bridge.inl
+new file mode 100644
+index 0000000..9010261
+--- /dev/null
++++ b/src/games/gta6/coop_spawn_bridge.inl
+@@ -0,0 +1,33 @@
++// This profile is bound only for build 1794606036, where the ped wrapper
++// uses this same ownership check. Let the game choose the eligible owner.
++std::atomic<std::uint64_t> g_coopSpawnUntilUs{0};
++
++bool CoopHasPedOwner() {
++    if (!t_tickThread || !g_heaps.imageBase) return false;
++    __try {
++        std::uint32_t owner = 0;
++        reinterpret_cast<char (*)(std::uint32_t*)>(g_heaps.imageBase + 0x4F61E80)(&owner);
++        return owner != 0;
++    } __except (EXCEPTION_EXECUTE_HANDLER) {
++        return false;
++    }
++}
++
++std::int32_t CoopRequestPedOwner() {
++    if (CoopHasPedOwner()) {
++        g_coopSpawnUntilUs.store(0, std::memory_order_relaxed);
++        return 1;
++    }
++    g_coopSpawnUntilUs.store(NowUs() + 500000, std::memory_order_relaxed);
++    return 0;
++}
++
++bool CoopSpawnTick(std::uint64_t nowUs) {
++    // The core's tick lock serializes this function. Limit extra ticks to the
++    // same minimum interval as regular plugin ticks.
++    static std::uint64_t nextTickUs = 0;
++    if (nowUs >= g_coopSpawnUntilUs.load(std::memory_order_relaxed) ||
++        nowUs < nextTickUs || !CoopHasPedOwner()) return false;
++    nextTickUs = nowUs + 15000;
++    return true;
++}
+diff --git a/src/games/gta6/gta6_profile.cpp b/src/games/gta6/gta6_profile.cpp
+index 46a16dc..3ed8a91 100644
+--- a/src/games/gta6/gta6_profile.cpp
++++ b/src/games/gta6/gta6_profile.cpp
+@@ -37,11 +37,16 @@
+ // Engine functions are bound by signature through core/engine_call.h; RAGE
+ // handlers will join them once the VM's native dispatch is found.
+ #include "core/engine_call.h"
++#include "coop_camera_view.h"
++#include <cmath>
++#include <cstddef>
++#include <cstring>
+ #include "core/game_profile.h"
+ #include "core/log.h"
+ #include "core/pattern.h"
+ #include "core/probes.h"
+ #include "games/gta6/gta6_mode.h"
++#include "games/gta6/vi_entry_points.h"
+ #include "games/gta6/vi_ecs.h"
+ #include "games/gta6/vi_script.h"
+ #include "games/gta6/vi_vehicle_experiment.h"
+@@ -1035,6 +1040,7 @@ std::uint64_t NowUs() {
+ // thread if the menu was opened on another worker. Keep regular menu ticks alive.
+ constexpr std::uint32_t kMainStory = 0x5B5EEFFEu;
+ std::atomic<bool> g_wantStoryTick{false};
++std::atomic<std::uint64_t> g_wantStoryUntilUs{0};
+ 
+ bool IsMainStoryTick() {
+     __try {
+@@ -1044,6 +1050,37 @@ bool IsMainStoryTick() {
+     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+ }
+ 
++#include "coop_camera_bridge.inl"
++
++// 4PlayersCoop v1.1.0 (vyksav), adapted for TwinPort on 2026-12-18.
++std::atomic<std::uint64_t> g_coopRemovalUntilUs{0};
++
++bool CoopHasPedRemovalContext() {
++    if (!t_tickThread || !g_heaps.imageBase) return false;
++    __try {
++        return reinterpret_cast<const void* (*)()>(g_heaps.imageBase + 0x0A54D90)() != nullptr;
++    } __except (EXCEPTION_EXECUTE_HANDLER) {
++        return false;
++    }
++}
++
++std::int32_t CoopRequestPedRemovalContext() {
++    if (CoopHasPedRemovalContext()) {
++        g_coopRemovalUntilUs.store(0, std::memory_order_relaxed);
++        return 1;
++    }
++    g_coopRemovalUntilUs.store(NowUs() + 500000, std::memory_order_relaxed);
++    return 0;
++}
++
++bool CoopRemovalTick(std::uint64_t nowUs) {
++    static std::uint64_t nextTickUs = 0;
++    if (nowUs >= g_coopRemovalUntilUs.load(std::memory_order_relaxed) ||
++        nowUs < nextTickUs || !CoopHasPedRemovalContext()) return false;
++    nextTickUs = nowUs + 15000;
++    return true;
++}
++
+ bool IsStoryObject(std::uintptr_t object, std::uint32_t program, std::uint32_t typeIndex) {
+     if (!object) return false;
+     const auto type = *reinterpret_cast<const std::uintptr_t*>(object);
+@@ -1090,9 +1127,12 @@ void TickAfterScriptCall() {
+     static std::atomic_flag busy = ATOMIC_FLAG_INIT;
+     if (busy.test_and_set(std::memory_order_acquire)) return;
+     struct Release { ~Release() { busy.clear(std::memory_order_release); } } release;
+-    const bool storyTick = g_wantStoryTick.load(std::memory_order_relaxed) && IsMainStoryTick() &&
+-                           g_wantStoryTick.exchange(false, std::memory_order_relaxed);
+-    if (!g_vi.gate.Allow(GetCurrentThreadId(), NowUs()) && !storyTick) return;
++    const std::uint64_t nowUs = NowUs();
++    const bool storyTick = IsMainStoryTick() &&
++                           ((g_wantStoryTick.load(std::memory_order_relaxed) &&
++                             g_wantStoryTick.exchange(false, std::memory_order_relaxed)) ||
++                            nowUs < g_wantStoryUntilUs.load(std::memory_order_relaxed));
++    if (!g_vi.gate.Allow(GetCurrentThreadId(), nowUs) && !storyTick && !CoopRemovalTick(nowUs)) return;
+     std::uint64_t n = ticks.fetch_add(1, std::memory_order_relaxed);
+     if (n == 0) SHVI_LOG("gta6: first tick (after script_call, thread %lu)", GetCurrentThreadId());
+     // T1.4 runtime check: script_call rate per tick (async continuations resume through it).
+@@ -1269,6 +1309,7 @@ public:
+         return true;
+     }
+     void RemoveTick() override {
++        coop_camera::Disable();
+         if (g_link.target) MH_DisableHook(g_link.target);
+         if (g_call.target) MH_DisableHook(g_call.target);
+         g_vi.tick = nullptr;
+@@ -1341,6 +1382,9 @@ public:
+         if (logged.fetch_add(1) < 16)
+             SHVI_LOG("gta6: script_function_call program 0x%08X (%p) offset 0x%X argc %u retc %u on thread %p", program,
+                      reinterpret_cast<void*>(prog), offset, argc, retc, t_tickThread);
++        if (!IsMainStoryTick()) {
++            g_wantStoryUntilUs.store(NowUs() + 3000000ull, std::memory_order_relaxed);
++        }
+         int heap = -2;
+         if (g_heaps.imageBase) {
+             HeapProbe hp{};
+@@ -1488,6 +1532,10 @@ private:
+         };
+         NativeBindReport rep = BindNativeTable(t, build_, exe.image.begin, exe.image.size, readId, engine_);
+         if (build_ == 1794606036u && g_call.original) {
++            coop_camera::playerPedGlobal = playerPed_;  // labs: TWINPORT_LOD_TRACE_ECS=player
++            coop_camera::Bind(engine_, exe.image.begin, exe.image.size);
++            if (g_heaps.imageBase)  // engine functions verified by ResolveScriptRuntime
++                engine_.Bind<std::int32_t()>(EngineHash("VI_COOP_REQUEST_PED_REMOVAL_CONTEXT"), &CoopRequestPedRemovalContext);
+             engine_.Bind<std::uint64_t()>(EngineHash("VI_GET_JASON_VEHICLE_SERVICE"), &JasonVehicleService);
+             engine_.Bind<std::uint32_t(std::uintptr_t)>(EngineHash("VI_GET_JASON_VEHICLE_ITEM_SERIAL"), &JasonVehicleItemSerial);
+         }
+@@ -1546,8 +1594,14 @@ private:
+         SHVI_LOG("gta6: native census %s", g_census.out ? "on (shvi\\native_census.tsv)" : "off");
+         // Script heaps: this build only (fixed RVAs). shvi\\script_heap.txt = auto | 0 | 1 | 2 switches the heap
+         // around script_function_call; without the file the heaps are only logged.
+-        if (build_ == 1794606036u) {
++        const auto* badEntry = build_ == 1794606036u
++            ? gta6::FirstEntryMismatch(reinterpret_cast<const std::uint8_t*>(exe.image.begin), exe.image.size) : nullptr;
++        if (badEntry)
++            SHVI_LOG("gta6: engine function at +%llx differs: direct engine calls stay off",
++                     static_cast<unsigned long long>(badEntry->rva));
++        if (build_ == 1794606036u && !badEntry) {
+             g_heaps.imageBase = exe.image.begin;
++            SHVI_LOG("gta6: direct engine calls verified (%zu functions)", std::size(gta6::kEntryPoints));
+             // Default heap 2: the pooled types the async creators allocate have regions in heaps 1 and 2, and
+             // heap 1 crashed the game in run 17; ped and object creation completed under heap 2 (2026-11-26).
+             std::string m = ReadSmallFile(host.exeDir + L"\\shvi\\script_heap.txt");
+diff --git a/src/games/gta6/vi_entry_points.h b/src/games/gta6/vi_entry_points.h
+new file mode 100644
+index 0000000..3b1a448
+--- /dev/null
++++ b/src/games/gta6/vi_entry_points.h
+@@ -0,0 +1,36 @@
++// Engine functions of Xbox build 1794606036 that are called directly by RVA.
++// The build timestamp alone does not prove the code: another mod or a repacked title may differ.
++#pragma once
++#include "core/pattern.h"
++
++#include <span>
++
++namespace shvi::gta6 {
++struct EntryPoint {
++    std::uintptr_t rva;
++    std::string_view pattern;  // wildcards: the TLS read that the VODKA runner may rewrite
++};
++inline constexpr EntryPoint kEntryPoints[]{
++    {0x0BF810, "56 57 55 53 48 85 C9 74 4B 44 8B 15"},                            // object lookup
++    {0x644920, "41 57 41 56 41 54 56 57 53 48 83 EC 28 8B 05"},                   // script heap leave
++    {0x644B10, "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 38 89 D7 8B 05"},    // script heap enter
++    {0xA54D90, "56 48 83 EC 30 48 8D 74 24 2C 48 89 F1 E8"},                      // ped removal context
++    {0x205D410, "41 57 41 56 41 54 56 57 53 48 83 EC 28 83 39 00 48 89 CE 0F 84"},  // unpin
++    {0x381A110, "41 57 41 56 41 54 56 57 53 48 83 EC 38 48 89 D7 8B 05"},         // pin
++    {0x4F61E80, "56 57 53 48 83 EC 30 48 8D 7C 24 2C 48 89 CE 48 89 F9 E8"},      // ped creation owner
++    {0x4F61F00, "? ? ? ? ? ? ? ? ? 48 8B 00 48 8B 90 78 14 00 00 31 C0 48 85 D2"},  // owner id
++    {0x4F61F30, "56 48 83 EC 20 85 C9 75 08 31 C0 48 83 C4 20 5E C3"},            // owner instance
++};
++
++// The first entry whose code differs, or null when all of them match.
++inline const EntryPoint* FirstEntryMismatch(const std::uint8_t* image, std::size_t size,
++                                            std::span<const EntryPoint> entries = kEntryPoints) {
++    for (const auto& e : entries) {
++        const auto p = scan::Pattern::Parse(e.pattern);
++        if (!p || e.rva > size || p->size() > size - e.rva) return &e;
++        for (std::size_t i = 0; i < p->size(); ++i)
++            if (p->mask[i] && image[e.rva + i] != p->bytes[i]) return &e;
++    }
++    return nullptr;
++}
++}  // namespace shvi::gta6
+diff --git a/tests/overlay/warp_test.cpp b/tests/overlay/warp_test.cpp
+index c335b54..86c2721 100644
+--- a/tests/overlay/warp_test.cpp
++++ b/tests/overlay/warp_test.cpp
+@@ -272,6 +272,24 @@ void CheckGameKeepsGoing() {
+ // The review-fix modes. Runs after the first 10 good frames; returns -1 when the mode is done
+ // (success decided by CHECKs), 0 to continue with the common checks, >0 on a fatal error.
+ int ExtraMode(const std::string& mode) {
++    if (mode == "idle") {
++        CHECK(ov::UnregisterPresent(&ReadbackCallback, nullptr) == SHVI_OK);
++        g_ticking = false;
++        g_list->Clear();
++        const auto before = ov::GetStatus().frames;
++        if (int rc = Frames(60)) return rc;
++        CHECK(ov::GetStatus().frames == before);
++        g_ticking = true;
++        if (int rc = Frame()) return rc;
++        CHECK(ov::GetStatus().frames == before + 1);
++        g_ticking = false;
++        g_list->Clear();
++        CHECK(ov::RegisterPresent(&ReadbackCallback, nullptr) == SHVI_OK);
++        if (int rc = Frame()) return rc;
++        CHECK(IsColor(ReadPixel(320, 180), 0, 0, 255, 255));
++        CHECK(ov::GetStatus().frames == before + 2);
++        return -1;
++    }
+     if (mode == "drawfault") {  // a fault inside the overlay's own step, not in a callback
+         ov::testing::FaultNextFrame();
+         if (int rc = Frames(1)) return rc;
+@@ -398,10 +416,10 @@ int Run(const std::string& mode) {
+ 
+ int main(int argc, char** argv) {
+     std::string mode = argc > 1 ? argv[1] : "early";
+-    static const char* modes[] = {"early", "late", "fp16", "fault", "drawfault", "closefault", "disable", "stale",
++    static const char* modes[] = {"idle", "early", "late", "fp16", "fault", "drawfault", "closefault", "disable", "stale",
+                                   "recreate"};
+     if (std::find(std::begin(modes), std::end(modes), mode) == std::end(modes)) {
+-        std::printf("usage: shvi_overlay_warp early|late|fp16|fault|drawfault|closefault|disable|stale|recreate\n");
++        std::printf("usage: shvi_overlay_warp idle|early|late|fp16|fault|drawfault|closefault|disable|stale|recreate\n");
+         return 2;
+     }
+     int rc = Run(mode);
+diff --git a/tests/tests.cpp b/tests/tests.cpp
+index 7e60e61..3e95ef2 100644
+--- a/tests/tests.cpp
++++ b/tests/tests.cpp
+@@ -17,6 +17,7 @@
+ #include "shvi/shvi.hpp"
+ #include "games/gta6/vi_script.h"
+ #include "games/gta6/vi_vehicle_experiment.h"
++#include "games/gta6/vi_entry_points.h"
+ #include "core/game_ready.h"
+ #include "games/gta6/vi_ecs.h"
+ #include "games/gta6/vi_thread_context.h"
+@@ -99,6 +100,18 @@ TEST(pattern_find_and_rip) {
+     CHECK(hit && hit->value == base + 100 && hit->candidate == 0);
+ }
+ 
++TEST(gta6_entry_points_refuse_changed_code) {
++    constexpr gta6::EntryPoint entries[]{{2, "56 ? 57"}, {8, "C3"}};
++    std::uint8_t image[9]{0, 0, 0x56, 0xAA, 0x57, 0, 0, 0, 0xC3};
++    CHECK(!gta6::FirstEntryMismatch(image, sizeof(image), entries));
++    image[3] = 0xBB;  // wildcard
++    CHECK(!gta6::FirstEntryMismatch(image, sizeof(image), entries));
++    CHECK(gta6::FirstEntryMismatch(image, sizeof(image) - 1, entries) == &entries[1]);  // past the image
++    image[4] = 0xE9;  // another mod's jump
++    CHECK(gta6::FirstEntryMismatch(image, sizeof(image), entries) == &entries[0]);
++    for (const auto& e : gta6::kEntryPoints) CHECK(scan::Pattern::Parse(e.pattern).has_value());
++}
++
+ TEST(pattern_falls_through_ambiguous_and_validates) {
+     alignas(16) std::uint8_t img[256] = {};
+     auto base = reinterpret_cast<std::uintptr_t>(img);
+@@ -329,7 +342,10 @@ TEST(invoker_has_mapped_and_abi_1_5) {
+     CHECK(SHVI_API_HAS(&a, native_exists));
+     CHECK(offsetof(shvi_api, script_function_call) == offsetof(shvi_api, native_exists) + sizeof(void*));  // 1.6 follows
+     CHECK(offsetof(shvi_api, script_object_pin) == offsetof(shvi_api, script_function_call) + sizeof(void*));  // 1.7 follows
+-    CHECK(SHVI_ABI_MINOR >= 7 && sizeof(shvi_api) == offsetof(shvi_api, script_object_unpin) + sizeof(void*));
++    CHECK(offsetof(shvi_api, native_call_succeeded) == offsetof(shvi_api, script_object_unpin) + sizeof(void*));
++    CHECK(SHVI_ABI_MINOR >= 8 && sizeof(shvi_api) == offsetof(shvi_api, native_call_succeeded) + sizeof(void*));
++    a.size = offsetof(shvi_api, native_call_succeeded);
++    CHECK(!SHVI_API_HAS(&a, native_call_succeeded) && SHVI_API_HAS(&a, script_object_unpin));
+     {
+         shvi_api old{};
+         old.size = offsetof(shvi_api, script_function_call);  // a 1.5 host

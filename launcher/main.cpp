@@ -8,6 +8,7 @@
 #include <iphlpapi.h>
 #include <windowsx.h>
 #include <dwmapi.h>
+#include <hidsdi.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <tlhelp32.h>
@@ -22,7 +23,7 @@
 #include "art.h"
 #include "../plugin/twinport_i18n.h"
 
-#define VERSION_TEXT L"0.8.0 Beta 3"
+#define VERSION_TEXT L"0.8.0 Beta 5"
 static const int W = 676, H = 470;
 
 // ---------------------------------------------------------------- colors and fonts
@@ -68,8 +69,8 @@ static std::wstring PadCount(int n) { return TF("launcher.log.pads", "Controller
 struct Line { std::wstring text; COLORREF color; };
 
 static HINSTANCE g_inst;
-static HWND g_main, g_popup, g_about;
-static int g_scale = 1;
+static HWND g_main, g_popup, g_about, g_textWnd;
+static int g_scale = 1, g_baseScale = 1;
 static const int PLAYERS = 4;  // P1-P4: XInput's 4 slots; the runner shares 4 host pads with the plugin
 static std::wstring g_pkg;              // folder of this exe = package root with the scripts
 static std::wstring g_vodkaOverride;    // folder picked with Setup
@@ -102,6 +103,7 @@ enum {
     CMD_SOLO, CMD_COOP, CMD_TOGGLE_MODS, CMD_VERIFY, CMD_REFRESH, CMD_UNINSTALL, CMD_README, CMD_ABOUT, CMD_CONTROLLERS,
     CMD_NOP, CMD_LANG_AUTO, CMD_LANG_FIRST, CMD_LANG_LAST = CMD_LANG_FIRST + 7,
     CMD_VIEW_FIRST, CMD_VIEW_LAST = CMD_VIEW_FIRST + 3, CMD_INVITE,
+    CMD_OPEN_LOG, CMD_MESSAGES, CMD_PAD_REPORT, CMD_COPY_TEXT,
 };
 enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED };
 enum { TASK_STATUS = 1, TASK_PLAY, TASK_VERIFY, TASK_UNINSTALL };
@@ -134,8 +136,27 @@ static std::wstring St(const wchar_t *key) {
     auto it = g_status.find(key);
     return it == g_status.end() ? L"" : it->second;
 }
+// The largest whole scale at which the main window fits the screen it is on.
+static int BigScale() {
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(MonitorFromWindow(g_main, MONITOR_DEFAULTTOPRIMARY), &mi);
+    return std::max(g_baseScale, (int)std::min((mi.rcWork.right - mi.rcWork.left) / W, (mi.rcWork.bottom - mi.rcWork.top) / H));
+}
+static void ToggleSize() {
+    int before = g_scale;
+    g_scale = g_scale > g_baseScale ? g_baseScale : BigScale();
+    RECT r; GetWindowRect(g_main, &r);
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(MonitorFromWindow(g_main, MONITOR_DEFAULTTOPRIMARY), &mi);
+    int w = W * g_scale, h = H * g_scale;
+    int x = r.left + (W * before - w) / 2, y = r.top + (H * before - h) / 2;
+    x = std::max((int)mi.rcWork.left, std::min(x, (int)mi.rcWork.right - w));
+    y = std::max((int)mi.rcWork.top, std::min(y, (int)mi.rcWork.bottom - h));
+    SetWindowPos(g_main, nullptr, x, y, w, h, SWP_NOZORDER);
+    InvalidateRect(g_main, nullptr, FALSE);
+}
 static bool Enabled(int id) {
-    if (id == ID_MAX) return false;
+    if (id == ID_MAX) return BigScale() > g_baseScale;
     if (g_busy && (id == ID_PLAY || id == ID_SETUP || id == ID_MODS_CHECK)) return false;
     // The plugin reads the view when the game starts: the mode changes only while the game is closed.
     if (id >= ID_SOLO && id <= ID_SPLIT_SIDE) return !g_busy && !g_gameRunning;
@@ -420,17 +441,31 @@ static void DrawConsole(HDC dc) {
     Fill(dc, r.left + 2, r.top + 2, r.right - 2, r.bottom - 2, C_BLACK);
     const int lh = 18, x = r.left + 10, top = r.top + 8;
     const int rows = (r.bottom - r.top - 16) / lh - 1;  // last row is the prompt
-    int last = (int)g_console.size() - g_scroll, first = std::max(0, last - rows);
-    HRGN clip = CreateRectRgn(r.left + 2, r.top + 2, r.right - 2, r.bottom - 2);
+    // Long messages wrap. The newest are whole; the oldest shown may be cut with "...". A click opens them all in a text window.
+    const UINT wrap = DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX | DT_END_ELLIPSIS;
+    auto height = [&](int i) {
+        RECT t{0, 0, r.right - 6 - x, 0};
+        SelectObject(dc, fTerm);
+        DrawTextW(dc, g_console[i].text.c_str(), (int)g_console[i].text.size(), &t, wrap | DT_CALCRECT);
+        return std::max(lh, (int)t.bottom + 2);
+    };
+    int last = (int)g_console.size() - g_scroll, first = last, room = rows * lh;
+    while (first > 0 && room >= lh) room -= height(--first);
+    int cut = std::max(0, -room);  // what the oldest one lacks
+    HRGN clip = CreateRectRgn(r.left + 2, r.top + 2, r.right - 2, top + rows * lh);
     SelectClipRgn(dc, clip);
-    for (int i = first, row = 0; i < last; i++, row++) {
-        RECT t{x, top + row * lh, r.right - 6, top + row * lh + lh};
-        Text(dc, g_console[i].text, t, fTerm, g_console[i].color, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    for (int i = first, y = top; i < last; i++) {
+        RECT t{x, y, r.right - 6, y + height(i) - (i == first ? cut : 0)};
+        int saved = SaveDC(dc);  // Text does not clip
+        IntersectClipRect(dc, t.left, t.top, t.right, t.bottom);
+        Text(dc, g_console[i].text, t, fTerm, g_console[i].color, wrap);
+        RestoreDC(dc, saved);
+        y = t.bottom;
     }
+    SelectClipRgn(dc, nullptr);
     RECT p{x, top + rows * lh, r.right - 6, top + rows * lh + lh};
     Text(dc, g_busy ? L">" : L">", p, fTerm, C_TERM, DT_SINGLELINE);
     if (g_cursorOn || g_busy) Fill(dc, x + 10, p.top + 13, x + 20, p.top + 15, C_TERM);
-    SelectClipRgn(dc, nullptr);
     DeleteObject(clip);
 }
 
@@ -627,6 +662,8 @@ static void OpenMenu(int i) {
         items = {{T("launcher.menu.open_vodka", "Open VODKA folder"), CMD_OPEN_VODKA, false, !hasVodka, false},
                  {T("launcher.menu.open_coop", "Open co-op folder"), CMD_OPEN_COOP, false, false, false},
                  {T("launcher.menu.open_logs", "Open VODKA logs"), CMD_OPEN_LOGS, false, St(L"logsDir").empty(), false},
+                 {T("launcher.menu.open_log", "Open TwinPort log"), CMD_OPEN_LOG, false, St(L"coopReady") != L"yes", false},
+                 {T("launcher.menu.messages", "Messages and errors..."), CMD_MESSAGES, false, false, false},
                  {L"", 0, false, false, true},
                  {T("launcher.exit", "Exit"), CMD_EXIT, false, false, false}};
         break;
@@ -653,6 +690,7 @@ static void OpenMenu(int i) {
         items = {{T("launcher.menu.refresh", "Refresh detection"), CMD_REFRESH, false, g_busy, false},
                  {T("launcher.menu.verify", "Verify co-op files"), CMD_VERIFY, false, g_busy || St(L"coopReady") != L"yes", false},
                  {T("launcher.menu.controllers", "Game Controllers..."), CMD_CONTROLLERS, false, false, false},
+                 {T("launcher.menu.pad_report", "Controller diagnostic..."), CMD_PAD_REPORT, false, false, false},
                  {L"", 0, false, false, true},
                  {T("launcher.menu.uninstall", "Restore Solo and uninstall..."), CMD_UNINSTALL, false, g_busy || g_gameRunning, false}};
         break;
@@ -814,7 +852,69 @@ static void ShowAbout() {
     ShowWindow(g_about, SW_SHOW);
 }
 
+// ---------------------------------------------------------------- text window: errors, messages and diagnostics, whole
+// A plain Windows window: resizable, with scroll bars, text that can be selected and copied.
+static const int TEXT_EDIT = 1;
+static LRESULT CALLBACK TextProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    static HFONT font;
+    static const int BUTTONS[] = {CMD_COPY_TEXT, CMD_OPEN_LOGS, CMD_OPEN_LOG};
+    HWND edit = GetDlgItem(h, TEXT_EDIT);
+    switch (m) {
+    case WM_CREATE: {
+        NONCLIENTMETRICSW nc{sizeof nc};
+        SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof nc, &nc, 0);
+        font = CreateFontIndirectW(&nc.lfMessageFont);
+        edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+                               0, 0, 0, 0, h, (HMENU)(INT_PTR)TEXT_EDIT, g_inst, nullptr);
+        SendMessageW(edit, EM_SETLIMITTEXT, 0, 0);
+        SendMessageW(edit, WM_SETFONT, (WPARAM)font, 0);
+        const std::wstring names[] = {T("launcher.text.copy", "Copy all"), T("launcher.menu.open_logs", "Open VODKA logs"), T("launcher.menu.open_log", "Open TwinPort log")};
+        for (int i = 0; i < 3; i++)
+            SendMessageW(CreateWindowExW(0, L"BUTTON", names[i].c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 0, 0, h, (HMENU)(INT_PTR)BUTTONS[i], g_inst, nullptr),
+                         WM_SETFONT, (WPARAM)font, 0);
+        return 0;
+    }
+    case WM_SIZE: {
+        int dpi = GetDpiForWindow(h), gap = MulDiv(8, dpi, 96), bw = MulDiv(190, dpi, 96), bh = MulDiv(28, dpi, 96), W2 = LOWORD(l), H2 = HIWORD(l);
+        bw = std::min(bw, (W2 - 4 * gap) / 3);
+        MoveWindow(edit, gap, gap, W2 - 2 * gap, H2 - bh - 3 * gap, TRUE);
+        for (int i = 0; i < 3; i++) MoveWindow(GetDlgItem(h, BUTTONS[i]), gap + i * (bw + gap), H2 - bh - gap, bw, bh, TRUE);
+        return 0;
+    }
+    case WM_COMMAND:
+        if (LOWORD(w) == CMD_COPY_TEXT) { SendMessageW(edit, EM_SETSEL, 0, -1); SendMessageW(edit, WM_COPY, 0, 0); SetFocus(edit); }
+        if (LOWORD(w) == CMD_OPEN_LOGS || LOWORD(w) == CMD_OPEN_LOG) PostMessageW(g_main, WM_COMMAND, LOWORD(w), 0);
+        return 0;
+    case WM_DESTROY: g_textWnd = nullptr; DeleteObject(font); return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static void ShowText(const std::wstring &title, const std::wstring &body) {
+    std::wstring text = L"TwinPort " VERSION_TEXT L", VODKA " + (St(L"version").empty() ? std::wstring(L"?") : St(L"version")) + L", " + ModeName(Mode()) + L"\n\n" + body;
+    wchar_t home[MAX_PATH];  // the text is made to be shared: without the name of the Windows account
+    if (DWORD n = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH); n && n < MAX_PATH)
+        for (size_t at; (at = text.find(home)) != std::wstring::npos;) text.replace(at, n, L"%USERPROFILE%");
+    std::wstring lines;
+    for (wchar_t c : text) { if (c == L'\n') lines += L'\r'; lines += c; }
+    if (!g_textWnd) {
+        RECT r; GetWindowRect(g_main, &r);
+        int dpi = GetDpiForWindow(g_main), w = MulDiv(760, dpi, 96), h = MulDiv(480, dpi, 96);
+        g_textWnd = CreateWindowExW(0, L"TwinPortText", L"", WS_OVERLAPPEDWINDOW, (r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, g_main, nullptr, g_inst, nullptr);
+    }
+    SetWindowTextW(g_textWnd, (L"TwinPort - " + title).c_str());
+    SetDlgItemTextW(g_textWnd, TEXT_EDIT, lines.c_str());
+    ShowWindow(g_textWnd, SW_SHOWNORMAL);
+    SetForegroundWindow(g_textWnd);
+    SetFocus(GetDlgItem(g_textWnd, TEXT_EDIT));
+}
+static std::wstring Messages() {
+    std::wstring all;
+    for (const auto &line : g_console) all += line.text + L"\n";
+    return all;
+}
+
 // ---------------------------------------------------------------- scripts
+static std::wstring g_output;  // what the running script said, shown whole if it fails
 static std::wstring PowerShell() {
     wchar_t path[MAX_PATH];
     if (SearchPathW(nullptr, L"pwsh.exe", nullptr, MAX_PATH, path, nullptr)) return path;
@@ -836,7 +936,8 @@ static void PostLine(const std::string &bytes) {
 // Run one package script without a console window. Output lines come back as WM_APP_LINE.
 static void RunScript(int task, const std::wstring &script, const std::wstring &args) {
     g_busy = true;
-    g_error = false;
+    if (task != TASK_STATUS) g_error = false;  // the status check that follows a failure must not hide it
+    g_output.clear();
     InvalidateRect(g_main, nullptr, FALSE);
     std::wstring command = L"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
                            L"try { & " + Quote(g_pkg + L"\\app\\" + script) + L" " + args +
@@ -895,8 +996,13 @@ static void OnScriptLine(std::wstring line) {
         return;
     }
     if (line.empty()) return;
+    g_output += line + L"\n";
     if (line.rfind(L"ERROR: ", 0) == 0) Log(L"[!!] " + line.substr(7), C_TERM_ERR);
     else Log(L"  " + line, C_TERM_DIM);
+}
+static void LogPads(int n) {
+    if (n) Log(L"[OK] " + PadCount(n));
+    else Log(L"[!!] " + T("launcher.pads.none", "No controller detected: see Tools, Controller diagnostic."), C_TERM_WARN);
 }
 static void ReportStatus() {
     if (St(L"vodkaDir").empty()) {
@@ -908,7 +1014,7 @@ static void ReportStatus() {
     else Log(L"[OK] " + TF("launcher.log.runtime", "VODKA {0} runtime detected", {v}));
     Log(St(L"kerosene") == L"yes" ? L"[OK] " + T("launcher.log.kerosene", "Kerosene found in mods") : L"[--] " + T("launcher.log.no_kerosene", "No Kerosene in mods"),
         St(L"kerosene") == L"yes" ? C_TERM : C_TERM_DIM);
-    if (g_pads >= 0) Log(L"[OK] " + PadCount(g_pads));
+    if (g_pads >= 0) LogPads(g_pads);
     if (St(L"coopReady") == L"yes") Log(L"[OK] " + T("launcher.log.coop_ready", "Co-op patch ready"));
     else Log(L"[!!] " + T("launcher.log.no_runner", "No co-op runner for this VODKA"), C_TERM_WARN);
     if (St(L"nativeModsDisabled") == L"yes") Log(L"[!!] " + T("launcher.log.mods_disabled", "Mods are disabled in the VODKA launcher"), C_TERM_WARN);
@@ -920,13 +1026,14 @@ static void OnScriptDone(int task, DWORD code) {
         g_statusLoaded = true;
         // TwinPort always opens on Co-op: "open TwinPort, click Play" must start co-op whatever VODKA last ran.
         g_mods = St(L"externalMods") == L"On";
-        if (!g_playRequested) ReportStatus();  // after Play, keep the "click Play in VODKA" hint in view
+        if (!g_playRequested && !g_error) ReportStatus();  // keep the "click Play in VODKA" hint, or the error, in view
     } else {
         g_error = code != 0;
         if (code == 0 && task == TASK_PLAY) { g_playRequested = true; Log(L"[OK] " + T("launcher.log.opened", "VODKA launcher opened: click Play")); Log(L"[..] " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join")); Log(L"[..] " + T("launcher.log.menu", "In game, F8 or RB + D-Pad Right opens the TwinPort menu")); }
         if (code == 0 && task == TASK_VERIFY) Log(L"[OK] " + T("launcher.log.verified", "Co-op files verified"));
         if (code == 0 && task == TASK_UNINSTALL) Log(L"[OK] " + T("launcher.log.restored", "Solo restored: this folder can be removed"));
         if (code != 0) Log(L"[!!] " + TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), C_TERM_ERR);
+        if (code != 0) ShowText(TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), g_output + L"\n----\n" + Messages());
         Refresh();
     }
     InvalidateRect(g_main, nullptr, FALSE);
@@ -983,6 +1090,47 @@ static bool ScanPads(bool emptySlotsToo) {
         g_ps[i] = c ? s : XINPUT_STATE{};
     }
     return changed;
+}
+// Every controller Windows knows, Xbox or not: XInput alone hides the others, so a pad the game cannot use looked unplugged.
+struct HidPad { std::wstring name; DWORD vid, pid; bool xinput; };
+static bool IsPlayStation(const HidPad &p) {  // the models VODKA reads by itself (DualShock 4, DualSense)
+    return !p.xinput && p.vid == 0x054C && (p.pid == 0x05C4 || p.pid == 0x09CC || p.pid == 0x0BA0 || p.pid == 0x0CE6 || p.pid == 0x0DF2);
+}
+static std::vector<HidPad> HidPads(bool names) {
+    std::vector<HidPad> pads;
+    UINT n = 0;
+    if (GetRawInputDeviceList(nullptr, &n, sizeof(RAWINPUTDEVICELIST)) == (UINT)-1 || !n) return pads;
+    std::vector<RAWINPUTDEVICELIST> list(n += 8);  // some room for one plugged in meanwhile
+    n = GetRawInputDeviceList(list.data(), &n, sizeof(RAWINPUTDEVICELIST));
+    if (n == (UINT)-1) return pads;
+    for (UINT i = 0; i < n; i++) {
+        RID_DEVICE_INFO info{sizeof info};
+        UINT size = sizeof info;
+        if (list[i].dwType != RIM_TYPEHID || GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICEINFO, &info, &size) == (UINT)-1) continue;
+        if (info.hid.usUsagePage != 1 || (info.hid.usUsage != 4 && info.hid.usUsage != 5)) continue;  // joystick, gamepad
+        wchar_t path[512]{};
+        size = 511;
+        if (GetRawInputDeviceInfoW(list[i].hDevice, RIDI_DEVICENAME, path, &size) == (UINT)-1) continue;
+        HidPad pad{L"", info.hid.dwVendorId, info.hid.dwProductId, wcsstr(path, L"IG_") || wcsstr(path, L"ig_")};
+        if (names) {
+            HANDLE f = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            wchar_t name[128]{};
+            if (f != INVALID_HANDLE_VALUE) { if (HidD_GetProductString(f, name, sizeof name - sizeof *name)) pad.name = name; CloseHandle(f); }
+        }
+        pads.push_back(pad);
+    }
+    return pads;
+}
+static int g_psPads = 0;
+// Connected for the game: PlayStation pads, which XInput does not see, take the free slots in order, as in the runner.
+static bool Here(int slot) {
+    int left = g_psPads;
+    for (int i = 0; i <= slot; i++) {
+        if (g_conn[i]) { if (i == slot) return true; }
+        else if (i == slot) return left > 0;
+        else left--;
+    }
+    return false;
 }
 static std::string ReadSmall(const std::wstring &path) {
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -1148,7 +1296,7 @@ static int Slot(int p) {
         int s = q == p ? -1 : g_pref[q] >= 2 ? g_pref[q] - 2 : q < p ? Slot(q) : -1;
         if (s >= 0) taken[s] = true;
     }
-    for (int i = 0; i < XUSER_MAX_COUNT; i++) if (g_conn[i] && !taken[i]) return i;
+    for (int i = 0; i < XUSER_MAX_COUNT; i++) if (Here(i) && !taken[i]) return i;
     return -1;
 }
 static int Effective(int p) { int s = Slot(p); return s >= 0 ? s + 2 : g_pref[p]; }
@@ -1161,11 +1309,11 @@ static std::wstring PlayerText(int p) {
     int v = g_pref[p], s = Slot(p);
     std::wstring t = v == 0 || v == 1 ? DeviceName(v)
                    : s < 0 ? (p == 0 ? T("launcher.player.auto_disconnected", "Disconnected (auto)") : T("launcher.pads.waiting", "waiting"))
-                   : DeviceName(s + 2) + (g_conn[s] ? L"" : T("launcher.player.disconnected", ": Disconnected"));
+                   : DeviceName(s + 2) + (Here(s) ? L"" : T("launcher.player.disconnected", ": Disconnected"));
     if (!g_liveValid) return t;
     if (g_live[p] == Effective(p)) return t + T("launcher.player.in_game", ", in game");
     // Players 2-4 are not in the game until they press START on their controller.
-    if (p > 0 && g_live[p] == 0 && s >= 0 && g_conn[s]) return t + T("launcher.player.press_start", ", START to join");
+    if (p > 0 && g_live[p] == 0 && s >= 0 && Here(s)) return t + T("launcher.player.press_start", ", START to join");
     return t + TF("launcher.player.game_uses", ", game: {0}", {DeviceName(g_live[p])});
 }
 static void PollPads() {
@@ -1178,10 +1326,15 @@ static void PollPads() {
     changed = changed || memcmp(before, after, sizeof before);
     int n = 0;
     for (bool c : g_conn) n += c;
+    int ps = 0;
+    for (const auto &pad : HidPads(false)) ps += IsPlayStation(pad);
+    changed = changed || ps != g_psPads;
+    g_psPads = ps;
+    n = std::min(n + ps, PLAYERS);
     if (n != g_pads) {
         bool first = g_pads < 0;
         g_pads = n;
-        if (!first || g_statusLoaded) Log(L"[OK] " + PadCount(n));
+        if (!first || g_statusLoaded) LogPads(n);
     }
     if (changed) { InvalidateRect(g_main, nullptr, FALSE); if (g_ctl) InvalidateRect(g_ctl, nullptr, FALSE); }
 }
@@ -1283,14 +1436,14 @@ static void PaintControllers(HDC dc) {
             if (Slot(p) == i) who += who.empty() ? TF("launcher.pads.player", "Player {0}", {n}) : L", " + n;
             if (g_liveValid && g_live[p] == i + 2) game += game.empty() ? TF("launcher.pads.player", "Player {0}", {n}) : L", " + n;
         }
-        std::wstring cells[6] = {TF("launcher.pad_n", "Pad {0}", {std::to_wstring(i + 1)}), g_conn[i] ? T("launcher.pads.detected", "Detected") : L"-",
-                                 !g_conn[i] ? L"" : g_resp[i] ? T("launcher.pads.responding", "Responding") : T("launcher.pads.press", "Press a button"),
-                                 g_conn[i] ? kind : L"", who, g_liveValid ? game : L""};
-        for (int k = 0; k < 6; k++) Text(dc, cells[k], RECT{COL[k], y, k < 5 ? COL[k + 1] - 4 : 588, y + 14}, fUi, g_conn[i] || k == 0 ? C_BLACK : C_SHADOW, DT_SINGLELINE | DT_END_ELLIPSIS);
+        std::wstring cells[6] = {TF("launcher.pad_n", "Pad {0}", {std::to_wstring(i + 1)}), Here(i) ? T("launcher.pads.detected", "Detected") : L"-",
+                                 !Here(i) ? L"" : !g_conn[i] ? T("launcher.pads.by_game", "Read by the game") : g_resp[i] ? T("launcher.pads.responding", "Responding") : T("launcher.pads.press", "Press a button"),
+                                 g_conn[i] ? kind : Here(i) ? L"PlayStation" : L"", who, g_liveValid ? game : L""};
+        for (int k = 0; k < 6; k++) Text(dc, cells[k], RECT{COL[k], y, k < 5 ? COL[k + 1] - 4 : 588, y + 14}, fUi, Here(i) || k == 0 ? C_BLACK : C_SHADOW, DT_SINGLELINE | DT_END_ELLIPSIS);
     }
     std::wstring msg = g_ctlMsg;
     if (msg.empty())
-        msg = g_liveValid ? T("launcher.pads.live", "Game running: changes apply within a second.") : T("launcher.pads.offline", "Game not running: the assignment is used at the next start.");
+        msg = g_pads <= 0 ? T("launcher.pads.none", "No controller detected: see Tools, Controller diagnostic.") : g_liveValid ? T("launcher.pads.live", "Game running: changes apply within a second.") : T("launcher.pads.offline", "Game not running: the assignment is used at the next start.");
     Text(dc, msg, RECT{12, 476, 588, 500}, fUi, g_assignFor >= 0 ? C_NAVY : C_BLACK, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     for (int i = 0; i < BTN_COUNT; i++) SmallButton(dc, CtlButton(i), CtlButtonText(i), g_ctlPressed == i && g_ctlHot == i, i == BTN_CLOSE);
 }
@@ -1338,9 +1491,9 @@ static void ControllerAction(int i) {
         ScanPads(true);
         std::wstring released;
         for (int p = 0; p < PLAYERS; p++)
-            if (g_pref[p] >= 2 && !g_conn[g_pref[p] - 2]) { g_pref[p] = -1; released += L" " + TF("launcher.pads.back_to_auto", "Player {0} back to auto.", {std::to_wstring(p + 1)}); }
+            if (g_pref[p] >= 2 && !Here(g_pref[p] - 2)) { g_pref[p] = -1; released += L" " + TF("launcher.pads.back_to_auto", "Player {0} back to auto.", {std::to_wstring(p + 1)}); }
         int n = 0;
-        for (bool c : g_conn) n += c;
+        for (int k = 0; k < XUSER_MAX_COUNT; k++) n += Here(k);
         if (!released.empty()) Assigned(PadCount(n) + L"." + released);
         else g_ctlMsg = PadCount(n);
     } else if (i == BTN_CLOSE || i == HIT_X) {
@@ -1412,8 +1565,41 @@ static LRESULT CALLBACK ControllersProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(h, m, w, l);
 }
+// What Windows, this launcher and the game each see, and what to do about a controller that is missing.
+static void ShowPadReport() {
+    PollPads();
+    bool xinput = false, ps = false, other = false;
+    std::wstring s = T("launcher.diag.windows", "Controllers seen by Windows:") + L"\n";
+    const auto pads = HidPads(true);
+    for (const auto &p : pads) {
+        wchar_t id[16];
+        swprintf_s(id, L"%04X:%04X", p.vid, p.pid);
+        bool sony = IsPlayStation(p);
+        (p.xinput ? xinput : sony ? ps : other) = true;
+        s += L"  " + (p.name.empty() ? L"?" : p.name) + L" (" + id + L"): " +
+             (p.xinput ? T("launcher.diag.xinput", "Xbox (XInput), works in co-op")
+              : sony   ? T("launcher.diag.ps", "PlayStation, read by the game, works in co-op")
+                       : T("launcher.diag.other", "not Xbox nor PlayStation: not read in co-op")) + L"\n";
+    }
+    if (pads.empty()) s += L"  " + T("launcher.device.none", "None") + L"\n";
+    s += L"\nXInput:\n";
+    for (int i = 0; i < XUSER_MAX_COUNT; i++)
+        s += L"  " + DeviceName(i + 2) + L": " + (!g_conn[i] ? L"-" : T("launcher.pads.detected", "Detected") + L", " +
+             (g_resp[i] ? T("launcher.pads.responding", "Responding") : T("launcher.pads.press", "Press a button"))) + L"\n";
+    s += L"\nTwinPort:\n";
+    for (int p = 0; p < PLAYERS; p++) s += L"  " + TF("launcher.pads.player", "Player {0}", {std::to_wstring(p + 1)}) + L": " + PlayerText(p) + L"\n";
+    s += L"\n";
+    if (pads.empty() && g_pads <= 0) s += L"- " + T("launcher.diag.tip_none", "Windows sees no controller: check the cable or Bluetooth, then run joy.cpl (Win+R). A controller missing there cannot work in the game.") + L"\n";
+    if (other) s += L"- " + T("launcher.diag.tip_other", "A controller that is neither Xbox nor PlayStation must be presented as an Xbox controller: its XInput mode if it has one, or Steam Input.") + L"\n";
+    if (ps) s += L"- " + T("launcher.diag.tip_ps", "PlayStation controllers show no button here: Player 1 tests them in the game. DS4Windows or Steam Input can make one controller count twice here, but not in the game.") + L"\n";
+    if (ps && xinput) s += L"- " + T("launcher.diag.tip_mixed", "Next to an Xbox controller, a PlayStation controller is taken into account after a first press on any button.") + L"\n";
+    s += L"- " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join") + L"\n";
+    if (!g_liveValid) s += L"- " + T("launcher.diag.tip_live", "Open this diagnostic again while the game runs: it also shows the controller each player really uses.") + L"\n";
+    ShowText(T("launcher.diag.title", "Controller diagnostic"), s);
+}
 static void ShowControllers() {
     if (g_ctl || !LoadXInput()) return;
+    if (g_scale > g_baseScale) ToggleSize();  // this window is taller than the main one
     RECT r; GetWindowRect(g_main, &r);
     int w = CW * g_scale, h = CH * g_scale;
     g_ctlMsg.clear();
@@ -1510,7 +1696,6 @@ static bool RemotePortsFree() {
             if (QueryFullProcessImageNameW(p, 0, path, &n)) { name = path; name = name.substr(name.find_last_of(L'\\') + 1); }
             CloseHandle(p);
         }
-        // Short lines: the console cuts them at about 40 characters.
         Log(L"[!!] " + TF("launcher.log.remote_port_busy", "{1} already uses port {0}", {std::to_wstring(port), name}), C_TERM_ERR);
         Log(L"[..] " + TF("launcher.log.remote_port_close", "Close it ({0}), then Play", {std::to_wstring(pid)}), C_TERM_WARN);
         return false;
@@ -1685,7 +1870,7 @@ static void PickVodkaFolder() {
             g_vodkaOverride = path;
             CoTaskMemFree(path);
             Log(L"[OK] " + T("launcher.log.folder", "VODKA folder selected"));
-            Refresh();
+            g_error = false; Refresh();
         }
         item->Release();
     }
@@ -1712,11 +1897,14 @@ static void Command(int cmd) {
     case CMD_OPEN_VODKA: OpenPath(St(L"vodkaDir")); break;
     case CMD_OPEN_COOP: OpenPath(g_pkg); break;
     case CMD_OPEN_LOGS: OpenPath(St(L"logsDir")); break;
+    case CMD_OPEN_LOG: OpenPath(g_pkg + L"\\payload\\" + St(L"version") + L"\\shvi\\shvi.log"); break;
+    case CMD_MESSAGES: ShowText(T("launcher.text.messages", "Messages and errors"), Messages()); break;
+    case CMD_PAD_REPORT: ShowPadReport(); break;
     case CMD_SOLO: SetMode(0); break;
     case CMD_COOP: SetMode(g_view >= 1 && g_view <= 3 ? g_view + 1 : 1); break;  // co-op with the view chosen last
     case CMD_TOGGLE_MODS: if (g_coop) g_mods = !g_mods; break;
     case CMD_INVITE: CopyInvitation(); break;
-    case CMD_REFRESH: if (!g_busy) Refresh(); break;
+    case CMD_REFRESH: if (!g_busy) { g_error = false; Refresh(); } break;
     case CMD_VERIFY:
         if (g_busy) return;
         Log(L"> " + T("launcher.menu.verify", "Verify co-op files"));
@@ -1745,6 +1933,8 @@ static void Command(int cmd) {
 static void Activate(int id) {
     switch (id) {
     case ID_MIN: ShowWindow(g_main, SW_MINIMIZE); break;
+    case ID_MAX: ToggleSize(); break;
+    case ID_CONSOLE: Command(CMD_MESSAGES); break;
     case ID_CLOSE: case ID_EXIT: Command(CMD_EXIT); break;
     case ID_SOLO: case ID_COOP: case ID_SPLIT: case ID_SPLIT_SIDE: SetMode(id - ID_SOLO); break;
     case ID_MODS_CHECK: if (Enabled(id)) g_mods = !g_mods; break;
@@ -1812,7 +2002,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         int id = HitTest(p);
         if (id >= ID_MENU0 && id <= ID_MENU3) { OpenMenu(id - ID_MENU0); return 0; }
         if (id == ID_RUNTIME || id == ID_PROFILE) { g_focus = id; OpenCombo(id); return 0; }
-        if (id == ID_CONSOLE || id == ID_NONE || !Enabled(id)) return 0;
+        if (id == ID_NONE || !Enabled(id)) return 0;
         g_pressed = g_hot = id;
         for (int f : FOCUS_ORDER) if (f == id) g_focus = id;
         SetCapture(h);
@@ -1881,7 +2071,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     HDC screen = GetDC(nullptr);
     int dpi = GetDeviceCaps(screen, LOGPIXELSY);
     ReleaseDC(nullptr, screen);
-    g_scale = std::max(1, (dpi + 24) / 96);
+    g_scale = g_baseScale = std::max(1, (dpi + 24) / 96);
 
     LoadLanguage();
     InitRain();
@@ -1901,6 +2091,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     RegisterClassExW(&wc);
     wc.lpfnWndProc = ControllersProc; wc.lpszClassName = L"VodkaCoopPads";
     RegisterClassExW(&wc);
+    wc.lpfnWndProc = TextProc; wc.lpszClassName = L"TwinPortText"; wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    RegisterClassExW(&wc);
 
     RECT work; SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     int w = W * g_scale, h = H * g_scale;
@@ -1911,6 +2103,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     ShowWindow(hwnd, show);
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (g_textWnd && (msg.hwnd == g_textWnd || IsChild(g_textWnd, msg.hwnd))) {
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) { DestroyWindow(g_textWnd); continue; }
+            if (IsDialogMessageW(g_textWnd, &msg)) continue;
+        }
         if (g_about && msg.hwnd == g_about) { TranslateMessage(&msg); DispatchMessageW(&msg); continue; }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);

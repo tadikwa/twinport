@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.8.0 Beta 5 "Two Characters, Two Views"
+
+Still on VODKA 0.7.7. `vodka-coop.exe` (build ID `0.8.0-beta5+vodka.0.7.7`), `shvi_core.dll`, the plugin and TwinPort.exe change; the Remote client is the Beta 3 file, the NativeDB table the Alpha 1 file.
+
+Split screen picture
+
+- Characters stay detailed when the players move apart. Past a few dozen metres, both characters used to turn into smooth dummies, even in their own player's half, because the game judged them with the other player's camera. Each view now takes into account that the other one sees them. Measured at about 65 m: detail level 2 instead of 4 (0 is the finest), and steady.
+- Scenery keeps one detail level for both views, the nearer one. Flicker at fixed places when the players are apart drops from 0.70 % to 0.25 % of player 1's picture and from 0.28 % to 0.02 % of player 2's, with no measurable cost.
+
+Player 2
+
+- Weapon wheel: hold LB, aim with the right stick, release to equip. It opens in player 2's half, even while player 1 uses their own wheel. A short press on LB still switches to the next weapon. On foot, in split screen.
+- Removing player 2 from the menu and joining again with START works, without restarting the game.
+- Player 2 can become Jason or Lucia from the menu, when the story makes them available, and switch back.
+- Driving: player 2 keeps the wheel when player 1 gets in as a passenger. Smoother steering, and player 2 goes for a seat in player 1's car first.
+- Walking speed follows the stick.
+- Smart Combat spends a round only when a shot is really sent to the game. The reserve of players 2 to 4 still does not go down (see below).
+
+Controllers
+
+- DualShock 4 and DualSense pads now get a player place by default, alone, two together, or next to an Xbox pad; they used to need a hidden setting. Unplugged and plugged in again, a pad gets its player back. Tested in game with virtual DualShock 4 pads, not yet with real ones. Looked into after a report by Sparky, whose own pads are still to be confirmed.
+- Not supported in Co-op yet: pads that Windows shows neither as Xbox nor as PlayStation pads (Switch Pro, older DirectInput pads). The controller diagnostic says so.
+
+Launcher
+
+- Errors stay on screen and can be read in full: the console keeps them until your next action, **Messages and errors** (Tools) shows the whole text in a window you can enlarge and copy, and the main window can be maximised. Reported by TheRing, whose "unexpected DLL in the game folder" message was cut off.
+- That error now names the file and the folder, and says what to do. The check itself has not changed: a foreign DLL in the game folder still stops Co-op, not Solo.
+- Tools > **Open TwinPort log** shows the log. Tools > **Controller diagnostic** lists every controller Windows sees, says which ones Co-op can use, and can be copied into a bug report.
+
+Under the hood
+
+- TwinPort checks the game build and the exact code bytes before it uses a fixed engine address. If they differ, that one feature stays off instead of risking a crash.
+- The menu overlay keeps its graphics memory and the graphics card in step, and no longer sends empty work while the title screen loads. In game it draws in every frame as before: no frame rate gain.
+
+Many of these changes come from [4PlayersCoop](https://github.com/vyksav/4PlayersCoop) 2.0.2 by vyksav, adapted to TwinPort. The table in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists each one.
+
+Known limitations
+
+- Sound: in split screen, left and right follow player 2's camera, so player 1 can hear sounds coming from the wrong side.
+- Some flicker of the scenery can remain, mostly in player 2's half when the players stand close together. Nearby pedestrians can still switch to simplified geometry.
+- Real ammo still does not limit players 2 to 4: the magazine empties and reloads, the reserve stays the same.
+- Tested with virtual controllers; not yet with physical ones.
+- Performance: split screen draws the world twice. Measured on the test PC (RTX 5070 Ti, 4K, DLSS Quality, ray tracing, heavy rain, same spot): about 13 images per second for each player, against about 40 in Solo and 37 with the shared camera. Lighter scenes, 1080p or ray tracing off run faster. The graphics card is the limit.
+- Video memory, same test: the game uses about 10.1 GB in Solo, 9.9 GB with the shared camera and 11.4 GB in split screen. Add what Windows and other programs use (about 2 GB on this PC). Other cards and settings will differ.
+- Those of Beta 4 otherwise. Remote tested on one PC only.
+
+## 0.8.0 Beta 4 "Independent Exposure"
+
+Still on VODKA 0.7.7. `vodka-coop.exe` (build ID `0.8.0-beta4+vodka.0.7.7`) and TwinPort.exe change; `shvi_core.dll`, the plugin and the Remote client are the Beta 3 files, the NativeDB table the Alpha 1 file.
+
+- Split screen: each view now keeps its own auto exposure. The game adapts the picture's brightness from one image to the next, and the two views, drawn one after the other, used to share that history: when player 2 turned toward a brighter or darker place, player 1's half darkened or brightened with it. `vodka-coop.exe` now gives each view its own copy of those two small textures (option `TWINPORT_ROUTE_PAIRS`, on by default).
+- Measured on the test PC, player 1 standing still while player 2 turns: the median shift of player 1's half drops from about 5 to 8 levels (out of 255) to about 2, in 1080p and in 4K.
+- This is one step toward a stable split-screen picture, not the last one: some flicker of the scenery can remain and is still being analysed.
+
+Known limitations
+
+- Some flicker of the scenery can remain in split screen.
+- Those of Beta 3 otherwise: the two main characters and nearby pedestrians can still switch to simplified geometry when far apart, sound can misbehave while both views run, about 17 to 21 images per second for each player, Remote tested on one PC only.
+
 ## 0.8.0 Beta 3 "Cleaner Split Screen"
 
 Still on VODKA 0.7.7. `shvi_core.dll`, the plugin, TwinPort.exe and the Remote client change; `vodka-coop.exe` is the Beta 2 file (build ID `0.8.0-beta2-twinport+vodka.0.7.7`), the NativeDB table the Alpha 1 file.
