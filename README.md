@@ -14,7 +14,7 @@
 
 <p align="center"><a href="#remote-play">Remote Play</a> · <a href="#modes">Modes</a> · <a href="#features">Features</a> · <a href="#install">Install</a> · <a href="#how-to-play">How to play</a> · <a href="#known-limitations">Known limitations</a> · <a href="#roadmap">Roadmap</a> · <a href="#credits-and-licences">Credits</a></p>
 
-> **This is a beta, for testers.** It needs VODKA 0.8.1. Still on VODKA 0.7.5? Use [TwinPort 0.7.0](https://github.com/tadikwa/twinport/releases/tag/v0.7.0) (shared camera only).
+> **Works with VODKA 0.8.1, its latest version.** TwinPort is still in its alpha phase: it follows VODKA closely with small, regular releases, and things can break. Always use the latest release, the one on this page. What does not work yet is listed under [Known limitations](#known-limitations).
 
 ## Remote Play
 
@@ -128,7 +128,7 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 
 ## Roadmap
 
-TwinPort grows by small, playable releases. Being worked on for **Beta 7**, without a date or a promise:
+TwinPort grows by small, regular releases that follow VODKA. These are being worked on separately and never hold a release back; no date, no promise:
 
 1. **Remote Play over the Internet**, without a VPN or router settings. We are studying [Tailcat](https://github.com/tailscale/tailcat) for it.
 2. **Faster split screen**: with ray tracing, the game rebuilds part of its data each time the view changes.
