@@ -2,6 +2,6 @@
   <rect x="1.5" y="1.5" width="417" height="73" fill="#000" stroke="#e0201c" stroke-width="3"/>
   <path d="M30 12 l-12 26 h10 l-6 26 l20-32 h-11 l9-20 z" fill="#e0201c"/>
   <path d="M398 12 l-12 26 h10 l-6 26 l20-32 h-11 l9-20 z" fill="#e0201c"/>
-  <text x="210" y="38" text-anchor="middle" font-family="Consolas, 'Courier New', monospace" font-size="24" font-weight="bold" fill="#5cff5c">DOWNLOAD TWINPORT 0.7.0</text>
+  <text x="210" y="38" text-anchor="middle" font-family="Consolas, 'Courier New', monospace" font-size="20" font-weight="bold" fill="#5cff5c">DOWNLOAD TWINPORT 0.8.0 BETA 6</text>
   <text x="210" y="60" text-anchor="middle" font-family="Consolas, 'Courier New', monospace" font-size="14" fill="#b9ffb9">Windows x64 · 65.6 MB · Open source</text>
 </svg>
