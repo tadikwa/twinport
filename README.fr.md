@@ -1,0 +1,151 @@
+<p align="center"><a href="README.md">English</a> · <b>Français</b></p>
+
+<p align="center"><img src="assets/social-preview.png" alt="TwinPort : coop pour GTA VI sur VODKA" width="720"></p>
+
+<h3 align="center">Jouez à GTA VI ensemble : sur un seul écran, ou avec un ami sur un autre PC.</h3>
+
+<p align="center"><b>Un seul PC fait tourner le jeu.</b> Mod coop gratuit et open source pour GTA VI sur <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.8.1.</p>
+
+<p align="center">
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.8.0-beta6/TwinPort-0.8.0-beta6-win64.zip"><img src="assets/download.svg" alt="Télécharger TwinPort 0.8.0 Beta 6 (Windows x64, 65,6 Mo)" width="400"></a>
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.8.0-beta6/TwinPort-Remote-Client-0.8.0-beta6-win64.zip"><img src="assets/download-remote.svg" alt="Télécharger le client Remote pour l'ami qui rejoint (Windows x64, 52,5 Mo, sans le jeu)" width="400"></a><br>
+  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.8.0-beta6">Dernière version : notes et SHA-256</a> · <a href="https://github.com/tadikwa/twinport/releases">Toutes les versions</a> · <a href="CHANGELOG.md">Historique (en anglais)</a></sub>
+</p>
+
+<p align="center"><a href="#jouer-à-distance-remote">Remote</a> · <a href="#modes">Modes</a> · <a href="#fonctionnalités">Fonctionnalités</a> · <a href="#installer">Installer</a> · <a href="#jouer">Jouer</a> · <a href="#limites-connues">Limites connues</a> · <a href="#feuille-de-route">Feuille de route</a> · <a href="#crédits-et-licences">Crédits</a></p>
+
+> **C'est une bêta, pour testeurs.** Elle demande VODKA 0.8.1. Encore sur VODKA 0.7.5 ? Prenez [TwinPort 0.7.0](https://github.com/tadikwa/twinport/releases/tag/v0.7.0) (caméra partagée seulement).
+
+## Jouer à distance (Remote)
+
+**Un seul jeu, deux PC.** Vous lancez GTA VI. Votre ami rejoint la partie en joueur 2 depuis son PC, avec **sa propre vue en plein écran et sa propre manette**. Il n'a besoin ni de GTA VI, ni de VODKA, ni de TwinPort : seulement du petit [client Remote](https://github.com/tadikwa/twinport/releases/download/v0.8.0-beta6/TwinPort-Remote-Client-0.8.0-beta6-win64.zip), sans rien installer.
+
+| Sur votre PC : choisissez Remote, copiez l'invitation | Sur le PC de votre ami : la partie apparaît toute seule |
+|--|--|
+| <img src="assets/screenshots/remote-options.png" alt="Menu Options de TwinPort : mode Remote coché et commande pour copier l'invitation" width="420"> | <img src="assets/screenshots/remote-client-home.png" alt="Client Remote, page d'accueil : une partie est trouvée sur le réseau" width="420"> |
+
+| | Vous (l'hôte) | Votre ami |
+|--|--|--|
+| 1 | Dans TwinPort : **Options > Coop - Remote (expérimental)**, **Jouer**, puis **Jouer** dans VODKA | Extraire le ZIP du client Remote, ouvrir `TwinPortClient.exe`, brancher une manette Xbox |
+| 2 | Quand TwinPort affiche `TwinPort Remote prêt` : **Options > Copier l'invitation Remote**, puis l'envoyer en privé (valable 3 minutes, la première fois seulement) | Cliquer sur **Rejoindre**, coller l'invitation, puis le grand bouton **Rejoindre** |
+| 3 | Charger la partie | Appuyer sur **START** |
+
+> **Remote est expérimental.** Les deux PC doivent être sur le **même réseau local** : pas encore par Internet ni par VPN. Pas de son dans le client (utilisez un appel vocal), un seul joueur distant, image en 1280x720, fenêtre du client en français. Nous l'avons essayé avec l'hôte et le client sur un même PC, **pas encore entre deux PC**.
+
+**[Guide complet de Remote, en anglais : matériel, captures de chaque étape, dépannage et sécurité](docs/REMOTE.md)**
+
+## Modes
+
+| | Solo | Caméra partagée | Écran partagé | Remote (expérimental) |
+|--|--|--|--|--|
+| Joueurs | 1 | Jusqu'à 4 | 2 | 2 |
+| Où | Un PC | Un PC, un écran | Un PC, un écran | Deux PC sur le même réseau local |
+| Image | VODKA d'origine, sans le mod coop | Une caméra qui suit le groupe | Chacun a sa caméra et son affichage : haut/bas, ou gauche/droite (expérimental) | Le joueur 2 a sa propre vue en plein écran sur son PC |
+| Il faut à chaque joueur en plus | - | Une manette | Une manette | Une manette Xbox et le client Remote |
+| Vitesse sur le PC de test* | Environ 42 images par seconde | Environ 38 | Environ 13 par joueur | Deux vues sont dessinées : comptez la vitesse de l'écran partagé |
+
+<sub>* RTX 5070 Ti, 4K, DLSS Qualité, ray tracing, forte pluie : une scène lourde. Jusqu'à 21 environ par joueur dans des scènes plus légères. Une résolution plus basse ou le ray tracing coupé vont plus vite.</sub>
+
+<p align="center"><img src="assets/screenshots/launcher.png" alt="Fenêtre principale de TwinPort avec ses modes" width="676"></p>
+
+## Fonctionnalités
+
+- **Rejoindre à tout moment** : les joueurs 2 à 4 appuient sur START, sans mettre le jeu en pause. Le joueur 2 peut partir et revenir.
+- **Son personnage** : le joueur 2 peut jouer Jason ou Lucia quand l'histoire les rend disponibles.
+- **Ses armes** : munitions réelles pour les joueurs 2 à 4 (nouveau dans la Beta 6) ou illimitées, et une roue des armes pour le joueur 2 en écran partagé.
+- **Une visée à sa main** : automatique, assistée ou libre pour les joueurs 2 à 4.
+- **Entraide** : santé, joueur à terre et réanimation, regroupement de l'équipe en un bouton, tir ami coupé par défaut.
+- **Véhicules** : roulez ensemble, au volant ou en passager.
+- **Caméras** pour l'écran commun : classique, intelligente ou aérienne.
+- **Gestion des manettes** : voir chaque manette en direct, l'attribuer à un joueur, tester les vibrations. Xbox, DualShock 4 et DualSense.
+- **Huit langues** : anglais, français, espagnol, allemand, italien, portugais du Brésil, russe et chinois simplifié (TwinPort et son menu en jeu).
+- **Votre jeu reste le vôtre** : sauvegardes, réglages et mods ne sont pas touchés. Le Solo est à un clic.
+
+<p align="center"><img src="assets/screenshots/controllers.png" alt="Gestion des manettes de TwinPort, avec quatre places de joueur" width="600"></p>
+
+## Installer
+
+Il faut GTA VI qui tourne sur **VODKA 0.8.1**, Windows 10 ou 11 (64 bits) et une manette par joueur.
+
+1. Téléchargez [TwinPort](https://github.com/tadikwa/twinport/releases/download/v0.8.0-beta6/TwinPort-0.8.0-beta6-win64.zip) et extrayez son dossier `TwinPort` à côté de `vodka.exe`.
+2. Ouvrez `TwinPort\TwinPort.exe` et choisissez un mode. Remote est dans **Options**.
+3. Cliquez sur **Jouer**, puis sur **Jouer** dans VODKA.
+
+TwinPort n'est pas signé : si SmartScreen s'affiche, cliquez sur **Informations complémentaires**, puis **Exécuter quand même**.
+
+**Mettre à jour :** passez d'abord VODKA en 0.8.1 (les versions plus anciennes sont refusées), fermez TwinPort et VODKA, puis extrayez le nouveau dossier `TwinPort` par-dessus l'ancien. Recochez **Charger les mods externes** si vous l'utilisiez.
+
+**Revenir au jeu d'origine :** choisissez **Solo**, puis **Jouer**. **Désinstaller :** Outils > Rétablir le Solo et désinstaller.
+
+## Jouer
+
+1. **Tester & régler** donne un joueur à chaque manette, avec **A**.
+2. Une fois le jeu à l'écran, les joueurs 2 à 4 appuient sur **START** sur leur manette. En écran partagé, l'écran se coupe à ce moment.
+3. **F8** ou **RB + flèche droite** ouvre le menu TwinPort : joueurs, réanimation, regroupement, caméra et disposition de l'écran, règles de coop, langue.
+
+| Joueurs 2 à 4 (noms Xbox) | |
+|--|--|
+| Stick gauche | Se déplacer, diriger |
+| A (maintenu) | Courir |
+| Y | Monter dans un véhicule ou en descendre |
+| LT, stick droit | Viser |
+| RT | Attaquer, ou accélérer |
+| LB | Changer d'arme ; maintenu, roue du joueur 2 (écran partagé, à pied) |
+| B | Ramasser un objet, se dégager |
+| X | Sauter (petits bonds pour l'instant) |
+
+Un problème ? Outils > **Messages et erreurs**, **Ouvrir le journal TwinPort** et **Diagnostic des manettes** se copient dans un [rapport de bug](https://github.com/tadikwa/twinport/issues). Relisez-les avant : un journal peut contenir le nom de votre PC.
+
+## Limites connues
+
+- **Remote** : expérimental, même réseau local seulement, sans son, un seul joueur distant. [Détails (en anglais)](docs/REMOTE.md#current-limits).
+- **Vitesse** : l'écran partagé et Remote dessinent le monde deux fois. Voir le tableau plus haut.
+- **Mémoire vidéo** : environ 11,5 Go pour le jeu en écran partagé sur le PC de test, dans la même scène, plus ce que prend Windows.
+- **Son en écran partagé** : la gauche et la droite suivent la caméra du joueur 2, donc le joueur 1 peut entendre un son du mauvais côté.
+- **Image en écran partagé** : le décor peut encore scintiller un peu, et des passants proches peuvent passer en version simplifiée. Certaines indications du jeu s'affichent dans la moitié du joueur 2.
+- **Démarrage** : VODKA s'arrête parfois quelques secondes après Jouer avec `0x80000003`, en Solo aussi. Cliquez de nouveau sur **Jouer**.
+- **Manettes** : les manettes Switch Pro et les anciennes manettes DirectInput ne marchent pas encore en Coop. La DualShock 4 n'a été essayée qu'avec des manettes virtuelles ; la DualSense n'a pas été essayée. Remote demande une manette Xbox (XInput).
+- **Caméra partagée** : quand le joueur 1 vise, la vue ne suit que lui.
+- **Joueurs 2 à 4** : leur saut ne décolle pas vraiment du sol, et ils n'apparaissent pas sur la carte.
+- **Autres mods** : Kérosène (**Charger les mods externes**) n'est pas encore vérifié sur VODKA 0.8.1. Laissez Frame Warp de VODKA coupé. Parsec n'est pas essayé.
+
+<details><summary><b>Ce qui a été essayé, et comment</b></summary>
+
+« Automatique » : de vraies parties, pilotées par des manettes Xbox virtuelles sur un seul PC.
+
+| | |
+|--|--|
+| Beta 6 depuis le ZIP publié : écran partagé, caméra partagée, quatre joueurs, Solo | Automatique, sur VODKA 0.8.1 |
+| Manettes physiques | Jouées par l'auteur sur la 0.7.0, la 0.8.0 Alpha 1 et le candidat Beta 3 ; pas encore sur la Beta 6 |
+| Remote | Automatique, hôte et client sur un même PC ; pas entre deux PC |
+| Munitions réelles | Automatique, quatre armes du joueur 2 : 146 tirs, 146 balles ; pas toutes les armes |
+| Roue du joueur 2, départ et retour, Jason et Lucia, véhicules | Automatique |
+| Règles de coop, tir ami, joueur à terre et réanimation, modes de visée | Automatique ; pas encore en mission |
+| Gauche/droite, deux vues 16:9 entières sur un écran 32:9 | Automatique, expérimental |
+| Kérosène | Automatique, sur VODKA 0.7.6 seulement |
+
+</details>
+
+## Feuille de route
+
+TwinPort avance par petites versions jouables. En chantier pour la **Beta 7**, sans date ni promesse :
+
+1. **Remote par Internet**, sans VPN ni réglage du routeur. Nous étudions [Tailcat](https://github.com/tailscale/tailcat) pour cela.
+2. **Un écran partagé plus rapide** : avec le ray tracing, le jeu reconstruit une partie de ses données à chaque changement de vue.
+3. **Un son gauche/droite juste** pour chaque joueur en écran partagé.
+
+Idées et rapports de bug sont les bienvenus dans les [issues](https://github.com/tadikwa/twinport/issues).
+
+## Crédits et licences
+
+TwinPort repose sur le travail d'autres personnes. Merci à :
+
+- [VODKA](https://github.com/skuza-oss/vodka) par skuza et ses contributeurs, qui fait tourner le jeu ;
+- [4PlayersCoop](https://github.com/vyksav/4PlayersCoop) par **vyksav**, la base du plugin coop, et son [portage VODKA](https://github.com/ToxiCreep/4PlayersCoopVodka0.6.0) par **ToxiCreep** ;
+- **ScriptHook VI** par ses contributeurs, et sa NativeDB (CC BY 4.0, incluse sans modification). Son dépôt est hors ligne aujourd'hui ; ses sources sont dans notre archive des sources.
+
+Liste complète : [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Lanceur : MIT. Plugin coop, patches et scripts : GPL-3.0-or-later. Chaque version est publiée avec ses sources complètes. [Comment ça marche](docs/HOW-IT-WORKS.md) · [Compiler](docs/BUILD.md) (en anglais)
+
+TwinPort est un mod indépendant, gratuit et non commercial. Il n'est pas fait par les auteurs de VODKA, et n'est ni affilié à Rockstar Games ou Take-Two Interactive, ni approuvé par eux. Il ne contient aucun fichier du jeu.
+
+<p align="center"><sub>A little experiment by Tadikwa.</sub></p>
