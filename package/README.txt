@@ -1,4 +1,4 @@
-TwinPort 0.8.0 Beta 5 - Independent Views - local co-op for GTA VI on VODKA
+TwinPort 0.8.0 Beta 6 - Independent Views - local co-op for GTA VI on VODKA
 ==========================================================================
 
 BETA: the split view (two players, two cameras on one screen) is tested on
@@ -80,7 +80,8 @@ Co-op rules (in-game menu, saved for the next session)
   flick of the right stick switches target), Assisted (the right stick
   aims, pulled toward a nearby enemy) or Free (no help). A frame of the
   player's colour shows each target. Never a teammate.
-- Ammo for players 2 to 4: real (shots use their stock) or unlimited.
+- Ammo for players 2 to 4: real or unlimited. With real ammo, each shot now
+  leaves their own stock and an empty weapon stops firing (Beta 6).
 - Revive: stand beside a downed teammate for 3 seconds to stand them up.
   The rule adds the menu (manual) or an automatic revive 5 seconds after going
   down. Downed teammates also come back when player 1 respawns.

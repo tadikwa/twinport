@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0 Beta 6 "Real Ammo"
+
+Now on **VODKA 0.8.1**; 0.7.7 and older are refused. `vodka-coop.exe` (build ID `0.8.0-beta6+vodka.0.8.1`), the plugin and TwinPort.exe change; `shvi_core.dll` is the Beta 5 file, the Remote client the Beta 3 file, the NativeDB table the Alpha 1 file.
+
+- Real ammo now counts for players 2 to 4. Every round they fire leaves their reserve, a reload never holds more rounds than they have left, and an empty weapon stops firing. Until now the reserve stayed the same. **Unlimited ammo** in the co-op rules works as before.
+- Each player keeps their own stock: firing the same type of weapon at the same time only takes rounds from the player who fires. Measured on four weapons of player 2: 146 shots, 146 rounds.
+- VODKA 0.8.1 itself brings no measurable gain or loss to co-op on the test PC.
+
+Known limitations
+
+- Those of Beta 5 otherwise, except the ammo one. In split screen, left and right in the sound still follow player 2's camera, some flicker of the scenery can remain, and nearby pedestrians can still switch to simplified geometry.
+- Performance: as Beta 5. About 13 images per second for each player in split screen on the test PC (RTX 5070 Ti, 4K, DLSS Quality, ray tracing, rain), against about 42 in Solo and 38 with the shared camera.
+- Tested with virtual controllers; not yet with physical ones. Remote tested on one PC only.
+
 ## 0.8.0 Beta 5 "Two Characters, Two Views"
 
 Still on VODKA 0.7.7. `vodka-coop.exe` (build ID `0.8.0-beta5+vodka.0.7.7`), `shvi_core.dll`, the plugin and TwinPort.exe change; the Remote client is the Beta 3 file, the NativeDB table the Alpha 1 file.

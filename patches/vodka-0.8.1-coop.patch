@@ -5340,7 +5340,7 @@ index c0b9b4e..62a0a81 100644
  /// depth plane's twin into the plane (`crate::host::HostList::twin_out`),
 diff --git a/crates/larp-gpu/src/coopview.rs b/crates/larp-gpu/src/coopview.rs
 new file mode 100644
-index 0000000..9eaa0d1
+index 0000000..366e8ea
 --- /dev/null
 +++ b/crates/larp-gpu/src/coopview.rs
 @@ -0,0 +1,1308 @@
@@ -6554,7 +6554,7 @@ index 0000000..9eaa0d1
 +        let (scale, offset) = centre_crop([5120, 1440], [1280, 720]);
 +        assert!((scale[0] - 0.5).abs() < 1e-6 && scale[1] == 1.0 && (offset[0] - 0.25).abs() < 1e-6);
 +        let (scale, offset) = centre_crop([1280, 1024], [1280, 720]);
-+        assert!(scale[0] == 1.0 && (scale[1] - 0.8).abs() < 1e-3 && (offset[1] - 0.1).abs() < 1e-3);
++        assert!(scale[0] == 1.0 && (scale[1] - 0.703125).abs() < 1e-3 && (offset[1] - 0.1484375).abs() < 1e-3);
 +    }
 +
 +    #[test]
