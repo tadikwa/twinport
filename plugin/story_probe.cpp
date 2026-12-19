@@ -3362,6 +3362,23 @@ Vec3 clone_muzzle(Ref actor, bool hasWpnEnt) {
     return from;
 }
 
+bool ammo_trace_enabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("TWINPORT_AMMO_TRACE");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+
+std::uint32_t ammo_debit_reason() {
+    static const std::uint32_t reason = []() -> std::uint32_t {
+        const char* value = std::getenv("TWINPORT_AMMO_USE_REASON");
+        // The native removal path accepts the same "used" reason passed by the title scripts.
+        return value && std::strcmp(value, "1") == 0 ? joaat("used") : 0;
+    }();
+    return reason;
+}
+
 void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std::uint64_t now,
                        bool hasWpnGroup, bool hasMaxClip, bool hasReload, bool hasWpnEnt,
                        bool hasShootIgnore, bool hasShootBullet, bool realAmmo,
@@ -3388,6 +3405,7 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
         return SHVI_API_HAS(api, native_call_succeeded) && api->native_call_succeeded &&
             api->native_call_succeeded();
     };
+    const bool logAmmo = ammo_trace_enabled() && realAmmo && api && api->log;
     std::uint32_t ammoType = 0;
     int stock = 0;
     if (realAmmo) {
@@ -3405,6 +3423,16 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
     }
     if (c.clipAmmoLeft <= 0) {
         if (hasReload) A::MAKE_PED_RELOAD(c.actor);
+        if (logAmmo) {
+            const bool reloadDispatched = hasReload && dispatched();
+            const int after = A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType);
+            const bool readBack = dispatched();
+            char msg[196];
+            std::snprintf(msg, sizeof(msg), "coop ammo: reload ms=%llu slot=%zu weapon=%08X type=%08X before=%d dispatch=%u after=%d",
+                          static_cast<unsigned long long>(now), c.slotId, weaponHash, ammoType, stock,
+                          static_cast<unsigned>(reloadDispatched), readBack ? after : -1);
+            api->log(msg);
+        }
         c.reloadUntilMs = now + 1800;
         int cap = hasMaxClip ? A::GET_MAX_AMMO_IN_CLIP(c.actor, weaponHash) : 30;
         if (cap <= 0 || cap > 500) cap = 30;
@@ -3462,8 +3490,22 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
     c.shotAt = aimPos;
     if (realAmmo) {
         const int remaining = A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType);
-        if (dispatched() && remaining == stock)
-            A::SET_PED_AMMO_BY_TYPE(c.actor, ammoType, stock - 1, 0);
+        const bool observed = dispatched();
+        const bool write = observed && remaining == stock;
+        if (write)
+            A::SET_PED_AMMO_BY_TYPE(c.actor, ammoType, stock - 1, ammo_debit_reason());
+        if (logAmmo) {
+            const bool wrote = write && dispatched();
+            const int after = A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType);
+            const bool readBack = dispatched();
+            char msg[240];
+            std::snprintf(msg, sizeof(msg),
+                          "coop ammo: fired ms=%llu slot=%zu weapon=%08X type=%08X clip=%d before=%d post_ray=%d setter=%u/%u post_set=%d",
+                          static_cast<unsigned long long>(now), c.slotId, weaponHash, ammoType, c.clipAmmoLeft, stock,
+                          observed ? remaining : -1, static_cast<unsigned>(write), static_cast<unsigned>(wrote),
+                          readBack ? after : -1);
+            api->log(msg);
+        }
     }
 }
 
@@ -3967,6 +4009,12 @@ void run(void*) {
         return input.empty() ? input : input.parent_path() / "coop-rules.ini";
     };
     coop_rules::Rules rules = coop_rules::parse(rules_path().empty() ? std::string{} : read_small_text(rules_path()));
+    if (ammo_trace_enabled()) {
+        char msg[100];
+        std::snprintf(msg, sizeof(msg), "coop ammo: stock_natives=%u unlimited=%u debit_reason=%08X",
+                      static_cast<unsigned>(hasAmmoStock), static_cast<unsigned>(rules.unlimitedAmmo), ammo_debit_reason());
+        api->log(msg);
+    }
     const auto save_rules = [&] {
         const auto path = rules_path();
         if (path.empty() || !coop_input::SavePreferences(path, coop_rules::serialize(rules)))
