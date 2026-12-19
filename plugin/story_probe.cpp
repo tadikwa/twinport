@@ -3375,7 +3375,7 @@ std::uint32_t ammo_debit_reason() {
     static const std::uint32_t reason = []() -> std::uint32_t {
         const char* value = std::getenv("TWINPORT_AMMO_USE_REASON");
         // The native removal path accepts the same "used" reason passed by the title scripts.
-        return value && std::strcmp(value, "1") == 0 ? joaat("used") : 0;
+        return value && std::strcmp(value, "0") == 0 ? 0 : joaat("used");
     }();
     return reason;
 }
