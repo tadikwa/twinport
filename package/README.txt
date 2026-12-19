@@ -22,14 +22,14 @@ players) is unchanged.
 TwinPort is not code-signed: if Windows SmartScreen warns, click
 "More info" then "Run anyway".
 
-Works with VODKA 0.7.7 only, with the game build VODKA already runs.
+Works with VODKA 0.8.1 only, with the game build VODKA already runs.
 Open the VODKA launcher once before, so it knows your game folder.
 
 The first time, TwinPort copies the shader files from your VODKA folder and
 checks them against fixed SHA-256 fingerprints. Nothing is downloaded.
 
 The ScriptHook VI native table for game build 1794606036 is included
-(TwinPort\payload\0.7.7\shvi\natives\1794606036.json, unmodified):
+(TwinPort\payload\0.8.1\shvi\natives\1794606036.json, unmodified):
 GTA VI NativeDB from ScriptHook VI, CC BY 4.0, see licenses\ and
 THIRD_PARTY_NOTICES.md. SHA-256:
 4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7
@@ -100,7 +100,7 @@ Players 2 to 4 on an Xbox controller
 Update from an earlier TwinPort
 - Close TwinPort and VODKA, then unzip this TwinPort folder over the old
   one and replace the files. Saves, settings, caches and mods stay as they
-  are. The first Play prepares the VODKA 0.7.7 files once. Tick "Load
+  are. The first Play prepares the VODKA 0.8.1 files once. Tick "Load
   external mods" again if you used it. The old 0.7.1 or 0.7.2 folder in
   TwinPort\payload is no longer used and can stay.
 

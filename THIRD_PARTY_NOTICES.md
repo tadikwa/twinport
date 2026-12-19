@@ -4,13 +4,13 @@ TwinPort's own launcher, kit and tools are under the MIT License, see [LICENSE](
 
 ## VODKA integration
 
-TwinPort includes a modified VODKA 0.7.7 host, built from [VODKA 0.7.7](https://github.com/skuza-oss/vodka/tree/6a4f304a73eb96a7ba3504a956ec93f4d6527614) by skuza and contributors, GPL-3.0-or-later. It adapts the [VODKA 0.6.0 port](https://github.com/ToxiCreep/4PlayersCoopVodka0.6.0/tree/e286764ef06fbf6617b51c8a7445fc7889b4a43d) by ToxiCreep, which integrated the ScriptHook and input patches by vyksav on 2026-12-11. The changes are in [patches/](patches) (`vodka-0.7.7-coop.patch`); the source archive published with each release holds the patched host, licenses and build scripts.
+TwinPort includes a modified VODKA 0.8.1 host, built from [VODKA 0.8.1](https://github.com/skuza-oss/vodka/tree/da4549a766325faecbd58d7c0b830b1614d2b44b) by skuza and contributors, GPL-3.0-or-later. It adapts the [VODKA 0.6.0 port](https://github.com/ToxiCreep/4PlayersCoopVodka0.6.0/tree/e286764ef06fbf6617b51c8a7445fc7889b4a43d) by ToxiCreep, which integrated the ScriptHook and input patches by vyksav on 2026-12-11. The changes are in [patches/](patches) (`vodka-0.8.1-coop.patch`); the source archive published with each release holds the patched host, licenses and build scripts.
 
 ## 4PlayersCoop
 
 The co-op plugin in [plugin/](plugin) is a port of [4PlayersCoop](https://github.com/vyksav/4PlayersCoop) by vyksav and contributors, GPL-3.0-or-later: its clone system, movement and vehicle tasks and shared camera. The VODKA port follows [ToxiCreep's fork](https://github.com/ToxiCreep/4PlayersCoopVodka0.6.0/tree/e286764ef06fbf6617b51c8a7445fc7889b4a43d). The TwinPort changes (controller routing per player, drop-in with START, VODKA 0.7.x support) are under the same license.
 
-Later 4PlayersCoop work by vyksav, adapted to TwinPort and VODKA 0.7.7 on 2026-12-18 (GPL-3.0-or-later, each changed place is marked in the source with the upstream version and the date):
+Later 4PlayersCoop work by vyksav, adapted to TwinPort and VODKA 0.8.1 on 2026-12-18 (GPL-3.0-or-later, each changed place is marked in the source with the upstream version and the date):
 
 | TwinPort change | 4PlayersCoop source |
 | --- | --- |
@@ -51,6 +51,6 @@ PyAV 19.1.0 ships **FFmpeg 9.1** libraries (libavcodec 63.24, libavformat 63.16,
 
 ## NativeDB data
 
-TwinPort ships an unmodified copy of the **GTA VI NativeDB from ScriptHook VI**, licensed under [CC BY 4.0](licenses/NativeDB-CC-BY-4.0.txt), as `payload/0.7.7/shvi/natives/1794606036.json`. It is `nativedb/db/1794606036/native_table_full.json` from ScriptHook VI commit `78032d49a1e67941f370962707bb324670f82ca1`, SHA-256 `4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7`, 1,250,459 bytes. The same file, byte for byte, is redistributed unchanged under CC BY 4.0 by [ViceHook](https://github.com/0x000NULL/vicehook) as `data/natives-1794606036.json` (from ScriptHook VI commit `505c54a`) and published by [Kerosene](https://kerosene.gg/research/database/natives/). The `modpapi/scripthook-vi` repository has been offline since December 2026; no change was made to the data. The licence covers only the rights its contributors hold in the database: it grants nothing over GTA VI or other Rockstar Games / Take-Two material or trademarks. See the [upstream notes on attribution and data provenance](licenses/NativeDB-README.md).
+TwinPort ships an unmodified copy of the **GTA VI NativeDB from ScriptHook VI**, licensed under [CC BY 4.0](licenses/NativeDB-CC-BY-4.0.txt), as `payload/0.8.1/shvi/natives/1794606036.json`. It is `nativedb/db/1794606036/native_table_full.json` from ScriptHook VI commit `78032d49a1e67941f370962707bb324670f82ca1`, SHA-256 `4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7`, 1,250,459 bytes. The same file, byte for byte, is redistributed unchanged under CC BY 4.0 by [ViceHook](https://github.com/0x000NULL/vicehook) as `data/natives-1794606036.json` (from ScriptHook VI commit `505c54a`) and published by [Kerosene](https://kerosene.gg/research/database/natives/). The `modpapi/scripthook-vi` repository has been offline since December 2026; no change was made to the data. The licence covers only the rights its contributors hold in the database: it grants nothing over GTA VI or other Rockstar Games / Take-Two material or trademarks. See the [upstream notes on attribution and data provenance](licenses/NativeDB-README.md).
 
 TwinPort uses an existing VODKA installation and copies VODKA's own shader replacements from it on first launch. Game files, game assets, and separately supplied DirectX Agility SDK, Visual C++ Redistributable, DLSS, and FSR binaries are outside this package. GTA VI and third-party trademarks are subject to their owners' rights.
