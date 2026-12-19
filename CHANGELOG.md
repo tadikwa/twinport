@@ -6,6 +6,7 @@ Now on **VODKA 0.8.1**; 0.7.7 and older are refused. `vodka-coop.exe` (build ID 
 
 - Real ammo now counts for players 2 to 4. Every round they fire leaves their reserve, a reload never holds more rounds than they have left, and an empty weapon stops firing. Until now the reserve stayed the same. **Unlimited ammo** in the co-op rules works as before.
 - Each player keeps their own stock: firing the same type of weapon at the same time only takes rounds from the player who fires. Measured on four weapons of player 2: 146 shots, 146 rounds.
+- The readme in the download now gives the right place of the Remote client: `TwinPort\payload\0.8.1\remote\TwinPortClient.exe`.
 - VODKA 0.8.1 itself brings no measurable gain or loss to co-op on the test PC.
 
 Known limitations

@@ -59,8 +59,9 @@ Split view (beta, two players)
   switch to simplified geometry. Left and right
   in the sound follow player 2's camera, so player 1 can hear
   sounds coming from the wrong side.
-- TwinPort Remote is experimental and tested on one PC only. The client is
-  TwinPort\remote\TwinPortClient.exe; Options gives the invitation to copy.
+- TwinPort Remote is experimental and tested on one PC only. Copy the client,
+  TwinPort\payload\0.8.1\remote\TwinPortClient.exe, to player 2's PC;
+  Options gives the invitation to copy (valid 3 minutes, once per PC).
 
 Controllers
 - One controller per player, up to four. Player 1 plays with the first

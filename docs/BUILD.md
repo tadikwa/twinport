@@ -63,7 +63,7 @@ ctest --test-dir "$root/out/plugin" --output-on-failure --no-tests=error
 powershell -ExecutionPolicy Bypass -File tools\build-launcher.ps1
 ```
 
-The Remote client (not shipped in 0.8.0): in a Python 3.14 virtual environment, `pip install aiortc==1.17.2 av==19.1.0 aiohttp==3.14.5 zeroconf==0.154.1 cryptography==51.0.1 spake2==0.9` (their pinned dependencies are listed in THIRD_PARTY_NOTICES.md), then, with PyInstaller 6.22.0 in the Python that runs it:
+The Remote client: in a Python 3.14 virtual environment, `pip install aiortc==1.17.2 av==19.1.0 aiohttp==3.14.5 zeroconf==0.154.1 cryptography==51.0.1 spake2==0.9` (their pinned dependencies are listed in THIRD_PARTY_NOTICES.md), then, with PyInstaller 6.22.0 in the Python that runs it:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File labs\remote\build.ps1 -Destination out\remote -SitePackages <venv>\Lib\site-packages
