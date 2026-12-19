@@ -371,6 +371,7 @@ struct CloneSlot {
     std::vector<std::uint32_t> extraWeapons;
     std::uint32_t clipWeapon = 0;
     int clipAmmoLeft = 0;
+    std::uint64_t lastAmmoEmptyTraceMs = 0;
     std::uint64_t reloadUntilMs = 0;
     std::uint64_t lastShotMs = 0;
     std::uint64_t lastAimTaskMs = 0;
@@ -3283,7 +3284,7 @@ bool try_clone_ground_pickup(CloneSlot& c, std::size_t cloneNumber, Vec3 cpos, R
                              bool hasPickupObjExist, bool hasIsAttached, bool hasDeleteObj,
                              bool hasSetMission, bool hasSetVisible, bool hasSetHealth,
                              bool hasGiveWpnCol, bool hasSetAmmoByType, bool hasRecAmmo, bool hasRefill,
-                             bool& outScheduleWeaponSync) {
+                             bool realAmmo, bool& outScheduleWeaponSync) {
     if (!hasPickupObjExist || !valid(c.actor) || !finite(cpos)) return false;
     if (now - c.lastPickupCheckMs < 250) return false;
     c.lastPickupCheckMs = now;
@@ -3318,7 +3319,7 @@ bool try_clone_ground_pickup(CloneSlot& c, std::size_t cloneNumber, Vec3 cpos, R
             if (!valid(ally.actor) || !A::DOES_ENTITY_EXIST(ally.actor)) continue;
             if (hasSetHealth) A::SET_ENTITY_HEALTH(ally.actor, 200, Ref{}, false, false);
             grant_ammo_to_ped(ally.actor, ally.lastEquippedWeapon, hasSetAmmoByType, hasRecAmmo, hasRefill);
-            if (ally.clipAmmoLeft < 30) ally.clipAmmoLeft = 30;
+            if (!realAmmo && ally.clipAmmoLeft < 30) ally.clipAmmoLeft = 30;
         }
         outScheduleWeaponSync = true;
         char msg[96];
@@ -3331,7 +3332,7 @@ bool try_clone_ground_pickup(CloneSlot& c, std::size_t cloneNumber, Vec3 cpos, R
     if (hasSetHealth) A::SET_ENTITY_HEALTH(c.actor, 200, Ref{}, false, false);
     if (!c.armed && hasGiveWpnCol) arm_clone(c, hasGiveWpnCol);
     grant_ammo_to_ped(c.actor, c.lastEquippedWeapon, hasSetAmmoByType, hasRecAmmo, hasRefill);
-    if (c.clipAmmoLeft < 30) c.clipAmmoLeft = 30;
+    if (!realAmmo && c.clipAmmoLeft < 30) c.clipAmmoLeft = 30;
 
     if (hasSetMission) A::SET_ENTITY_AS_MISSION_ENTITY(bestObj, true, true);
     if (hasDeleteObj) {
@@ -3412,31 +3413,48 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
         ammoType = A::GET_PED_AMMO_TYPE_FROM_WEAPON(c.actor, weaponHash);
         if (!dispatched() || !ammoType) return;
         stock = A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType);
-        if (!dispatched() || stock <= 0) return;
+        if (!dispatched()) return;
+        if (weaponHash == c.clipWeapon)
+            c.clipAmmoLeft = std::clamp(c.clipAmmoLeft, 0, std::max(0, stock));
+        if (stock <= 0) {
+            if (logAmmo && now - c.lastAmmoEmptyTraceMs >= 1000) {
+                c.lastAmmoEmptyTraceMs = now;
+                char msg[168];
+                std::snprintf(msg, sizeof(msg),
+                              "coop ammo: empty ms=%llu slot=%zu weapon=%08X type=%08X stock=%d",
+                              static_cast<unsigned long long>(now), c.slotId, weaponHash, ammoType, stock);
+                api->log(msg);
+            }
+            return;
+        }
     }
 
     if (weaponHash != c.clipWeapon) {
         c.clipWeapon = weaponHash;
         int cap = hasMaxClip ? A::GET_MAX_AMMO_IN_CLIP(c.actor, weaponHash) : 30;
         if (cap <= 0 || cap > 500) cap = 30;
-        c.clipAmmoLeft = cap;
+        c.clipAmmoLeft = realAmmo ? std::min(cap, stock) : cap;
     }
     if (c.clipAmmoLeft <= 0) {
         if (hasReload) A::MAKE_PED_RELOAD(c.actor);
-        if (logAmmo) {
-            const bool reloadDispatched = hasReload && dispatched();
-            const int after = A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType);
-            const bool readBack = dispatched();
-            char msg[196];
-            std::snprintf(msg, sizeof(msg), "coop ammo: reload ms=%llu slot=%zu weapon=%08X type=%08X before=%d dispatch=%u after=%d",
-                          static_cast<unsigned long long>(now), c.slotId, weaponHash, ammoType, stock,
-                          static_cast<unsigned>(reloadDispatched), readBack ? after : -1);
-            api->log(msg);
-        }
-        c.reloadUntilMs = now + 1800;
+        const bool reloadDispatched = logAmmo && hasReload && dispatched();
         int cap = hasMaxClip ? A::GET_MAX_AMMO_IN_CLIP(c.actor, weaponHash) : 30;
         if (cap <= 0 || cap > 500) cap = 30;
-        c.clipAmmoLeft = cap;
+        int after = -1;
+        if (realAmmo) {
+            after = A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType);
+            if (!dispatched()) after = -1;
+        }
+        c.clipAmmoLeft = realAmmo ? std::clamp(after, 0, cap) : cap;
+        c.reloadUntilMs = now + 1800;
+        if (logAmmo) {
+            char msg[208];
+            std::snprintf(msg, sizeof(msg),
+                          "coop ammo: reload ms=%llu slot=%zu weapon=%08X type=%08X before=%d dispatch=%u after=%d clip=%d",
+                          static_cast<unsigned long long>(now), c.slotId, weaponHash, ammoType, stock,
+                          static_cast<unsigned>(reloadDispatched), after, c.clipAmmoLeft);
+            api->log(msg);
+        }
         return;
     }
     const Vec3 from = clone_muzzle(c.actor, hasWpnEnt);
@@ -3494,10 +3512,11 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
         const bool write = observed && remaining == stock;
         if (write)
             A::SET_PED_AMMO_BY_TYPE(c.actor, ammoType, stock - 1, ammo_debit_reason());
+        const bool wrote = logAmmo && write && dispatched();
+        const int after = write ? A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType) : remaining;
+        const bool readBack = write ? dispatched() : observed;
+        if (readBack) c.clipAmmoLeft = std::clamp(c.clipAmmoLeft, 0, std::max(0, after));
         if (logAmmo) {
-            const bool wrote = write && dispatched();
-            const int after = A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType);
-            const bool readBack = dispatched();
             char msg[240];
             std::snprintf(msg, sizeof(msg),
                           "coop ammo: fired ms=%llu slot=%zu weapon=%08X type=%08X clip=%d before=%d post_ray=%d setter=%u/%u post_set=%d",
@@ -6476,7 +6495,7 @@ void run(void*) {
                 if (try_clone_ground_pickup(c, c.slotId + 1, cpos, player, ppos, clones, sharePickupsEnabled, tNow,
                                             hasPickupObjExist, hasIsAttached, hasDeleteObj, hasSetMission,
                                             hasSetVisible, hasSetHealth, hasGiveWpnCol, hasSetAmmoByType,
-                                            hasRecAmmo, hasRefill, scheduleSync) && scheduleSync) {
+                                            hasRecAmmo, hasRefill, realAmmo, scheduleSync) && scheduleSync) {
                     pendingTeamWeaponSyncAtMs = tNow + 450;
                 }
             }
@@ -6600,7 +6619,7 @@ void run(void*) {
                     if (try_clone_ground_pickup(c, c.slotId + 1, cpos, player, ppos, clones, sharePickupsEnabled, tNow,
                                                 hasPickupObjExist, hasIsAttached, hasDeleteObj, hasSetMission,
                                                 hasSetVisible, hasSetHealth, hasGiveWpnCol, hasSetAmmoByType,
-                                                hasRecAmmo, hasRefill, scheduleSync) && scheduleSync) {
+                                                hasRecAmmo, hasRefill, realAmmo, scheduleSync) && scheduleSync) {
                         pendingTeamWeaponSyncAtMs = tNow + 450;
                     }
                 }
@@ -7448,7 +7467,10 @@ void run(void*) {
                         const std::uint32_t ammoType = hasAmmoStock ? A::GET_PED_AMMO_TYPE_FROM_WEAPON(c.actor, weapon) : 0;
                         const int stock = ammoType ? A::GET_PED_AMMO_BY_TYPE(c.actor, ammoType) : -1;
                         char ammo[32];
-                        if (c.clipWeapon == weapon && stock >= 0) std::snprintf(ammo, sizeof(ammo), "%d / %d", c.clipAmmoLeft, stock);
+                        if (c.clipWeapon == weapon && stock >= 0) {
+                            const int clip = realAmmo ? std::clamp(c.clipAmmoLeft, 0, stock) : c.clipAmmoLeft;
+                            std::snprintf(ammo, sizeof(ammo), "%d / %d", clip, stock);
+                        }
                         else if (c.clipWeapon == weapon) std::snprintf(ammo, sizeof(ammo), "%d", c.clipAmmoLeft);
                         else if (stock >= 0) std::snprintf(ammo, sizeof(ammo), "%d", stock);
                         else ammo[0] = 0;
