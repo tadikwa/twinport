@@ -765,6 +765,31 @@ Vec3 spot_in_front(Ref player, bool hasForward, float dist) {
 bool build_cam_basis_3d(Vec3 camPos, Vec3 lookTarget, Vec3& outFwd, Vec3& outRight, Vec3& outUp);
 constexpr auto kPublishCoopView = shvi::sdk::EngineHash("VI_COOP_SCENE_CAMERA");
 
+// The line test of a camera against walls, asked on one tick and read on a later one: the game does it in its own
+// physics step. The immediate test (START_EXPENSIVE_SYNCHRONOUS_...) reads a null pointer inside the engine once in
+// a long while and freezes the game; a camera asks at every tick, aiming far less often.
+struct LineTest {
+    std::int32_t handle = 0;
+    void ask(Vec3 from, Vec3 to, Ref ignore, int options) {
+        if (!handle) handle = A::START_SHAPE_TEST_LOS_PROBE(from, to, -1, ignore, options);
+    }
+    // True when the answer is there; `wall` tells whether something other than a person is in the way, `at` where.
+    bool read(bool& wall, Vec3& at) {
+        if (!handle) return false;
+        // 16-byte cells as Kerosene reads them (status 1 = not yet, 2 = done; hit flag in the low byte)
+        alignas(16) std::uint64_t hit[2] = {}, end[2] = {}, normal[2] = {}, entity[2] = {};
+        const auto status = A::GET_SHAPE_TEST_RESULT(handle, shvi_p2u(hit), shvi_p2u(end), shvi_p2u(normal), shvi_p2u(entity), false);
+        if (status == 1) return false;
+        handle = 0;
+        if (status != 2) return false;
+        Ref what{};
+        std::memcpy(&what, entity, sizeof(what));
+        std::memcpy(&at, end, 3 * sizeof(float));
+        wall = (hit[0] & 0xFF) && finite(at) && !(valid(what) && A::IS_ENTITY_A_PED(what));
+        return true;
+    }
+};
+
 // Shared camera for the story player and the clone.
 struct CoopCamera {
     bool supported = false;
@@ -788,6 +813,7 @@ struct CoopCamera {
     Ref probeIgnore{};
     float obstacleRadius = 1e9f;
     float probeTimer = 0.0f;
+    LineTest wallTest;
 
 
     void enable(const std::vector<Vec3>& positions, Vec3 gameplayCamPos, float gameplayFov,
@@ -887,9 +913,16 @@ struct CoopCamera {
             targetRadius = aerial ? clampf(fit * 1.05f, 18.0f, 150.0f) : clampf(fit, 5.5f, 60.0f);
             if (!aerial && canProbe) {
                 probeTimer -= dt;
+                bool wall = false;
+                Vec3 at{};
+                if (wallTest.read(wall, at)) {
+                    obstacleRadius = wall ? std::max(2.0f, std::sqrt(dist_sq(desiredLook, at)) - 0.4f) : 1e9f;
+                }
                 if (probeTimer <= 0.0f) {
                     probeTimer = 0.1f;
-                    obstacleRadius = obstacle_distance(desiredLook, targetRadius, targetPitch);
+                    const float horiz = targetRadius * std::cos(targetPitch);
+                    wallTest.ask(desiredLook, Vec3{desiredLook.x + std::sin(yawRad) * horiz, desiredLook.y - std::cos(yawRad) * horiz,
+                                                   desiredLook.z + targetRadius * std::sin(targetPitch)}, probeIgnore, 7);
                 }
                 targetRadius = std::min(targetRadius, obstacleRadius);
             }
@@ -916,28 +949,6 @@ struct CoopCamera {
         };
 
         publish_view(dt);
-    }
-
-    // First solid thing on the line from the group to where the camera wants to be, less a margin.
-    float obstacle_distance(Vec3 from, float radius, float pitch) const {
-        const float fx = -std::sin(yawRad), fy = std::cos(yawRad);
-        const float horiz = radius * std::cos(pitch), vert = radius * std::sin(pitch);
-        const Vec3 to{from.x - fx * horiz, from.y - fy * horiz, from.z + vert};
-        const std::int32_t handle = A::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, probeIgnore, 7);
-        // 16-byte cells as Kerosene reads them (status 2 = done; hit flag in the low byte)
-        alignas(16) std::uint64_t hit[2] = {}, end[2] = {}, normal[2] = {}, entity[2] = {};
-        if (A::GET_SHAPE_TEST_RESULT(handle, shvi_p2u(hit), shvi_p2u(end), shvi_p2u(normal), shvi_p2u(entity), false) != 2 ||
-            !(hit[0] & 0xFF)) {
-            return 1e9f;
-        }
-        Ref hitRef{};
-        std::memcpy(&hitRef, entity, std::min(sizeof(hitRef), sizeof(entity)));
-        if (valid(hitRef) && A::IS_ENTITY_A_PED(hitRef)) return 1e9f;  // a player or passer-by in the way
-        Vec3 at{};
-        std::memcpy(&at, end, 3 * sizeof(float));
-        if (!finite(at)) return 1e9f;
-        const float d = std::sqrt(dist_sq(from, at));
-        return std::max(2.0f, d - 0.4f);
     }
 
     void publish_view(float dt) {
@@ -1181,6 +1192,8 @@ struct SecondView {
     bool canProbe = false;
     Ref probeIgnore{};
     float radius = 4.6f;
+    float want = 4.6f;  // distance asked for by the last wall test
+    LineTest wallTest;
     unsigned runner_flags(bool keep) const { return (keep ? 1u : 0u) | (swapState ? 2u : 0u); }
 
     // The runner's layout: 3 and 4 are side by side and top and bottom with whole views.
@@ -1332,14 +1345,10 @@ struct SecondView {
         constexpr float kRadius = 4.6f;
         const float sx = std::sin(yawRad) * std::cos(pitch), sy = -std::cos(yawRad) * std::cos(pitch), sz = std::sin(pitch);
         // Pulled in front of walls (fast), back out slowly, as the shared camera does; passers-by do not count.
-        float want = kRadius;
+        bool wall = false;
         Vec3 at{};
-        Ref what{};
-        if (canProbe && probe_line(lookAt, Vec3{lookAt.x + sx * kRadius, lookAt.y + sy * kRadius, lookAt.z + sz * kRadius},
-                                   probeIgnore, at, &what, 4) &&
-            !(valid(what) && A::IS_ENTITY_A_PED(what))) {
-            want = clampf(std::sqrt(dist_sq(lookAt, at)) - 0.4f, 1.0f, kRadius);
-        }
+        if (wallTest.read(wall, at)) want = wall ? clampf(std::sqrt(dist_sq(lookAt, at)) - 0.4f, 1.0f, kRadius) : kRadius;
+        if (canProbe) wallTest.ask(lookAt, Vec3{lookAt.x + sx * kRadius, lookAt.y + sy * kRadius, lookAt.z + sz * kRadius}, probeIgnore, 4);
         radius += (want - radius) * (1.0f - std::exp((want < radius ? -30.0f : -4.0f) * dt));
         camPos = Vec3{lookAt.x + sx * radius, lookAt.y + sy * radius, lookAt.z + sz * radius};
         Vec3 forward, right, up;
@@ -3878,7 +3887,7 @@ void run(void*) {
     const bool hasJumping       = has("IS_PED_JUMPING");
     const bool hasVaulting      = has("IS_PED_VAULTING");
     const bool hasMakeReload    = has("MAKE_PED_RELOAD");
-    const bool hasShapeTest     = has("START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE") &&
+    const bool hasShapeTest     = has("START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE") && has("START_SHAPE_TEST_LOS_PROBE") &&
                                   has("GET_SHAPE_TEST_RESULT") && has("IS_ENTITY_A_PED");
     bool logCurrentLanguage = has("GET_CURRENT_LANGUAGE");
     // shortcut: map blips off for 0.4.0. BLIP_ADD_FOR_COORDS faulted inside the engine from our tick and the game hung
