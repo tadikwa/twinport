@@ -6,7 +6,8 @@ Now on **VODKA 0.8.1**; 0.7.7 and older are refused. `vodka-coop.exe` (build ID 
 
 - Real ammo now counts for players 2 to 4. Every round they fire leaves their reserve, a reload never holds more rounds than they have left, and an empty weapon stops firing. Until now the reserve stayed the same. **Unlimited ammo** in the co-op rules works as before.
 - Each player keeps their own stock: firing the same type of weapon at the same time only takes rounds from the player who fires. Measured on four weapons of player 2: 146 shots, 146 rounds.
-- The readme in the download now gives the right place of the Remote client: `TwinPort\payload\0.8.1\remote\TwinPortClient.exe`.
+- A rare freeze is fixed. In split screen, Remote and with the Smart camera, the game could stop for good while a co-op camera checked for walls. The check now waits for the game's own physics step.
+- The **Remote client is also a separate download**, for the friend who joins: one program, no GTA VI, no VODKA, no TwinPort, nothing to install. New [Remote guide](docs/REMOTE.md). The client itself is unchanged.
 - VODKA 0.8.1 itself brings no measurable gain or loss to co-op on the test PC.
 
 Known limitations

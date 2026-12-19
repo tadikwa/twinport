@@ -1,0 +1,82 @@
+# TwinPort Remote: two friends, two PCs
+
+One of you runs the game. The other joins as player 2 from another PC, with their own picture and their own controller. The friend who joins needs **neither GTA VI, nor VODKA, nor TwinPort**: only the small Remote client.
+
+**Experimental.** It was tested on one PC, host and client side by side (automated runs), not yet between two PCs. Both PCs must be on the **same local network**: playing over the Internet, even through a VPN, does not work yet.
+
+## What you need
+
+| | Host (runs the game) | Friend (joins) |
+|--|--|--|
+| Programs | GTA VI, VODKA 0.8.1 and [TwinPort](../README.md#install) | [TwinPort Remote client](https://github.com/tadikwa/twinport/releases/download/v0.8.0-beta6/TwinPort-Remote-Client-0.8.0-beta6-win64.zip) (about 53 MB), nothing to install |
+| Windows | Windows 10 or 11, 64-bit | Windows 10 or 11, 64-bit |
+| Controller | One, for player 1 | One Xbox (XInput) controller |
+| Graphics card | Enough for split screen: the game draws both views. An NVIDIA card encodes the picture; without it the processor does, more slowly (not tested) | Any: the client only shows a 720p video |
+| Network | The same router, if possible by cable | The same router, if possible by cable |
+
+Everything the client needs (Python, the video decoder, encryption) is inside the program. It writes nothing outside `%LOCALAPPDATA%\TwinPort Labs`, where it remembers your hosts.
+
+## Host: start the game
+
+1. Open `TwinPort\TwinPort.exe`. In **Options**, choose **Co-op - Remote (experimental)**.
+
+   <img src="../assets/screenshots/remote-options.png" alt="TwinPort Options menu with the Remote mode and the Copy the Remote invitation command" width="560">
+
+2. Click **Play**, then **Play** in VODKA. If Windows Firewall asks about `TwinPortClient.exe`, allow it on **private networks only**.
+3. Wait for `TwinPort Remote ready` in the TwinPort window.
+4. First time with this friend: **Options > Copy the Remote invitation**, and send it privately. It is valid for 3 minutes and works once. Their PC is then remembered.
+
+## Friend: join with a controller
+
+The client's window is in French for now; the translations are below.
+
+1. Download and extract the [Remote client ZIP](https://github.com/tadikwa/twinport/releases/download/v0.8.0-beta6/TwinPort-Remote-Client-0.8.0-beta6-win64.zip), then open `TwinPortClient.exe`. It is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
+2. Plug in your controller. The host's game appears by itself: **Partie trouvée** (game found).
+
+   <img src="../assets/screenshots/remote-client-home.png" alt="Remote client, home page: a game was found on the network" width="560">
+
+3. First time only: click **Rejoindre** (join), paste the invitation in the first box, leave the address empty, click the big **Rejoindre** button.
+
+   <img src="../assets/screenshots/remote-client-join.png" alt="Remote client, join page: invitation and optional address" width="560">
+
+   Next times, **Jouer** (play) or **A** on the controller is enough.
+4. Once the host's game is on screen, press **START** on your controller. You are player 2, with your own view.
+
+| In the client | Meaning |
+|--|--|
+| Jouer / Rejoindre / Déconnexion | Play / Join / Leave |
+| Invitation reçue de l'hôte | The invitation the host copied |
+| Adresse de l'hôte | The host's address, only if the game is not found |
+| Paramètres avancés | Settings: host, picture rate, controller |
+| Manette prête · A pour jouer | Controller ready, A to play |
+| **F11** / **Esc** | Full screen / back |
+
+<img src="../assets/screenshots/remote-client-settings.png" alt="Remote client, settings page: host, video and controller state" width="560">
+
+If the connection drops, the client tries again by itself for 2 minutes and player 2's place is kept for 10 seconds. The host stops when the game closes.
+
+## Current limits
+
+- **Same local network only.** The host listens on its local address and refuses other networks. The address box mentions a VPN, but the host does not answer there yet. Never open ports on your router for this.
+- **No sound** in the client: use a voice call.
+- **One remote player**, always player 2, with an Xbox (XInput) controller.
+- 1280x720 picture. The game draws two views, so expect split-screen speed: about 13 to 16 images per second in 4K with ray tracing on the test PC (RTX 5070 Ti). Lower the resolution or turn ray tracing off on the host to go faster.
+- The controller is read only while the client's window is in front.
+- The client's window is in French only.
+
+## If it does not work
+
+| You see | Try |
+|--|--|
+| *Recherche d'une partie sur le réseau…* (no game found) | Check that the host shows `TwinPort Remote ready`, that both PCs use the same router (not a guest Wi-Fi) and that Windows calls the network **Private**. Then try **Rejoindre** with the host's local IPv4 address (`192.168.…`, shown by `ipconfig`) and a new invitation |
+| The invitation is refused | It is older than 3 minutes or already used: copy a new one |
+| *Hôte inaccessible* (host unreachable) | The host's firewall: allow `TwinPortClient.exe` on private networks. Ports: TCP 8776 and 8777, and UDP for the picture |
+| `already uses port 8776` on the host | Another program or an old host holds the port: TwinPort names it; close it, then Play |
+| Connected, but the controller does nothing | Click the client's window, then press START |
+| Start again from zero on the friend's PC | Delete `%LOCALAPPDATA%\TwinPort Labs`, then use a new invitation |
+
+The host's log is `TwinPort\remote-host\host.log`. It contains your PC's name and local address: read it before you post it.
+
+## Security
+
+Each PC is paired once with the invitation; the connection is encrypted and tied to that host. TwinPort has no server and sends nothing to the Internet. Whoever gets a valid invitation on your network can join: send it privately.

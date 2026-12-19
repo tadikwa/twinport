@@ -59,9 +59,20 @@ Split view (beta, two players)
   switch to simplified geometry. Left and right
   in the sound follow player 2's camera, so player 1 can hear
   sounds coming from the wrong side.
-- TwinPort Remote is experimental and tested on one PC only. Copy the client,
-  TwinPort\payload\0.8.1\remote\TwinPortClient.exe, to player 2's PC;
-  Options gives the invitation to copy (valid 3 minutes, once per PC).
+
+TwinPort Remote (experimental): player 2 on another PC
+- Your friend needs no GTA VI, no VODKA and no TwinPort: only the Remote
+  client, a separate ZIP on the release page (or this file of yours:
+  TwinPort\payload\0.8.1\remote\TwinPortClient.exe).
+- Both PCs on the same local network. Not over the Internet, not through
+  a VPN yet.
+- You: Options > Co-op - Remote, Play, then Play in VODKA. When TwinPort
+  says "TwinPort Remote ready": Options > Copy the Remote invitation
+  (valid 3 minutes, once per PC). Send it privately.
+- Your friend: opens the client, clicks Rejoindre (join), pastes the
+  invitation, then presses START once your game is on screen.
+- No sound in the client: use a voice call. Tested on one PC only.
+- Guide: https://github.com/tadikwa/twinport/blob/v0.8.0-beta6/docs/REMOTE.md
 
 Controllers
 - One controller per player, up to four. Player 1 plays with the first
@@ -69,7 +80,7 @@ Controllers
 - Test & Configure in TwinPort shows the four controllers live, assigns a
   player with A (a controller already taken swaps places) and tests
   vibration player by player.
-- Three and four players are supported by the design, not tested yet.
+- Three and four players: tested with virtual controllers only.
 - In game, F8 or RB + D-Pad Right opens the TwinPort menu: players (each
   with their controller, weapon and character), revive, regroup, camera,
   co-op rules and options. RB + D-Pad Left stays Kerosene's. ViceMenu uses

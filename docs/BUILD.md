@@ -95,3 +95,9 @@ Never swap a file in a staged folder by hand: stage again. Before publishing, ch
 ```powershell
 python -I tools\check-package.py TwinPort-X.Y.Z-win64.zip
 ```
+
+The separate Remote client ZIP comes from the same staged folder:
+
+```powershell
+python -I package\client-zip.py dist\stage\TwinPort TwinPort-Remote-Client-X.Y.Z-win64.zip
+```
