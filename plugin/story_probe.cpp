@@ -6389,6 +6389,30 @@ void run(void*) {
         testUpWas = testUp;
 #endif
         const bool realAmmo = hasAmmoStock && !rules.unlimitedAmmo;
+        // TWINPORT_AMMO_TRACE=1: each player's weapon in hand and stock per weapon owned, one line per change.
+        if (ammo_trace_enabled() && hasAmmoStock) {
+            static std::uint64_t stockTraceAt = 0;
+            static std::string stockTraceLast;
+            if (tNow - stockTraceAt >= 250) {
+                stockTraceAt = tNow;
+                std::string line = "coop stock:";
+                char part[64];
+                const auto add = [&](int number, Ref ped) {
+                    if (!valid(ped) || !A::DOES_ENTITY_EXIST(ped)) return;
+                    std::snprintf(part, sizeof(part), " P%d hand %08X", number, clone_current_weapon(ped, hasGetCurWpn, hasHeldWpn));
+                    line += part;
+                    for (const std::uint32_t weapon : collect_ped_weapons(ped, hasHasWeapon, hasGetCurWpn, hasBestWpn, hasHeldWpn)) {
+                        const std::uint32_t type = A::GET_PED_AMMO_TYPE_FROM_WEAPON(ped, weapon);
+                        if (!type) continue;
+                        std::snprintf(part, sizeof(part), " %08X/%08X=%d", weapon, type, A::GET_PED_AMMO_BY_TYPE(ped, type));
+                        line += part;
+                    }
+                };
+                add(1, player);
+                for (const auto& o : clones) add(static_cast<int>(o.slotId) + 2, o.actor);
+                if (line != stockTraceLast) api->log((stockTraceLast = line).c_str());
+            }
+        }
         for (std::size_t i = 0; i < clones.size(); ++i) {
             auto& c = clones[i];
 
