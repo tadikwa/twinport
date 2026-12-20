@@ -259,7 +259,7 @@ index 6c51a09..1410a70 100644
  
  // ------------------------------------------------------------------ startup
 diff --git a/src/core/overlay_d3d12.cpp b/src/core/overlay_d3d12.cpp
-index 7b96966..055ee58 100644
+index 7b96966..58b996d 100644
 --- a/src/core/overlay_d3d12.cpp
 +++ b/src/core/overlay_d3d12.cpp
 @@ -12,7 +12,9 @@
@@ -516,6 +516,20 @@ index 7b96966..055ee58 100644
      Targets t;
      std::string err;
      if (!FindTargets(&t, &err)) {
+@@ -1003,6 +1103,13 @@ bool InstallOnce(draw::DrawList* list) {
+     std::vector<void*> created;
+     for (const HookSpec& h : specs) {
+         st = MH_CreateHook(h.target, h.detour, h.orig);
++        // Only a swap chain created before Install needs this one. MinHook finds no free page near
++        // D3D12Core.dll in some starts: that must not cost the whole overlay.
++        if (st != MH_OK && h.detour == reinterpret_cast<void*>(&HookExecute)) {
++            SHVI_LOG("overlay: hook %s at %s failed (%s); late attach off", h.name, ModuleRva(h.target).c_str(),
++                     MH_StatusToString(st));
++            continue;
++        }
+         if (st != MH_OK) {
+             SHVI_LOG("overlay: hook %s at %s failed (%s); overlay off", h.name, ModuleRva(h.target).c_str(),
+                      MH_StatusToString(st));
 diff --git a/src/engine/draw.cpp b/src/engine/draw.cpp
 index 6abccdb..86a4f3b 100644
 --- a/src/engine/draw.cpp

@@ -2,7 +2,7 @@
 
 `TwinPort-0.9.0-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.9.0-win64.zip`:
 
-TwinPort 0.9.0 rebuilds the VODKA core from VODKA 0.8.1 with the TwinPort changes (build ID `0.9.0+vodka.0.8.1`, with the independent views, the per-view auto exposure and the NVENC encoder of TwinPort Remote), the in-game plugin and the launcher (TwinPort.exe). `shvi_core.dll` is the Beta 5 file; the Remote client is the Beta 3 file; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
+TwinPort 0.9.0 rebuilds the VODKA core from VODKA 0.8.1 with the TwinPort changes (build ID `0.9.0+vodka.0.8.1`, with the independent views, the per-view auto exposure and the NVENC encoder of TwinPort Remote), the in-game plugin, `shvi_core.dll`, the launcher (TwinPort.exe) and the Remote client; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
@@ -77,7 +77,7 @@ Checked for 0.6.0 by rebuilding everything from `TwinPort-0.6.0-source.zip` with
 
 - `vodka-coop.exe`: identical apart from the link timestamp and the PDB identifier; the `gameinput` tests pass (181 passed, 2 ignored).
 - `TwinPort.exe`: identical apart from the timestamp once `launcher/launcher.manifest` has CRLF line endings, as on the release machine (the archive stores LF, which changes the embedded manifest by 13 bytes).
-- `story_probe.asi` and `shvi_core.dll`: MSVC hashes the source path into anonymous-namespace names, which also moves code. Built from the same drive path, the plugin from the archive is identical to the release build apart from the timestamp. `shvi_core.dll` is the 0.4.0 binary; the rebuild differs only by those names.
+- `story_probe.asi` and `shvi_core.dll`: MSVC hashes the source path into anonymous-namespace names, which also moves code. Built from the same drive path, the plugin from the archive is identical to the release build apart from the timestamp. `shvi_core.dll` differs by those names in the same way.
 
 ## Assembling the download
 

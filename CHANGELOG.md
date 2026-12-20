@@ -2,7 +2,7 @@
 
 ## 0.9.0 "Drive Together"
 
-Still on **VODKA 0.8.1**, its latest version. `vodka-coop.exe` (build ID `0.9.0+vodka.0.8.1`), the plugin and TwinPort.exe change. The Remote client and host change too. `shvi_core.dll` is the Beta 5 file, the NativeDB table the Alpha 1 file. From now on TwinPort uses plain version numbers: no more "0.8.0 Beta n".
+Still on **VODKA 0.8.1**, its latest version. `vodka-coop.exe` (build ID `0.9.0+vodka.0.8.1`), `shvi_core.dll`, the plugin, TwinPort.exe and the Remote client and host change. The NativeDB table is the Alpha 1 file. From now on TwinPort uses plain version numbers: no more "0.8.0 Beta n".
 
 New at the wheel, for players 2 to 4
 
@@ -29,6 +29,7 @@ Fixed
 - Driving orders are renewed before they lapse: a long drive no longer drops the throttle.
 - A passenger's aim ends cleanly when they change seat or vehicle.
 - Remote Play: the friend's controller no longer drops out for an instant, a few times a minute. The game took a state being written for a missing controller; this was there since Beta 5.
+- **The F8 menu and TwinPort's display no longer go missing for a whole session.** It happened in about one start in five on the test PC during the last night of tests; a spare hook that found no room in memory switched the whole display off.
 
 Known limitations
 
