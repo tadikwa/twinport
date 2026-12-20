@@ -344,10 +344,11 @@ struct CloneSlot {
     float smoothedWalkPace = 0.0f;
     int lastDriveAction = -1;
     Ref lastDrivenVehicle{};
-    float lastForwardSpeed = 0.0f;
+    std::optional<float> lastForwardSpeed;
     float currentSteerBias = 0.0f;
     Vec3 lastVehPos{};
     std::uint64_t lastVehPosMs = 0;
+    std::uint64_t lastMovingSampleMs = 0;
     std::uint64_t deadSinceMs = 0;
     std::uint64_t reviveGraceUntilMs = 0;
     std::uint64_t reviveHelpSinceMs = 0;  // a teammate stands beside this downed player since then
@@ -3717,6 +3718,54 @@ bool vehicle_button_down(InputDevice device, const XInputState pads[4],
     return false;
 }
 
+// Driving policy adapted from 4PlayersCoop v2.1.0 (vyksav, 07e2114).
+constexpr std::uint64_t kDriveTaskRefreshMs = 550;
+constexpr int kDriveTaskDurationMs = 1500;
+
+bool refresh_driver_task(int previousAction, int action, std::uint64_t last, std::uint64_t now) {
+    return action != previousAction || now - last >= kDriveTaskRefreshMs;
+}
+
+bool released_throttle(int previousAction, int action) {
+    // TwinPort uses action 1 for its legacy coasting path.
+    return (previousAction == 34 && action == 9) ||
+        ((previousAction == 9 || previousAction == 34) && action == 1);
+}
+
+float step_vehicle_steer(float current, float target, float dt, bool releasedThrottle) {
+    if (releasedThrottle && target == 0.0f) return 0.0f;
+    const bool centering = std::fabs(target) < std::fabs(current) || target * current < 0.0f;
+    const float maxDelta = (centering ? 9.0f : 2.6f) * clampf(dt, 0.001f, 0.1f);
+    return current + clampf(target - current, -maxDelta, maxDelta);
+}
+
+void observe_driver_speed(CloneSlot& clone, Vec3 position, Vec3 forward, std::uint64_t now) {
+    if (!finite(position) || !finite(forward) || std::hypot(forward.x, forward.y) < 0.001f) {
+        clone.lastVehPosMs = 0;
+        clone.lastForwardSpeed.reset();
+        return;
+    }
+    const auto elapsed = now - clone.lastVehPosMs;
+    if (!clone.lastVehPosMs || elapsed >= 500) {
+        clone.lastVehPos = position;
+        clone.lastVehPosMs = now;
+        clone.lastMovingSampleMs = now;
+        clone.lastForwardSpeed.reset();
+        return;
+    }
+    if (elapsed < 20) return;
+    const float dx = position.x - clone.lastVehPos.x;
+    const float dy = position.y - clone.lastVehPos.y;
+    if (std::hypot(dx, dy) >= 0.005f) {
+        clone.lastForwardSpeed = (dx * forward.x + dy * forward.y) * 1000.0f / static_cast<float>(elapsed);
+        clone.lastMovingSampleMs = now;
+    } else if (now - clone.lastMovingSampleMs >= 120) {
+        clone.lastForwardSpeed = 0.0f;
+    }
+    clone.lastVehPos = position;
+    clone.lastVehPosMs = now;
+}
+
 bool refresh_walk_task(const CloneSlot& clone, float heading, float pace, std::uint64_t now) {
     if (!clone.wasMoving || clone.lastTaskHdgRad < 0.0f) return true;
     const auto elapsed = now - clone.lastWalkTaskMs;
@@ -6926,28 +6975,24 @@ void run(void*) {
                             c.lastDrivenVehicle = veh;
                             c.lastDriveAction = -1;
                             c.lastVehPosMs = 0;
-                            c.lastForwardSpeed = 0.0f;
+                            c.lastForwardSpeed.reset();
                             c.currentSteerBias = 0.0f;
                         }
                         if (hasForward) {
                             const Vec3 position = A::GET_ENTITY_COORDS(veh, true);
-                            const auto elapsed = tNow - c.lastVehPosMs;
-                            if (!finite(position)) {
+                            const bool havePosition = dispatched();
+                            const Vec3 forward = A::GET_ENTITY_FORWARD_VECTOR(veh);
+                            if (havePosition && dispatched()) observe_driver_speed(c, position, forward, tNow);
+                            else {
                                 c.lastVehPosMs = 0;
-                                c.lastForwardSpeed = 0.0f;
-                            } else if (c.lastVehPosMs == 0 || elapsed >= 500) {
-                                c.lastVehPos = position;
-                                c.lastVehPosMs = tNow;
-                                c.lastForwardSpeed = 0.0f;
-                            } else if (elapsed >= 20) {
-                                const Vec3 forward = A::GET_ENTITY_FORWARD_VECTOR(veh);
-                                const float distance = (position.x - c.lastVehPos.x) * forward.x +
-                                    (position.y - c.lastVehPos.y) * forward.y;
-                                c.lastForwardSpeed = finite(forward) && std::isfinite(distance)
-                                    ? distance * 1000.0f / static_cast<float>(elapsed) : 0.0f;
-                                c.lastVehPos = position;
-                                c.lastVehPosMs = tNow;
+                                c.lastForwardSpeed.reset();
                             }
+                        }
+                        auto forwardSpeed = c.lastForwardSpeed;
+                        if (!forwardSpeed && hasVehicleSpeed) {
+                            const float speed = A::GET_ENTITY_SPEED(veh);
+                            if (dispatched() && std::isfinite(speed) &&
+                                (!hasForward || speed > 1.5f)) forwardSpeed = speed;
                         }
 
                         int action = 1;  // coasting / keep the ambient driver AI from taking over
@@ -6957,7 +7002,7 @@ void run(void*) {
                             if (!hasSteerBias && in.steerLeft) action = 7;
                             else if (!hasSteerBias && in.steerRight) action = 8;
                             else action = (in.boost || in.throttle > 0.65f) ? 34 : 9;
-                        } else if (in.brake > 0.15f && c.lastForwardSpeed > 1.5f) {
+                        } else if (in.brake > 0.15f && forwardSpeed.value_or(2.0f) > 1.5f) {
                             action = 24;
                         } else if (in.brake > 0.15f) {
                             action = hasSteerBias ? 28 : (in.steerLeft ? 13 : (in.steerRight ? 14 : 28));
@@ -6967,24 +7012,22 @@ void run(void*) {
                             action = 5;
                         }
 
-                        const bool coasting = action == 1;
-                        if (hasVehTempAction && (action != c.lastDriveAction ||
-                            tNow - c.lastVehActionMs >= (coasting ? 220u : 180u))) {
-                            A::TASK_VEHICLE_TEMP_ACTION(c.actor, veh, action, coasting ? 500 : 600);
-                            c.lastDriveAction = action;
-                            c.lastVehActionMs = tNow;
+                        const bool resetSteer = hasVehTempAction && released_throttle(c.lastDriveAction, action);
+                        if (hasVehTempAction && refresh_driver_task(c.lastDriveAction, action, c.lastVehActionMs, tNow)) {
+                            A::TASK_VEHICLE_TEMP_ACTION(c.actor, veh, action, kDriveTaskDurationMs);
+                            if (dispatched()) {
+                                c.lastDriveAction = action;
+                                c.lastVehActionMs = tNow;
+                            }
                         }
                         if (hasSteerBias) {
                             const float magnitude = clampf(std::fabs(in.steer), 0.0f, 1.0f);
                             const float speedScale = 1.0f / (1.0f + 0.11f *
-                                std::max(0.0f, std::fabs(c.lastForwardSpeed) - 5.0f));
+                                std::max(0.0f, std::fabs(forwardSpeed.value_or(0.0f)) - 5.0f));
                             const float curve = magnitude * (0.45f + 0.55f * magnitude);
                             const float targetBias = magnitude <= 0.02f ? 0.0f
                                 : -std::copysign(0.68f * curve * speedScale, in.steer);
-                            const bool centering = std::fabs(targetBias) < std::fabs(c.currentSteerBias) ||
-                                targetBias * c.currentSteerBias < 0.0f;
-                            const float maxDelta = (centering ? 9.0f : 2.6f) * clampf(dt, 0.001f, 0.1f);
-                            c.currentSteerBias += clampf(targetBias - c.currentSteerBias, -maxDelta, maxDelta);
+                            c.currentSteerBias = step_vehicle_steer(c.currentSteerBias, targetBias, dt, resetSteer);
                             A::SET_VEHICLE_STEER_BIAS(veh, c.currentSteerBias);
                         }
                     } else {

@@ -2,6 +2,8 @@
 
 bool test_input_page();
 
+static void test_driver_stability();
+
 namespace {
 std::uint64_t hash;
 std::vector<std::uint64_t> args;
@@ -53,7 +55,34 @@ void expect(bool condition, const char* failure) {
 }
 }
 
+// Adapted from 4PlayersCoop v2.1.0 vehicle speed and task-pressure tests (vyksav, 07e2114).
+static void test_driver_stability() {
+    expect(!refresh_driver_task(34, 34, 1000, 1549) && refresh_driver_task(34, 34, 1000, 1550) &&
+           refresh_driver_task(34, 24, 1000, 1001), "Renew stable commands less often and apply pedal changes immediately.");
+    expect(released_throttle(34, 9) && released_throttle(9, 1) && !released_throttle(34, 24) &&
+           !released_throttle(34, 34), "Only a lower throttle or coasting resets steering.");
+    expect(step_vehicle_steer(-0.4f, 0.0f, .016f, true) == 0.0f &&
+           step_vehicle_steer(0.4f, 0.0f, .016f, true) == 0.0f &&
+           step_vehicle_steer(0.0f, -0.68f, .016f, true) ==
+               step_vehicle_steer(0.0f, -0.68f, .016f, false),
+           "Center stale steering but keep an intentional steering request.");
+    CloneSlot driver{};
+    const Vec3 nose{0, 1, 0};
+    observe_driver_speed(driver, {0, 0, 0}, nose, 1000);
+    expect(!driver.lastForwardSpeed, "The first position is not a speed sample.");
+    observe_driver_speed(driver, {0, 2, 0}, nose, 1040);
+    observe_driver_speed(driver, {0, 2, 0}, nose, 1060);
+    expect(driver.lastForwardSpeed == 50.0f, "Repeated physics samples must not authorize reverse.");
+    observe_driver_speed(driver, {0, 2, 0}, nose, 1160);
+    expect(driver.lastForwardSpeed == 0.0f, "A stationary interval permits reverse.");
+    observe_driver_speed(driver, {0, 1, 0}, nose, 1200);
+    expect(driver.lastForwardSpeed == -25.0f, "Reverse is a signed speed.");
+    observe_driver_speed(driver, {0, 1, 0}, nose, 1700);
+    expect(!driver.lastForwardSpeed, "A stale sample cannot authorize reverse.");
+}
+
 int main() {
+    test_driver_stability();
     {
         std::uint64_t since = 0;
         expect(coop_health::revive_step(since, false, 1000) == 0 && since == 0, "nobody beside a downed player: no revive");
