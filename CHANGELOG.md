@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.9.0 "Drive Together"
+
+Still on **VODKA 0.8.1**, its latest version. `vodka-coop.exe` (build ID `0.9.0+vodka.0.8.1`), the plugin and TwinPort.exe change; `shvi_core.dll` is the Beta 5 file, the Remote client the Beta 3 file, the NativeDB table the Alpha 1 file. From now on TwinPort uses plain version numbers: no more "0.8.0 Beta n".
+
+New at the wheel, for players 2 to 4
+
+- **Aim and shoot while driving.** Hold LB and aim with the right stick, RB fires, X changes weapon; RB alone stays the handbrake. A driver with empty hands draws a gun. With real ammo, every round leaves their reserve.
+- **The driver turns the shared camera** with their own right stick and looks behind with R3, with the Smart and Aerial cameras.
+- **The driver feels the car**: engine, impacts and gunfire reach the controller of whoever holds the wheel, instead of player 1's only.
+
+Fixed
+
+- A player whose boarding takes too long keeps the seat they reached.
+- A driver who steps out gets the wheel back when player 1 is still a passenger.
+- Driving orders are renewed before they lapse: a long drive no longer drops the throttle.
+- A passenger's aim ends cleanly when they change seat or vehicle.
+
+Known limitations
+
+- A third player in a two-seat car shows through the bodywork.
+- Those of Beta 6 otherwise: left and right in the sound follow player 2's camera in split screen, some flicker of the scenery can remain, nearby pedestrians can still switch to simplified geometry, and split screen draws the world twice (about 13 images per second for each player on the test PC in 4K with ray tracing and rain).
+- Tested with virtual controllers; not yet with physical ones. Remote tested on one PC only, same local network only.
+
+Many of the vehicle changes come from [4PlayersCoop](https://github.com/vyksav/4PlayersCoop) 2.1.0 by vyksav, adapted to TwinPort.
+
 ## 0.8.0 Beta 6 "Real Ammo"
 
 Now on **VODKA 0.8.1**; 0.7.7 and older are refused. `vodka-coop.exe` (build ID `0.8.0-beta6+vodka.0.8.1`), the plugin and TwinPort.exe change; `shvi_core.dll` is the Beta 5 file, the Remote client the Beta 3 file, the NativeDB table the Alpha 1 file.

@@ -52,10 +52,10 @@
 
 - **Rejoindre à tout moment** : les joueurs 2 à 4 appuient sur START, sans mettre le jeu en pause. Le joueur 2 peut partir et revenir.
 - **Son personnage** : le joueur 2 peut jouer Jason ou Lucia quand l'histoire les rend disponibles.
-- **Ses armes** : munitions réelles pour les joueurs 2 à 4 (nouveau dans la Beta 6) ou illimitées, et une roue des armes pour le joueur 2 en écran partagé.
+- **Ses armes** : munitions réelles pour les joueurs 2 à 4, ou illimitées, et une roue des armes pour le joueur 2 en écran partagé.
 - **Une visée à sa main** : automatique, assistée ou libre pour les joueurs 2 à 4.
 - **Entraide** : santé, joueur à terre et réanimation, regroupement de l'équipe en un bouton, tir ami coupé par défaut.
-- **Véhicules** : roulez ensemble, au volant ou en passager.
+- **Véhicules** : roulez ensemble, au volant ou en passager. **Nouveau dans la 0.9.0** : celui qui conduit peut viser et tirer, tourner la caméra partagée avec son propre stick, et sentir la voiture dans sa manette.
 - **Caméras** pour l'écran commun : classique, intelligente ou aérienne.
 - **Gestion des manettes** : voir chaque manette en direct, l'attribuer à un joueur, tester les vibrations. Xbox, DualShock 4 et DualSense.
 - **Huit langues** : anglais, français, espagnol, allemand, italien, portugais du Brésil, russe et chinois simplifié (TwinPort et son menu en jeu).
@@ -91,6 +91,10 @@ TwinPort n'est pas signé : si SmartScreen s'affiche, cliquez sur **Informations
 | LT, stick droit | Viser |
 | RT | Attaquer, ou accélérer |
 | LB | Changer d'arme ; maintenu, roue du joueur 2 (écran partagé, à pied) |
+| **Au volant** | RT accélère, LT freine |
+| LB (maintenu) + stick droit, RB | Viser et tirer en conduisant ; X change d'arme |
+| RB seul | Frein à main |
+| Stick droit, R3 | Tourner la caméra partagée, regarder derrière (caméras intelligente et aérienne) |
 | B | Ramasser un objet, se dégager |
 | X | Sauter (petits bonds pour l'instant) |
 
@@ -115,8 +119,8 @@ Un problème ? Outils > **Messages et erreurs**, **Ouvrir le journal TwinPort** 
 
 | | |
 |--|--|
-| Beta 6 depuis le ZIP publié : écran partagé, caméra partagée, quatre joueurs, Solo | Automatique, sur VODKA 0.8.1 |
-| Manettes physiques | Jouées par l'auteur sur la 0.7.0, la 0.8.0 Alpha 1 et le candidat Beta 3 ; pas encore sur la Beta 6 |
+| 0.9.0 depuis le ZIP publié : écran partagé, caméra partagée, quatre joueurs, Solo | Automatique, sur VODKA 0.8.1 |
+| Manettes physiques | Jouées par l'auteur sur la 0.7.0, la 0.8.0 Alpha 1 et le candidat Beta 3 ; pas encore sur la 0.9.0 |
 | Remote | Automatique, hôte et client sur un même PC ; pas entre deux PC |
 | Munitions réelles | Automatique, quatre armes du joueur 2 : 146 tirs, 146 balles ; pas toutes les armes |
 | Roue du joueur 2, départ et retour, Jason et Lucia, véhicules | Automatique |

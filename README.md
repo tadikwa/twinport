@@ -52,10 +52,10 @@
 
 - **Join at any time**: players 2 to 4 press START. It never pauses the game. Player 2 can leave and come back.
 - **Own character**: player 2 can play Jason or Lucia when the story makes them available.
-- **Own weapons**: real ammo for players 2 to 4 (new in Beta 6) or unlimited, and a weapon wheel for player 2 in split screen.
+- **Own weapons**: real ammo for players 2 to 4, or unlimited, and a weapon wheel for player 2 in split screen.
 - **Aim that fits you**: automatic, assisted or free for players 2 to 4.
 - **Look after each other**: health, down and revive, one press to regroup the team, friendly fire off by default.
-- **Vehicles**: drive together, as driver or passenger.
+- **Vehicles**: drive together, as driver or passenger. **New in 0.9.0**: whoever drives can aim and shoot, turn the shared camera with their own stick, and feel the car in their own controller.
 - **Cameras** for the shared screen: classic, Smart or Aerial.
 - **Controller manager**: see every controller live, assign it to a player, test vibration. Xbox, DualShock 4 and DualSense.
 - **Eight languages**: English, French, Spanish, German, Italian, Brazilian Portuguese, Russian and Simplified Chinese (TwinPort and its in-game menu).
@@ -91,6 +91,10 @@ TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **R
 | LT, right stick | Aim |
 | RT | Attack, or accelerate |
 | LB | Change weapon; hold for player 2's wheel (split screen, on foot) |
+| **At the wheel** | RT accelerates, LT brakes |
+| LB (hold) + right stick, RB | Aim and shoot while driving; X changes weapon |
+| RB alone | Handbrake |
+| Right stick, R3 | Turn the shared camera, look behind (Smart and Aerial cameras) |
 | B | Pick up an item, break free |
 | X | Jump (small hops for now) |
 
@@ -115,8 +119,8 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 
 | | |
 |--|--|
-| Beta 6 from its release ZIP: split screen, shared camera, four players, Solo | Automated, on VODKA 0.8.1 |
-| Physical controllers | Played by the author on 0.7.0, 0.8.0 Alpha 1 and the Beta 3 candidate; not yet on Beta 6 |
+| 0.9.0 from its release ZIP: split screen, shared camera, four players, Solo | Automated, on VODKA 0.8.1 |
+| Physical controllers | Played by the author on 0.7.0, 0.8.0 Alpha 1 and the Beta 3 candidate; not yet on 0.9.0 |
 | Remote Play | Automated, host and client on one PC; not between two PCs |
 | Real ammo | Automated, four weapons of player 2: 146 shots, 146 rounds; not every weapon |
 | Player 2's wheel, leaving and joining again, Jason and Lucia, vehicles | Automated |

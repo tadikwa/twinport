@@ -7887,7 +7887,7 @@ index 528c71e..700682d 100644
  pub use modules::xmem::alias_pool_pages;
  pub use larp_gpu::title_wc_heap;
 diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
-index 8c82f56..f6e9453 100644
+index 8c82f56..336eea8 100644
 --- a/crates/larp-hle/src/modules/gameinput.rs
 +++ b/crates/larp-hle/src/modules/gameinput.rs
 @@ -31,6 +31,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
@@ -7940,7 +7940,7 @@ index 8c82f56..f6e9453 100644
      assert_eq!(back.held != 0, joined.buttons & B != 0);
      back
  }
-@@ -926,8 +935,190 @@ impl HidPresses {
+@@ -926,8 +935,273 @@ impl HidPresses {
      }
  }
  
@@ -8124,14 +8124,97 @@ index 8c82f56..f6e9453 100644
 +    }
 +}
 +
++// 4PlayersCoop v2.1.0 (vyksav, 9a8fad9): independent driver motor route.
++#[derive(Default)]
++struct DriverRumble {
++    identities: [Option<(MotorTarget, u64)>; PADS],
++    generation: [u32; PADS],
++    request: u64,
++    observed: Option<Instant>,
++}
++
++impl DriverRumble {
++    fn sample(&mut self, sources: [Option<MotorTarget>; PADS], host_ids: [u64; PADS]) -> [u32; PADS] {
++        let identities = sources.map(|target| target.map(|target| {
++            let identity = match target {
++                MotorTarget::Host(slot) => host_ids[slot],
++                MotorTarget::Hid(id) => id,
++            };
++            (target, identity)
++        }));
++        for (slot, identity) in identities.into_iter().enumerate() {
++            if self.identities[slot] != identity {
++                self.identities[slot] = identity;
++                self.generation[slot] = self.generation[slot].wrapping_add(1).max(1);
++            }
++        }
++        self.generation
++    }
++
++    fn destination(&mut self, request: u64, tick: u32, now: Instant) -> Option<MotorTarget> {
++        const CLOCK_MASK: u32 = u32::MAX >> 3;
++        let heartbeat = (request as u32) >> 3;
++        if tick.wrapping_sub(heartbeat) & CLOCK_MASK > 160 {
++            return None;
++        }
++        if request != self.request {
++            self.request = request;
++            self.observed = (request != 0).then_some(now);
++        }
++        if now.checked_duration_since(self.observed?)? > Duration::from_millis(160) {
++            return None;
++        }
++        let slot = ((request & 7) as usize).checked_sub(1)?;
++        let generation = (request >> 32) as u32;
++        if generation == 0 || self.generation.get(slot) != Some(&generation) {
++            return None;
++        }
++        Some(self.identities[slot]?.0)
++    }
++}
++
++fn append_driver_motor(targets: &mut Vec<MotorTarget>, driver: Option<MotorTarget>) {
++    if let Some(driver) = driver && !targets.contains(&driver) {
++        targets.push(driver);
++    }
++}
++
++#[test]
++fn driver_rumble_requires_current_identity_and_heartbeat() {
++    let now = Instant::now();
++    let mut driver = DriverRumble::default();
++    let host = MotorTarget::Host(0);
++    let hid = MotorTarget::Hid(42);
++    let source = [Some(host), Some(hid), None, None];
++    let generations = driver.sample(source, [10, 0, 0, 0]);
++    let request = (u64::from(generations[1]) << 32) | 2;
++    assert_eq!(driver.destination(request, 0, now), Some(hid));
++    let mut output = vec![host];
++    append_driver_motor(&mut output, driver.destination(request, 0, now));
++    append_driver_motor(&mut output, driver.destination(request, 0, now));
++    assert_eq!(output, [host, hid]);
++    assert!(driver.destination(request, 0, now + Duration::from_millis(161)).is_none());
++    assert_eq!(driver.destination(request | 8, 1, now + Duration::from_millis(162)), Some(hid));
++    assert!(driver.destination(0, 1, now + Duration::from_millis(162)).is_none());
++    driver.sample([Some(host), Some(MotorTarget::Hid(43)), None, None], [10, 0, 0, 0]);
++    assert!(driver.destination(request | 16, 2, now + Duration::from_millis(163)).is_none());
++
++    let request = (u64::from(generations[0]) << 32) | 1;
++    assert_eq!(driver.destination(request, 0, now), Some(host));
++    driver.sample(source, [11, 0, 0, 0]);
++    assert!(driver.destination(request | 8, 1, now).is_none());
++    assert!(driver.destination((1u64 << 32) | 7, 0, now).is_none());
++}
++
  #[derive(Default)]
  struct AutoHid {
++    driver_rumble: DriverRumble,
 +    coop_slots: CoopSlots,
 +    own_hid: OwnHid,
      id: Option<u64>,
      presses: HidPresses,
      slots: [HostOverlap; PADS],
-@@ -1851,6 +2042,16 @@ impl Hub {
+@@ -1851,6 +2125,16 @@ impl Hub {
          let hub = Hub::new(source);
          larp_gpu::on_every_report(stats::report);
          larp_gpu::queue::on_present(stats::presented);
@@ -8148,7 +8231,7 @@ index 8c82f56..f6e9453 100644
          let mut auto = AutoHid::default();
          let mut reports = Vec::new();
          hub.poll(&mut auto, &mut reports);
-@@ -1858,7 +2059,7 @@ impl Hub {
+@@ -1858,7 +2142,7 @@ impl Hub {
              larp_tracy::thread_name("gameinput: poll");
              super::placement::title_thread();
              loop {
@@ -8157,7 +8240,18 @@ index 8c82f56..f6e9453 100644
                  hub.poll(&mut auto, &mut reports);
              }
          });
-@@ -1929,7 +2130,44 @@ impl Hub {
+@@ -1878,6 +2162,10 @@ impl Hub {
+     fn rumble(&self, last: &mut Feedback, previous: &mut Vec<MotorTarget>) {
+         let wanted = Motors(self.rumble.swap(0, Ordering::Relaxed));
+         let send = wanted.needs_send(last, Feedback::current());
++        if send {
++            let (low, high) = wanted.speeds();
++            coop_input::publish_title_rumble(low, high);
++        }
+         // Snapshot changes only. Never hold up a poll on slow host I/O.
+         let changed = {
+             let targets = lock(&self.motor_targets);
+@@ -1929,7 +2217,47 @@ impl Hub {
              stats::poll_host(wait, typed.elapsed());
              (pads, host_ids, ps_slots, keys, source.focused(), scripted, script_b)
          };
@@ -8175,7 +8269,8 @@ index 8c82f56..f6e9453 100644
 +                auto.own_hid.retain(&pads, reports, Instant::now());
 +            }
 +            let (combined, sources) = auto.coop_slots.sample(&pads, reports);
-+            let route = coop_input::exchange(&combined);
++            let generations = auto.driver_rumble.sample(sources, host_ids.map(u64::from));
++            let route = coop_input::exchange(&combined, &generations);
 +            if route.is_some() {
 +                pads = combined;
 +                combined_sources = sources;
@@ -8196,14 +8291,16 @@ index 8c82f56..f6e9453 100644
 +            route
 +        } else {
 +            auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
-+            coop_input::exchange(&pads)
++            let sources = std::array::from_fn(|i| pads[i].map(|_| MotorTarget::Host(i)));
++            let generations = auto.driver_rumble.sample(sources, host_ids.map(u64::from));
++            coop_input::exchange(&pads, &generations)
 +        };
 +        let routed_hid = matches!(route, Some(coop_input::Route::Controller(i))
 +            if matches!(combined_sources[i], Some(MotorTarget::Hid(_))));
          {
              let mut targets = lock(&self.motor_targets);
              if mode == playstation::Mode::Native {
-@@ -1939,14 +2177,37 @@ impl Hub {
+@@ -1939,14 +2267,41 @@ impl Hub {
                      tracing::info!(active, "native PlayStation input");
                  }
              }
@@ -8216,6 +8313,10 @@ index 8c82f56..f6e9453 100644
 +                        && pads[slot].is_some()
 +                    {
 +                        targets.push(combined_sources[slot].unwrap_or(MotorTarget::Host(slot)));
++                    }
++                    if focused && !matches!(route, coop_input::Route::Muted) {
++                        let driver = auto.driver_rumble.destination(coop_input::driver_rumble_request(), coop_input::rumble_tick() as u32, Instant::now());
++                        append_driver_motor(&mut targets, driver);
 +                    }
 +                }
 +            }
@@ -8246,7 +8347,7 @@ index 8c82f56..f6e9453 100644
          if let Some(input) = activity {
              note_input(input);
              menumouse::on_pad_activity();
-@@ -1958,9 +2219,8 @@ impl Hub {
+@@ -1958,9 +2313,8 @@ impl Hub {
          stats::host_pads(&pads, now());
          #[cfg(feature = "diagnostics")]
          let keys = record_keys(keys);
@@ -8257,7 +8358,7 @@ index 8c82f56..f6e9453 100644
          } else {
              Default::default()
          };
-@@ -1975,14 +2235,16 @@ impl Hub {
+@@ -1975,14 +2329,16 @@ impl Hub {
          // the original reading for prompt arbitration even with keys held.
          let pad_pressed = pad.is_some_and(|p| p.pressed());
          let pad = pad.map(|raw| {
@@ -8276,7 +8377,7 @@ index 8c82f56..f6e9453 100644
          if was_open != mnk::menu_open() {
              // The look has now released or reclaimed the mouse, even if it hasn't moved.
              mnk::refresh_cursor();
-@@ -2035,6 +2297,7 @@ impl State {
+@@ -2035,6 +2391,7 @@ impl State {
          pad: Option<PadState>,
          pad_pressed: bool,
          keys: Vec<KeyState>,
@@ -8284,7 +8385,7 @@ index 8c82f56..f6e9453 100644
      ) -> Vec<Event> {
          let now = now();
          let mut events = std::mem::take(&mut self.pending);
-@@ -2049,8 +2312,9 @@ impl State {
+@@ -2049,8 +2406,9 @@ impl State {
          // when it is on (`mnk`), with a host pad or without; else the fixed
          // table's keys until a host pad has pressed something (with a pad
          // in the user's hands the keyboard is a keyboard).
@@ -8295,7 +8396,7 @@ index 8c82f56..f6e9453 100644
              Some(sample) => (sample.pad, sample.retain_taps),
              None if HOST_PAD_USED.load(Ordering::Relaxed) => (PadState::default(), false),
              None => (fallback(&keys), false),
-@@ -2066,7 +2330,9 @@ impl State {
+@@ -2066,7 +2424,9 @@ impl State {
          };
          menumouse::on_keys(&keys, previous, crate::mouselook::ui_mode);
          let typed = self.taps.poll(typed, retain_taps, now);
@@ -8308,10 +8409,10 @@ index 8c82f56..f6e9453 100644
      }
 diff --git a/crates/larp-hle/src/modules/gameinput/coop_input.rs b/crates/larp-hle/src/modules/gameinput/coop_input.rs
 new file mode 100644
-index 0000000..6fcd688
+index 0000000..525fec1
 --- /dev/null
 +++ b/crates/larp-hle/src/modules/gameinput/coop_input.rs
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,254 @@
 +//! In-process input page shared with the co-op plugin. The host owns the
 +//! hardware snapshot and the plugin chooses which source the title sees.
 +
@@ -8369,11 +8470,19 @@ index 0000000..6fcd688
 +    sequence: AtomicU32,
 +    connected: AtomicU32,
 +    pads: [PadReading; PADS],
++    rumble_capability: AtomicU32,
++    motor_generation: [AtomicU32; PADS],
++    driver_rumble: AtomicU64,
++    title_rumble: AtomicU64,
 +}
 +
 +const _: () = {
-+    assert!(std::mem::size_of::<Page>() == 88);
 +    assert!(std::mem::offset_of!(Page, pads) == 24);
++    assert!(std::mem::offset_of!(Page, rumble_capability) == 88);
++    assert!(std::mem::offset_of!(Page, motor_generation) == 92);
++    assert!(std::mem::offset_of!(Page, driver_rumble) == 112);
++    assert!(std::mem::offset_of!(Page, title_rumble) == 120);
++    assert!(std::mem::size_of::<Page>() == 128);
 +};
 +
 +static PAGE: LazyLock<Option<&'static Page>> = LazyLock::new(map);
@@ -8396,6 +8505,7 @@ index 0000000..6fcd688
 +    // SAFETY: the newly committed page is writable and zero-initialized.
 +    let page = unsafe { &*page.cast::<Page>() };
 +    page.version.store(1, Ordering::Relaxed);
++    page.rumble_capability.store(0x3152_4256, Ordering::Release); // VBR1, optional V1 sidecar
 +    page.magic.store(MAGIC, Ordering::Release);
 +    eprintln!("Vodka co-op: controller exchange ready");
 +    Some(page)
@@ -8460,11 +8570,38 @@ index 0000000..6fcd688
 +    (combined, look)
 +}
 +
-+pub(super) fn exchange(pads: &[Option<PadState>; PADS]) -> Option<Route> {
++pub(super) fn driver_rumble_request() -> u64 {
++    (*PAGE).map_or(0, |page| page.driver_rumble.load(Ordering::Acquire))
++}
++
++pub(super) fn rumble_tick() -> u64 {
++    #[cfg(windows)]
++    {
++        use windows_sys::Win32::System::SystemInformation::GetTickCount64;
++        // SAFETY: this reads the same monotonic system clock used by the plugin.
++        unsafe { GetTickCount64() }
++    }
++    #[cfg(not(windows))]
++    { 0 }
++}
++
++pub(super) fn publish_title_rumble(low: u16, high: u16) {
++    #[cfg(windows)]
++    if let Some(page) = *PAGE {
++        let now = rumble_tick();
++        let levels = u64::from(low >> 8) | (u64::from(high >> 8) << 8);
++        page.title_rumble.store((now << 16) | levels, Ordering::Release);
++    }
++    #[cfg(not(windows))]
++    let _ = (low, high);
++}
++
++pub(super) fn exchange(pads: &[Option<PadState>; PADS], generations: &[u32; PADS]) -> Option<Route> {
 +    let page = (*PAGE)?;
 +    page.sequence.fetch_add(1, Ordering::SeqCst);
 +    let mut connected = 0;
 +    for (index, pad) in pads.iter().enumerate() {
++        page.motor_generation[index].store(generations[index], Ordering::SeqCst);
 +        if let Some(pad) = pad {
 +            connected |= 1 << index;
 +            let (combined, look) = pack(*pad);

@@ -1,9 +1,8 @@
-TwinPort 0.9.0 - Independent Views - local co-op for GTA VI on VODKA
-==========================================================================
+TwinPort 0.9.0 - Drive Together - local co-op for GTA VI on VODKA
+=================================================================
 
-BETA: the split view (two players, two cameras on one screen) is tested on
-one PC, with virtual controllers and short physical-controller sessions. Classic co-op (one shared camera, up to four
-players) is unchanged.
+ALPHA PROJECT: expect rough edges. This version is tested on one PC with
+virtual controllers; the known limits are listed below and in the release.
 
 1. Unzip this TwinPort folder into your VODKA folder (the one with vodka.exe).
 2. Open TwinPort\TwinPort.exe, choose the mode, click Play, then click
@@ -52,8 +51,8 @@ Split view (beta, two players)
   release to equip. A short press on LB takes the next weapon.
 - Player 2 can be removed from the menu and join again with START.
 - Choose Co-op - shared camera again to go back to classic co-op.
-- Known limits: some game prompts show in player 2's half; vehicles with
-  two physical controllers are not confirmed; a story character that the
+- Known limits: some game prompts show in player 2's half; a third
+  player in a two-seat car shows through the bodywork; a story character that the
   story hides (Lucia early on) is refused for player 2. Some flicker of the
   scenery can remain in split screen, and nearby pedestrians can still
   switch to simplified geometry. Left and right
@@ -109,6 +108,14 @@ Players 2 to 4 on an Xbox controller
   RT               attack, or accelerate in a vehicle
   LB               change weapon; hold for player 2's weapon wheel
                    (split screen, on foot)
+
+At the wheel (players 2 to 4)
+  RT, LT           accelerate, brake and reverse
+  LB held          aim with the right stick, RB fires, X changes weapon
+  RB alone         handbrake
+  Right stick      turn the shared camera (Smart and Aerial cameras)
+  R3               look behind
+  The driver's own controller vibrates with the car.
 
 Update from an earlier TwinPort
 - Close TwinPort and VODKA, then unzip this TwinPort folder over the old
