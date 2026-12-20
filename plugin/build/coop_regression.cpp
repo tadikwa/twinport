@@ -351,6 +351,19 @@ int main() {
     expect(choose_vehicle_seat(car, true, {}, clones, actor, 200) == 0, "Respect the engine's free-seat result.");
     passengers = 0;
     expect(!choose_vehicle_seat(car, true, {}, clones, actor, 200), "Reject a vehicle without a passenger seat.");
+    // Adapted from the v2.1.0 task-registry test (vyksav, 07e2114).
+    CloneSlot rider{};
+    rider.usesNpcAppearance = true;
+    rider.assignedVeh = car;
+    rider.assignedVehUntilMs = 2800;
+    rider.retryAssignedSeatAtMs = 1200;
+    rider.leavePendingUntilMs = 1250;
+    expect(!take_assigned_seat_retry(rider, 1199) && !take_assigned_seat_retry(rider, 1200),
+           "Wait for the retry window and honor voluntary exit.");
+    expect(take_assigned_seat_retry(rider, 1250) && !take_assigned_seat_retry(rider, 1251),
+           "Consume the only retry even if seating is refused.");
+    rider.retryAssignedSeatAtMs = 1200;
+    expect(!take_assigned_seat_retry(rider, 2800), "Never retry after the reservation expires.");
     std::vector<CloneSlot> sparseClones(2);
     sparseClones[0].slotId = 2;
     sparseClones[1].slotId = 0;

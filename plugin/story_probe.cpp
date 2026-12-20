@@ -405,6 +405,7 @@ struct CloneSlot {
     Ref assignedVeh{};
     int assignedSeat = -2;
     std::uint64_t assignedVehUntilMs = 0;
+    std::uint64_t retryAssignedSeatAtMs = 0;
 };
 
 struct ProtagonistCombatState {
@@ -3566,6 +3567,15 @@ void clear_clone_veh_target(CloneSlot& c) {
     c.targetVehUntilMs = 0;
 }
 
+// Bounded reseating adapted from 4PlayersCoop v2.1.0 (vyksav, 07e2114).
+bool take_assigned_seat_retry(CloneSlot& clone, std::uint64_t now) {
+    if (!clone.usesNpcAppearance || !valid(clone.assignedVeh) || !clone.retryAssignedSeatAtMs ||
+        now < clone.retryAssignedSeatAtMs || now >= clone.assignedVehUntilMs ||
+        now < clone.leavePendingUntilMs) return false;
+    clone.retryAssignedSeatAtMs = 0;
+    return true;
+}
+
 bool seat_occupied(Ref vehicle, int seat, Ref except = {}) {
     const Ref occupant = A::GET_PED_IN_VEHICLE_SEAT(vehicle, seat);
     return valid(occupant) && !same(occupant, except) && A::DOES_ENTITY_EXIST(occupant);
@@ -6666,12 +6676,17 @@ void run(void*) {
                 const bool cancel = in.vehTogglePressed || in.jumpPressed || in.aim;
                 if (exists && !conflict && !cancel && tNow < c.targetVehUntilMs) continue;
 
-                const bool stuckAsPassenger = exists && !conflict && !cancel && c.targetSeat != kDriverSeat;
+                const int intendedSeat = c.targetSeat;
+                const bool stuckAsPassenger = exists && !conflict && !cancel && intendedSeat >= 0;
                 cancel_vehicle_entry(c.actor);
                 clear_clone_veh_target(c);
                 if (stuckAsPassenger && finite(cpos) &&
                     dist_sq(cpos, A::GET_ENTITY_COORDS(vehicle, true)) <= kPassengerEntryRadius * kPassengerEntryRadius) {
-                    A::SET_PED_INTO_VEHICLE(c.actor, vehicle, c.targetSeat);  // the walk-in did not make it in time
+                    // clear_clone_veh_target above releases the reservation and resets targetSeat.
+                    if (seat_free(vehicle, intendedSeat, hasSeatFree) &&
+                        !seat_reserved(vehicle, intendedSeat, playerApproach, clones, c.actor, tNow)) {
+                        A::SET_PED_INTO_VEHICLE(c.actor, vehicle, intendedSeat);
+                    }
 #ifdef TWINPORT_TEST_HOOKS
                     api->log("story_probe: test veh walk-in timed out, seated directly");
 #endif
@@ -6701,10 +6716,13 @@ void run(void*) {
                         const auto seat = free_passenger_seat(victimCar, hasSeatFree, playerApproach, clones, c.actor, tNow);
                         if (seat) {
                             A::SET_PED_INTO_VEHICLE(c.actor, victimCar, *seat);
-                            c.assignedVeh = victimCar;
-                            c.assignedSeat = *seat;
-                            c.assignedVehUntilMs = tNow + 1800;
-                            lock_clone_ai(c.actor, player, c.usesNpcAppearance);
+                            if (dispatched()) {
+                                c.assignedVeh = victimCar;
+                                c.assignedSeat = *seat;
+                                c.assignedVehUntilMs = tNow + 1800;
+                                c.retryAssignedSeatAtMs = tNow + 200;
+                                lock_clone_ai(c.actor, player, c.usesNpcAppearance);
+                            }
                         }
                     }
                     continue;
@@ -6712,19 +6730,20 @@ void run(void*) {
             }
 
             // Retain disguised NPC clones if ambient AI tries to eject them right after boarding an ally vehicle
-            if (!inVeh && c.usesNpcAppearance && valid(c.assignedVeh) &&
-                tNow < c.assignedVehUntilMs && tNow >= c.leavePendingUntilMs && !in.vehTogglePressed) {
+            if (!inVeh && (in.vehTogglePressed || in.jumpPressed || in.aim)) c.retryAssignedSeatAtMs = 0;
+            if (!inVeh && take_assigned_seat_retry(c, tNow)) {
                 if (A::DOES_ENTITY_EXIST(c.assignedVeh) && finite(cpos) &&
                     dist_sq(cpos, A::GET_ENTITY_COORDS(c.assignedVeh, true)) <= kPassengerEntryRadius * kPassengerEntryRadius) {
                     int targetSeat = c.assignedSeat;
-                    if (targetSeat < kDriverSeat || seat_occupied(c.assignedVeh, targetSeat, c.actor)) {
+                    if (targetSeat < kDriverSeat || !seat_free(c.assignedVeh, targetSeat, hasSeatFree) ||
+                        seat_reserved(c.assignedVeh, targetSeat, playerApproach, clones, c.actor, tNow)) {
                         const auto fallback = free_passenger_seat(c.assignedVeh, hasSeatFree, playerApproach, clones, c.actor, tNow);
                         targetSeat = fallback ? *fallback : -2;
                     }
                     if (targetSeat >= kDriverSeat) {
                         cancel_vehicle_entry(c.actor);
                         A::SET_PED_INTO_VEHICLE(c.actor, c.assignedVeh, targetSeat);
-                        lock_clone_ai(c.actor, player, true);
+                        if (dispatched()) lock_clone_ai(c.actor, player, true);
                         continue;
                     }
                 }
@@ -6740,6 +6759,7 @@ void run(void*) {
                         c.assignedVeh = {};
                         c.assignedSeat = -2;
                         c.assignedVehUntilMs = 0;
+                        c.retryAssignedSeatAtMs = 0;
                         continue;
                     }
                 } else if (!inVeh && canBoardAsPassenger && finite(cpos)) {
@@ -6810,10 +6830,13 @@ void run(void*) {
                         // clones are seated directly, so ambient AI never yanks them out or loops the entry.
                         if (c.usesNpcAppearance || !hasEnterVeh) {
                             A::SET_PED_INTO_VEHICLE(c.actor, vehicle, *seat);
-                            c.assignedVeh = vehicle;
-                            c.assignedSeat = *seat;
-                            c.assignedVehUntilMs = tNow + 1800;
-                            lock_clone_ai(c.actor, player, c.usesNpcAppearance);
+                            if (dispatched()) {
+                                c.assignedVeh = vehicle;
+                                c.assignedSeat = *seat;
+                                c.assignedVehUntilMs = tNow + 1800;
+                                c.retryAssignedSeatAtMs = tNow + 200;
+                                lock_clone_ai(c.actor, player, c.usesNpcAppearance);
+                            }
                         } else {
                             c.targetVeh = vehicle;
                             c.targetSeat = *seat;
