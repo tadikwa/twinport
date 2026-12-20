@@ -36,6 +36,15 @@ inline EdgeMarker edge_marker(float localRight, float localAhead, float inset = 
     return {w * 0.5f + nx * t, h * 0.5f + py * t, px, py};
 }
 
+// A player's own camera in a vehicle: it turns with the vehicle, and goes back behind it once the stick
+// has been left alone for 1.5 s on the move. Radians.
+inline float ride_yaw(float yaw, float before, float heading, float stickIdle, float speed, float dt) {
+    constexpr float kTurn = 6.28318531f;
+    yaw += std::remainder(heading - before, kTurn);
+    if (stickIdle > 1.5f && speed > 3.0f) yaw += std::remainder(heading - yaw, kTurn) * (1.0f - std::exp(-2.0f * dt));
+    return std::remainder(yaw, kTurn);
+}
+
 inline std::string distance_text(float meters) {
     char text[24];
     if (!(meters >= 0.0f)) meters = 0.0f;

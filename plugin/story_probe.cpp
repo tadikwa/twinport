@@ -309,6 +309,7 @@ struct CloneInput {
     bool driverAimHeld = false;
     bool driverFireHeld = false;
     bool driverBrakeHeld = false;
+    bool lookBehindHeld = false;
 };
 
 // 4PlayersCoop v2.1.0 (vyksav, 9a8fad9/07e2114), using TwinPort's routed input.
@@ -1208,6 +1209,10 @@ struct SecondView {
     float stickRight = 0.0f;
     float stickUp = 0.0f;
     bool stickFresh = false;
+    bool aimHeld = false, behindHeld = false;
+    Ref vehicle{};  // the one the second player rides, seen from further back, its turns followed
+    float vehicleHeading = 0.0f;
+    float stickIdle = 0.0f;
     Vec3 lookAt{0, 0, 0};
     Vec3 camPos{0, 0, 0};
     std::int32_t lastResult = 0;
@@ -1350,9 +1355,11 @@ struct SecondView {
     }
 
     // The second player's sticks this tick (right stick orbits unless aiming).
-    void take_input(float right, float up, bool aiming) {
+    void take_input(float right, float up, bool aiming, bool behind) {
         stickRight = aiming ? 0.0f : right;
         stickUp = aiming ? 0.0f : up;
+        aimHeld = aiming;
+        behindHeld = behind && !aiming;
         stickFresh = true;
     }
 
@@ -1363,7 +1370,7 @@ struct SecondView {
         ry = -fx;
     }
 
-    void update(Vec3 target, float headingDeg, bool hasHeading, float dt) {
+    void update(Vec3 target, float headingDeg, bool hasHeading, float dt, Ref riding = {}, float speed = 0.0f) {
         if (!on() || !finite(target)) return;
         if (testCamera >= 1 && testCamera <= 3) {
             publish_from_main(testCamera, A::GET_GAMEPLAY_CAM_COORD(), A::GET_GAMEPLAY_CAM_ROT(2));
@@ -1374,14 +1381,25 @@ struct SecondView {
             lookAt = Vec3{target.x, target.y, target.z + 0.65f};
             hasPose = true;
         }
-        if (!stickFresh) stickRight = stickUp = 0.0f;
+        if (!stickFresh) stickRight = stickUp = 0.0f, aimHeld = behindHeld = false;
         stickFresh = false;
+        const bool inVehicle = valid(riding) && hasHeading && std::isfinite(headingDeg);
+        if (inVehicle) {
+            const float heading = wrap_rad(headingDeg * 0.0174532925f);
+            stickIdle = stickRight != 0.0f || stickUp != 0.0f || aimHeld ? 0.0f : stickIdle + dt;
+            yawRad = coop_tracking::ride_yaw(yawRad, same(vehicle, riding) ? vehicleHeading : heading, heading,
+                                             stickIdle, speed, dt);
+            vehicleHeading = heading;
+        }
+        vehicle = inVehicle ? riding : Ref{};
         yawRad = wrap_rad(yawRad - stickRight * 2.6f * dt);
         pitch = clampf(pitch - stickUp * 1.6f * dt, -0.35f, 1.10f);
-        const Vec3 desired{target.x, target.y, target.z + 0.65f};
-        lookAt = lerp_vec3(lookAt, desired, 1.0f - std::exp(-12.0f * dt));
-        constexpr float kRadius = 4.6f;
-        const float sx = std::sin(yawRad) * std::cos(pitch), sy = -std::cos(yawRad) * std::cos(pitch), sz = std::sin(pitch);
+        const Vec3 desired{target.x, target.y, target.z + (inVehicle ? 0.9f : 0.65f)};
+        lookAt = lerp_vec3(lookAt, desired, 1.0f - std::exp((inVehicle ? -30.0f : -12.0f) * dt));
+        // shortcut: one distance for every vehicle; ask the model's size if buses and trucks matter.
+        const float kRadius = inVehicle ? 7.2f : 4.6f;
+        const float yaw = inVehicle && behindHeld ? yawRad + kPi : yawRad;
+        const float sx = std::sin(yaw) * std::cos(pitch), sy = -std::cos(yaw) * std::cos(pitch), sz = std::sin(pitch);
         // Pulled in front of walls (fast), back out slowly, as the shared camera does; passers-by do not count.
         bool wall = false;
         Vec3 at{};
@@ -2074,6 +2092,7 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
             in.steerRight = lx > 0.25f;
             in.handbrake  = (gp.wButtons & (kXInputA | kXInputRightShoulder)) != 0;
             in.driverAimHeld = (gp.wButtons & kXInputLeftShoulder) != 0;
+            in.lookBehindHeld = (gp.wButtons & kXInputRightThumb) != 0;
             in.driverFireHeld = (gp.wButtons & (kXInputRightShoulder | kXInputB)) != 0;
             in.driverBrakeHeld = (gp.wButtons & kXInputA) != 0;
             in.boost      = gp.bRightTrigger > 225 && !in.handbrake;
@@ -6844,7 +6863,7 @@ void run(void*) {
             NativeAimFlags ownAim = aimFlags;
             if (secondView.on() && i == 0) {
                 secondView.take_input(in.aimRight, in.aimUp,
-                                      valid(combatVehicle) ? driverCombat.aim : in.aim);
+                                      valid(combatVehicle) ? driverCombat.aim : in.aim, in.lookBehindHeld);
                 secondView.basis(ownFx, ownFy, ownRx, ownRy);
                 ownAim.forward = false;  // a fresh aim starts where this player's camera looks, not along the body
             }
@@ -7498,11 +7517,13 @@ void run(void*) {
             secondView.poll_layout_key();
 #endif
             if (!clones[0].isDowned && valid(clones[0].actor)) {
-                // shortcut: no wall test in a vehicle (the line would hit the car itself); ignore the car if it matters.
-                secondView.canProbe = hasShapeTest && !cloneInVehList[0];
-                secondView.probeIgnore = clones[0].actor;
-                secondView.update(clonePositions[0], hasGetHeading ? A::GET_ENTITY_HEADING(clones[0].actor) : 0.0f,
-                                  hasGetHeading, dt);
+                const Ref riding = cloneInVehList[0] && hasGetVehUsing
+                    ? A::GET_VEHICLE_PED_IS_USING(clones[0].actor, false) : Ref{};
+                const Ref seen = valid(riding) ? riding : clones[0].actor;
+                secondView.canProbe = hasShapeTest && (valid(riding) || !cloneInVehList[0]);
+                secondView.probeIgnore = seen;
+                secondView.update(clonePositions[0], hasGetHeading ? A::GET_ENTITY_HEADING(seen) : 0.0f, hasGetHeading, dt,
+                                  riding, valid(riding) && hasVehicleSpeed ? A::GET_ENTITY_SPEED(riding) : 0.0f);
                 static const bool hasLocalPedLod = shvi::api()->native_exists(kLocalPedLod);
                 if (hasLocalPedLod) {
                     shvi::invoke<std::int32_t>(kLocalPedLod,

@@ -215,6 +215,12 @@ int main() {
     }
     {
         namespace T = coop_tracking;
+        // Own camera in a vehicle: turns with it across +-180 degrees, returns behind it only when the stick rests on the move.
+        expect(std::fabs(T::ride_yaw(1.0f, 3.1f, -3.1f, 0.0f, 10.0f, 0.016f) - 1.0831853f) < 1e-3f, "view turns with the car");
+        expect(std::fabs(T::ride_yaw(1.0f, 0.5f, 0.5f, 9.0f, 0.0f, 0.016f) - 1.0f) < 1e-4f, "parked: the view stays");
+        float rideYaw = 3.0f;
+        for (int i = 0; i < 300; ++i) rideYaw = T::ride_yaw(rideYaw, -3.0f, -3.0f, 2.0f, 10.0f, 0.016f);
+        expect(std::fabs(rideYaw + 3.0f) < 0.01f, "driving: the view returns behind the car");
         const auto ahead = T::edge_marker(0.0f, 10.0f), behind = T::edge_marker(0.0f, -10.0f);
         const auto right = T::edge_marker(10.0f, 0.0f), behindLeft = T::edge_marker(-3.0f, -10.0f);
         expect(ahead.y < 0.1f && std::fabs(ahead.x - 0.5f) < 1e-3f, "a player ahead gets an arrow at the top");
