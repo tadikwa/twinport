@@ -9,6 +9,7 @@ repository's HEAD, so commit first.
 import argparse
 from pathlib import Path
 import subprocess
+import tomllib
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +47,12 @@ def main():
     work = args.work.resolve(strict=True)
     if subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"]).strip():
         raise SystemExit("Commit TwinPort first: the archive takes its files from HEAD.")
+    # Offline builds need every locked crate; a missing folder would only show up on the reader's PC.
+    missing = [f"{p['name']}-{p['version']}" for core in CORES
+               for p in tomllib.loads((work / core / "Cargo.lock").read_text(encoding="utf-8"))["package"]
+               if "source" in p and not (work / "vendor" / f"{p['name']}-{p['version']}" / "Cargo.toml").is_file()]
+    if missing:
+        raise SystemExit(f"Missing from vendor/: {missing}")
     top = args.output.stem
     with ZipFile(args.output, "x", ZIP_DEFLATED, compresslevel=6) as archive:
         for name in git_files(ROOT):
