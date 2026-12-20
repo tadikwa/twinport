@@ -306,7 +306,22 @@ struct CloneInput {
     bool steerRight = false;
     bool handbrake = false;
     bool boost = false;
+    bool driverAimHeld = false;
+    bool driverFireHeld = false;
+    bool driverBrakeHeld = false;
 };
+
+// 4PlayersCoop v2.1.0 (vyksav, 9a8fad9/07e2114), using TwinPort's routed input.
+struct DriverCombat {
+    bool aim, fire, cycle, handbrake;
+};
+
+DriverCombat read_driver_combat(const CloneInput& in, bool keyboard, bool enabled) {
+    if (!enabled) return {false, false, false, in.handbrake};
+    if (keyboard) return {in.aim, in.aim && in.fire, in.aim && in.weaponCyclePressed, in.handbrake};
+    if (!in.driverAimHeld) return {false, false, false, in.handbrake};
+    return {true, in.driverFireHeld, in.jumpPressed, in.driverBrakeHeld};
+}
 
 struct WeaponWheel {
     static constexpr std::size_t kSlots = 8;
@@ -344,6 +359,7 @@ struct CloneSlot {
     float smoothedWalkPace = 0.0f;
     int lastDriveAction = -1;
     Ref lastDrivenVehicle{};
+    bool driverAiming = false;
     std::optional<float> lastForwardSpeed;
     float currentSteerBias = 0.0f;
     Vec3 lastVehPos{};
@@ -1162,7 +1178,7 @@ constexpr auto kViewHistory = shvi::sdk::EngineHash("VI_COOP_VIEW_HISTORY");
 // a 5120x1440 screen with two 16:9 views) and keep-history (each view keeps
 // its DLSS history instead of starting it again), e.g. "2 side-by-side".
 // options 7 looks through glass and see-through things (aim, sight); 4 stops on them (camera).
-bool probe_line(Vec3 from, Vec3 to, Ref ignore, Vec3& at, Ref* what = nullptr, int options = 7);
+bool probe_line(Vec3 from, Vec3 to, Ref ignore, Vec3& at, Ref* what = nullptr, int options = 7, bool* completed = nullptr);
 
 struct SecondView {
     int period = 0;
@@ -2039,6 +2055,9 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
             in.steerLeft  = lx < -0.25f;
             in.steerRight = lx > 0.25f;
             in.handbrake  = (gp.wButtons & (kXInputA | kXInputRightShoulder)) != 0;
+            in.driverAimHeld = (gp.wButtons & kXInputLeftShoulder) != 0;
+            in.driverFireHeld = (gp.wButtons & (kXInputRightShoulder | kXInputB)) != 0;
+            in.driverBrakeHeld = (gp.wButtons & kXInputA) != 0;
             in.boost      = gp.bRightTrigger > 225 && !in.handbrake;
             jumpDown      = (gp.wButtons & kXInputX) != 0;
             vehDown       = (gp.wButtons & kXInputY) != 0;
@@ -2072,6 +2091,9 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
             in.steerLeft  = lx < -0.25f;
             in.steerRight = lx > 0.25f;
             in.handbrake  = (b & ((1u << 1) | (1u << 5))) != 0;
+            in.driverAimHeld = (b & (1u << 4)) != 0;
+            in.driverFireHeld = (b & ((1u << 5) | (1u << 2))) != 0;
+            in.driverBrakeHeld = (b & (1u << 1)) != 0;
             in.boost      = in.accel && ((b & (1u << 5)) != 0);
             jumpDown      = (b & 1u) != 0;
             vehDown       = (b & (1u << 3)) != 0;
@@ -2912,16 +2934,25 @@ Ref find_assist_target(Ref self, Vec3 eye, float yaw, float cone, float maxRange
 }
 
 // First solid thing between two points, or nothing (false).
-bool probe_line(Vec3 from, Vec3 to, Ref ignore, Vec3& at, Ref* what, int options) {
+bool probe_line(Vec3 from, Vec3 to, Ref ignore, Vec3& at, Ref* what, int options, bool* completed) {
     const std::int32_t handle = A::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(from, to, -1, ignore, options);
+    const auto* api = shvi::api();
+    if (completed) {
+        *completed = false;
+        if (!handle || !SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded ||
+            !api->native_call_succeeded()) return false;
+    }
     // 16-byte cells as Kerosene reads them (status 2 = done; hit flag in the low byte), as for the camera
     alignas(16) std::uint64_t hit[2] = {}, end[2] = {}, normal[2] = {}, entity[2] = {};
     if (A::GET_SHAPE_TEST_RESULT(handle, shvi_p2u(hit), shvi_p2u(end), shvi_p2u(normal), shvi_p2u(entity), false) != 2 ||
-        !(hit[0] & 0xFF)) {
+        (completed && !api->native_call_succeeded())) return false;
+    if (!(hit[0] & 0xFF)) {
+        if (completed) *completed = true;
         return false;
     }
     std::memcpy(&at, end, 3 * sizeof(float));
     if (what) std::memcpy(what, entity, sizeof(Ref));
+    if (completed) *completed = finite(at);
     return finite(at);
 }
 
@@ -3396,7 +3427,8 @@ std::uint32_t ammo_debit_reason() {
 void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std::uint64_t now,
                        bool hasWpnGroup, bool hasMaxClip, bool hasReload, bool hasWpnEnt,
                        bool hasShootIgnore, bool hasShootBullet, bool realAmmo,
-                       Ref player, const std::vector<CloneSlot>& clones, bool hasShapeTest) {
+                       Ref player, const std::vector<CloneSlot>& clones, bool hasShapeTest,
+                       Ref drivingVehicle = {}) {
     if ((!hasShootIgnore && !hasShootBullet) || weaponHash == 0 || now < c.reloadUntilMs) return;
 
     std::uint64_t intervalMs = 250;
@@ -3471,6 +3503,20 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
         return;
     }
     const Vec3 from = clone_muzzle(c.actor, hasWpnEnt);
+    if (valid(drivingVehicle)) {
+        // Keep the normal ray/owner and ammo path. Do not ignore or shoot through the driver's own car.
+        Vec3 at{};
+        Ref hit{};
+        bool completed = false;
+        const bool hitSomething = finite(from) && finite(aimPos) && hasShapeTest &&
+            probe_line(from, aimPos, c.actor, at, &hit, 7, &completed);
+        if (!completed || (hitSomething &&
+            (same(hit, drivingVehicle) || is_teammate(hit, player, clones, c.actor)))) {
+            c.shotBlocked = true;
+            c.lastShotMs = now;
+            return;
+        }
+    }
     // A held target: the real line from the gun decides. A teammate on it holds the shot; a wall makes Auto look
     // for another target (the eye saw the target, the gun does not).
     if (valid(c.shotTarget) && hasShapeTest) {
@@ -3486,7 +3532,7 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
             // Cover (a car, a wall) between the gun and the chest: the head, if it shows above it.
             if ((!valid(what) || !A::IS_ENTITY_A_PED(what)) && std::sqrt(dist_sq(a, at)) < std::sqrt(dist_sq(a, aimPos)) - 0.6f) {
                 bool headClear = false;
-                if (g_aimBones) {
+                if (!valid(drivingVehicle) && g_aimBones) {
                     const std::int32_t hi = A::GET_ENTITY_BONE_INDEX_BY_NAME(c.shotTarget, static_cast<std::int32_t>(0x34C53E77u));
                     const Vec3 head = hi >= 0 ? A::GET_WORLD_POSITION_OF_ENTITY_BONE(c.shotTarget, hi) : Vec3{};
                     Vec3 ha = from, hb = head, hat{};
@@ -4077,6 +4123,8 @@ void run(void*) {
     const bool hasVehAimPed     = has("TASK_VEHICLE_AIM_AT_PED");
     const bool hasBestWpn       = has("GET_BEST_PED_WEAPON");
     const bool hasSetAmmoByType = has("SET_PED_AMMO_BY_TYPE");
+    const char* driverCombatMode = std::getenv("TWINPORT_DRIVER_COMBAT");
+    const bool driverCombatEnabled = driverCombatMode && std::strcmp(driverCombatMode, "1") == 0 && has("IS_WEAPON_A_GUN");
     const bool hasAmmoStock = hasSetAmmoByType && has("GET_PED_AMMO_TYPE_FROM_WEAPON") && has("GET_PED_AMMO_BY_TYPE");
     const bool hasHealthRead = has("GET_ENTITY_HEALTH") && has("GET_ENTITY_MAX_HEALTH");
     const bool hasRecAmmo       = has("_GET_AMMO_RECOMMENDED_TYPE_FOR_WEAPON");
@@ -6683,12 +6731,31 @@ void run(void*) {
                     c.weaponWheel = {};
                 }
             }
+            Ref combatVehicle{};
+            if (driverCombatEnabled && inVeh && !muteForMenu && !menu.IsOpen() && !appearanceRequest &&
+                !g_demoTarget && !legacyDemo && !in.vehTogglePressed && screenFadedIn && hasGetVehUsing &&
+                hasGetSeat && (hasAmmoStock || rules.unlimitedAmmo) && hasShapeTest &&
+                is_device_available(device, padConnected, winmmPads)) {
+                const Ref current = A::GET_VEHICLE_PED_IS_USING(c.actor, false);
+                if (dispatched() && valid(current)) {
+                    const Ref wheel = A::GET_PED_IN_VEHICLE_SEAT(current, -1);
+                    if (dispatched() && same(wheel, c.actor)) combatVehicle = current;
+                }
+            }
+            const auto driverCombat = read_driver_combat(in, device == InputDevice::Keyboard, valid(combatVehicle));
+            if (c.driverAiming && !driverCombat.aim) {
+                c.wasAiming = false;
+                c.lastAimLock = {};
+                c.shotTarget = {};
+            }
+            c.driverAiming = driverCombat.aim;
             // TwinPort second view: the first clone moves and aims relative to its
             // player's own camera. These shadow the shared basis for this clone only.
             float ownFx = camFx, ownFy = camFy, ownRx = camRx, ownRy = camRy;
             NativeAimFlags ownAim = aimFlags;
             if (secondView.on() && i == 0) {
-                secondView.take_input(in.aimRight, in.aimUp, in.aim);
+                secondView.take_input(in.aimRight, in.aimUp,
+                                      valid(combatVehicle) ? driverCombat.aim : in.aim);
                 secondView.basis(ownFx, ownFy, ownRx, ownRy);
                 ownAim.forward = false;  // a fresh aim starts where this player's camera looks, not along the body
             }
@@ -6997,7 +7064,7 @@ void run(void*) {
                         }
 
                         int action = 1;  // coasting / keep the ambient driver AI from taking over
-                        if (in.handbrake) {
+                        if (driverCombat.handbrake) {
                             action = 6;
                         } else if (in.throttle > 0.15f) {
                             if (!hasSteerBias && in.steerLeft) action = 7;
@@ -7030,6 +7097,33 @@ void run(void*) {
                                 : -std::copysign(0.68f * curve * speedScale, in.steer);
                             c.currentSteerBias = step_vehicle_steer(c.currentSteerBias, targetBias, dt, resetSteer);
                             A::SET_VEHICLE_STEER_BIAS(veh, c.currentSteerBias);
+                        }
+                        if (driverCombat.aim && same(combatVehicle, veh)) {
+                            if (driverCombat.cycle && c.armed) {
+                                cycle_clone_weapon(c, c.slotId + 1, hasGiveWpnCol, hasHasWeapon, hasSetWeapon,
+                                                   hasGetCurWpn, hasBestWpn, hasHeldWpn);
+                            }
+                            const auto w = clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn);
+                            if (is_firearm_weapon(w) && finite(cpos) && hasHasWeapon) {
+                                const bool owned = A::HAS_PED_GOT_WEAPON(c.actor, w, 0, false);
+                                if (dispatched() && owned && A::IS_WEAPON_A_GUN(w) && dispatched()) {
+                                    const bool freshAim = !c.wasAiming;
+                                    c.wasAiming = true;
+                                    update_free_aim(c, freshAim, in, cpos, camFx, camFy, camRx, camRy, dt, tNow,
+                                                    rules.aimMode, player, clones, veh, 1.2f, aimFlags);
+                                    if (driverCombat.fire && !driverCombat.cycle && !c.shotBlocked) {
+                                        fire_clone_weapon(c, w, c.aimHit, tNow, hasWpnGroup, hasMaxClip, hasReload,
+                                                          hasWpnEnt, hasShootIgnore, hasShootBullet, realAmmo,
+                                                          player, clones, aimFlags.shapeTest, veh);
+                                    }
+                                } else {
+                                    c.wasAiming = false;
+                                    c.shotTarget = {};
+                                }
+                            } else {
+                                c.wasAiming = false;
+                                c.shotTarget = {};
+                            }
                         }
                     } else {
                         c.lastDrivenVehicle = {};

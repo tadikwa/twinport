@@ -48,6 +48,39 @@ std::uint64_t* native_call() {
     return result;
 }
 
+int driveStocks[2]{}, driveShots = 0, driveWrites = 0, driveReloads = 0;
+bool driveProbePending = false, debitInRay = false;
+Ref driveBlocker{}, drivingShooter{};
+
+std::uint64_t* driver_ammo_native_call() {
+    result[0] = result[1] = 0;
+    if (hash == shvi_engine_hash("GET_PED_AMMO_TYPE_FROM_WEAPON")) {
+        result[0] = 51;
+    } else if (hash == shvi_engine_hash("GET_PED_AMMO_BY_TYPE")) {
+        result[0] = driveStocks[args.at(0) - 2];
+    } else if (hash == shvi_engine_hash("SET_PED_AMMO_BY_TYPE")) {
+        ++driveWrites;
+        driveStocks[args.at(0) - 2] = static_cast<int>(args.at(3));
+    } else if (hash == shvi_engine_hash("MAKE_PED_RELOAD")) {
+        ++driveReloads;
+    } else if (hash == shvi_engine_hash("START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE")) {
+        result[0] = 1;
+    } else if (hash == shvi_engine_hash("GET_SHAPE_TEST_RESULT")) {
+        result[0] = driveProbePending ? 1 : 2;
+        if (valid(driveBlocker)) {
+            *reinterpret_cast<std::uint64_t*>(args.at(1)) = 1;
+            std::memcpy(reinterpret_cast<void*>(args.at(4)), &driveBlocker, sizeof(Ref));
+        }
+    } else if (hash == shvi_engine_hash("SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY")) {
+        ++driveShots;
+        drivingShooter = {args.at(7), args.at(8)};
+        if (debitInRay) --driveStocks[drivingShooter.lo - 2];
+    } else {
+        return native_call();
+    }
+    return result;
+}
+
 void expect(bool condition, const char* failure) {
     if (condition) return;
     std::fprintf(stderr, "%s\n", failure);
@@ -336,6 +369,25 @@ int main() {
         std::error_code error;
         std::filesystem::remove_all(dir, error);
     }
+    {
+        CloneInput in{};
+        in.brake = 0.8f;
+        in.throttle = 1.0f;
+        in.handbrake = true;
+        in.driverFireHeld = true;
+        auto combat = read_driver_combat(in, false, true);
+        expect(!combat.fire && combat.handbrake, "A right shoulder alone is still the driver's handbrake.");
+        in.driverAimHeld = true;
+        in.jumpPressed = true;
+        combat = read_driver_combat(in, false, true);
+        expect(combat.aim && combat.fire && combat.cycle && !combat.handbrake &&
+               in.brake == 0.8f && in.throttle == 1.0f, "Aiming releases the trigger/pedal and handbrake conflict.");
+        expect(!read_driver_combat(in, false, false).aim, "Unavailable seats and blocked input cannot fire.");
+        in.fire = true;
+        expect(!read_driver_combat(in, true, true).fire, "Keyboard fire alone cannot shoot while driving.");
+        in.aim = true;
+        expect(read_driver_combat(in, true, true).fire, "Keyboard aim and fire work together.");
+    }
     const auto borrow = coop_menu::Menu::AppearancePrompt(1, "Aim at an NPC");
     expect(borrow[1].text == "Borrow appearance for Player 3", "Confirmation must name the receiving player.");
     shvi_api api{};
@@ -378,6 +430,55 @@ int main() {
     expect(!valid(find_nearest_skin_source(Vec3{0, 0, 0}, 2, [](Ref candidate) {
         return candidate.hi != 1;
     })), "Skin selection must not substitute an NPC outside the requested radius.");
+    {
+        const Ref player{1, 0}, vehicle{9, 0};
+        std::vector<CloneSlot> drivers(2);
+        drivers[0].actor = {2, 0};
+        drivers[1].actor = {3, 0};
+        driveStocks[0] = 3;
+        driveStocks[1] = 2;
+        constexpr auto weapon = 0x5875B5DCu;
+        api.native_call_succeeded = [] { return 1; };
+        api.native_call = driver_ammo_native_call;
+        const auto fire = [&](std::size_t index, std::uint64_t now, bool realAmmo) {
+            fire_clone_weapon(drivers[index], weapon, {2, 20, 1}, now,
+                              false, false, true, false, true, false, realAmmo,
+                              player, drivers, true, vehicle);
+        };
+        driveBlocker = vehicle;
+        fire(0, 1000, true);
+        expect(!driveShots && !driveWrites, "Do not fire through the own vehicle.");
+        driveBlocker = drivers[1].actor;
+        fire(0, 1300, true);
+        expect(!driveShots && !driveWrites, "Do not fire through a teammate.");
+        driveBlocker = {};
+        driveProbePending = true;
+        fire(0, 1600, true);
+        expect(!driveShots && !driveWrites, "An unresolved probe must not fire.");
+        driveProbePending = false;
+        fire(0, 1900, true);
+        expect(driveShots == 1 && same(drivingShooter, drivers[0].actor) &&
+               driveStocks[0] == 2 && driveStocks[1] == 2 && driveWrites == 1,
+               "Credit the driver and debit only its stock of the same ammo type.");
+        debitInRay = true;
+        fire(1, 1900, true);
+        debitInRay = false;
+        expect(driveShots == 2 && driveStocks[0] == 2 && driveStocks[1] == 1 && driveWrites == 1,
+               "A native debit for another driver is kept exactly once.");
+        drivers[0].clipAmmoLeft = 0;
+        fire(0, 2200, true);
+        expect(driveReloads == 1 && driveShots == 2 && driveStocks[0] == 2,
+               "A reload issues no projectile and creates no stock.");
+        driveStocks[1] = 0;
+        fire(1, 2200, true);
+        expect(driveShots == 2 && driveWrites == 1, "An empty reserve blocks a shot.");
+        fire(1, 2300, false);
+        expect(driveReloads == 2 && driveShots == 2, "Infinite mode still honors the empty clip.");
+        fire(1, 4200, false);
+        expect(driveShots == 3 && driveStocks[1] == 0, "Infinite mode need not grant ammo.");
+        api.native_call = native_call;
+        api.native_call_succeeded = nullptr;
+    }
     const Ref car{1, 0}, actor{2, 0}, teammate{3, 0};
     std::vector<CloneSlot> clones;
     expect(choose_vehicle_seat(car, true, {}, clones, actor, 100) == -1, "Empty vehicle should allow a driver.");
