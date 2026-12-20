@@ -27,6 +27,25 @@ bool test_input_page() {
     page[4] = 4;
     bridge.Read(snapshot);
     const bool ignoredPartialFrame = snapshot.connected == 1;
+    bridge.SetDriverRumble(0, 7);
+    const bool oldRunnerUntouched = page[28] == 0 && bridge.TitleRumble() == 0;
+
+    page[3] = 2;
+    page[22] = 0x31524256;
+    page[23] = 7;
+    coop_input::Bridge extended;
+    const bool readExtension = extended.Read(snapshot) && snapshot.motorGeneration[0] == 7;
+    extended.SetDriverRumble(0, 7);
+    const bool wroteLease = (page[28] & 7) == 1 && page[29] == 7 && page[2] == 1;
+    extended.SetDriverRumble(-1);
+    const bool clearedLease = page[28] == 0 && page[29] == 0;
+    auto* effects = reinterpret_cast<std::uint64_t*>(page + 30);
+    *effects = (GetTickCount64() << 16) | 0x3412;
+    const bool currentEffect = extended.TitleRumble() == 0x3412;
+    *effects = ((GetTickCount64() - 180) << 16) | 0x3412;
+    const bool expiredEffect = extended.TitleRumble() == 0;
+
     VirtualFree(page, 0, MEM_RELEASE);
-    return rejectedEmpty && rejectedUnknownVersion && read && correctFrame && wroteRoute && ignoredPartialFrame;
+    return rejectedEmpty && rejectedUnknownVersion && read && correctFrame && wroteRoute && ignoredPartialFrame &&
+        oldRunnerUntouched && readExtension && wroteLease && clearedLease && currentEffect && expiredEffect;
 }

@@ -4433,6 +4433,8 @@ void run(void*) {
         GetEnvironmentVariableA("TWINPORT_INPUT_CADENCE_TRACE", inputTraceFlag, sizeof(inputTraceFlag)) == 1 &&
         inputTraceFlag[0] == '1';
     InputCadenceTrace inputCadence;
+    const char* driverRumbleMode = std::getenv("TWINPORT_DRIVER_RUMBLE");
+    const bool driverRumbleEnabled = driverRumbleMode && std::strcmp(driverRumbleMode, "1") == 0;
     int remoteSlot = -1;  // TwinPort Labs Remote: controller slot lent to the network pad
     static_assert(sizeof(coop_input::RemoteGamepad) == sizeof(XInputGamepad));
     std::uint32_t lastHostMask = UINT32_MAX;
@@ -4603,6 +4605,7 @@ void run(void*) {
             menu.SetOpen(false);
             g_menuOpen.store(false);
             appearanceRequest.reset();
+            if (driverRumbleEnabled) inputBridge.SetDriverRumble(-1);
             inputBridge.SetRoute(coop_input::Route::Legacy);
             if (g_demoTarget) set_demo_target(0);
             release_protected_drivers();
@@ -4621,7 +4624,7 @@ void run(void*) {
         bool padConnected[4]{false, false, false, false};
         coop_input::ReadStamp inputStamp;
         const bool traceLocalInput = inputCadenceEnabled && !clones.empty();
-        const bool hostRouting = inputBridge.Read(hostInput, traceLocalInput ? &inputStamp : nullptr);
+        const bool hostRouting = inputBridge.Read(hostInput, traceLocalInput || driverRumbleEnabled ? &inputStamp : nullptr);
         if (hostRouting) {
             if (hostInput.connected != lastHostMask) {
                 lastHostMask = hostInput.connected;
@@ -5839,6 +5842,7 @@ void run(void*) {
              (hasBeingArrested && A::IS_PED_BEING_ARRESTED(player) != 0));
         bool autoRespawnBring = false;
         if (protDeadOrBusted || !screenFadedIn) {
+            if (driverRumbleEnabled) inputBridge.SetDriverRumble(-1);
             if (!clones.empty()) pendingRespawnReunite = true;
         } else if (valid(player) && finite(livePlayerPos)) {
             const bool suddenWarp = hasLastPlayerPos && dist_sq(livePlayerPos, lastKnownPlayerPos) > (35.0f * 35.0f);
@@ -6109,6 +6113,33 @@ void run(void*) {
                     break;
                 }
             }
+        }
+
+        // 4PlayersCoop v2.1.0 (vyksav, 9a8fad9): mirror title motors to the verified co-op driver.
+        Ref remoteRumbleDriver{};
+        if (driverRumbleEnabled) {
+            int driverMotorSlot = -1;
+            if (hostRouting && inputStamp.coherent && !muteForMenu && !menu.IsOpen() && !appearanceRequest &&
+                !legacyDemo && !g_demoTarget && coop_input::GameHasFocus() &&
+                playerInVeh && valid(playerVehicle) && hasGetSeat) {
+                const Ref wheel = A::GET_PED_IN_VEHICLE_SEAT(playerVehicle, kDriverSeat);
+                if (dispatched() && valid(wheel) && !same(wheel, player)) {
+                    const auto owner = std::find_if(clones.begin(), clones.end(), [&](const CloneSlot& clone) {
+                        return same(clone.actor, wheel) && !clone.isDowned && tNow >= clone.leavePendingUntilMs;
+                    });
+                    if (owner != clones.end() && owner->device != primaryPad) {
+                        const auto slot = std::find(kControllerSlots.begin(), kControllerSlots.end(), owner->device);
+                        if (slot != kControllerSlots.end()) {
+                            const int index = static_cast<int>(slot - kControllerSlots.begin());
+                            if (index == remoteSlot) remoteRumbleDriver = wheel;
+                            else if (padConnected[index] && (hostInput.connected & (1u << index)))
+                                driverMotorSlot = index;
+                        }
+                    }
+                }
+            }
+            inputBridge.SetDriverRumble(driverMotorSlot,
+                driverMotorSlot >= 0 ? hostInput.motorGeneration[driverMotorSlot] : 0);
         }
 
         const bool pauseForVehicle = dynamicCameraSelected && allInSameVeh;
@@ -6654,7 +6685,10 @@ void run(void*) {
                 }
                 lastHp = hp;
                 const bool on = tNow < until;
-                coop_input::WriteRemoteRumble(on ? low : 0, on ? high : 0);
+                const auto vehicleRumble = same(remoteRumbleDriver, c.actor) ? inputBridge.TitleRumble() : 0;
+                coop_input::WriteRemoteRumble(
+                    std::max<std::uint8_t>(on ? low : 0, static_cast<std::uint8_t>(vehicleRumble)),
+                    std::max<std::uint8_t>(on ? high : 0, static_cast<std::uint8_t>(vehicleRumble >> 8)));
             }
             bool isDead = (hasIsDead && A::IS_ENTITY_DEAD(c.actor)) ||
                           (hasPedDead && A::IS_PED_DEAD_OR_DYING(c.actor, true));

@@ -33,11 +33,33 @@ Page* FindPage() {
         page->version.load(std::memory_order_relaxed) == 1 ? page : nullptr;
 }
 
+// Sidecar to the 88-byte V1 input page. The old runner leaves its capability word zero.
+constexpr std::uint32_t kRumbleCapability = 0x31524256;  // VBR1
+struct RumbleSidecar {
+    std::atomic<std::uint32_t> capability;
+    std::atomic<std::uint32_t> generation[4];
+    std::atomic<std::uint64_t> request;
+    std::atomic<std::uint64_t> title;
+};
+static_assert(sizeof(RumbleSidecar) == 40 && offsetof(RumbleSidecar, request) == 24);
+
+RumbleSidecar* FindRumble(Page* page) {
+    MEMORY_BASIC_INFORMATION info{};
+    if (!VirtualQuery(page, &info, sizeof(info)) || info.RegionSize < sizeof(Page) + sizeof(RumbleSidecar)) {
+        return nullptr;
+    }
+    auto* extension = reinterpret_cast<RumbleSidecar*>(reinterpret_cast<std::byte*>(page) + sizeof(Page));
+    return extension->capability.load(std::memory_order_acquire) == kRumbleCapability ? extension : nullptr;
+}
+
 } // namespace
 
 bool Bridge::Read(Snapshot& snapshot, ReadStamp* stamp) {
     if (stamp) *stamp = {};
-    if (!page_) page_ = FindPage();
+    if (!page_) {
+        page_ = FindPage();
+        if (page_) rumble_ = FindRumble(static_cast<Page*>(page_));
+    }
     const auto* page = static_cast<const Page*>(page_);
     if (!page) return false;
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -47,6 +69,7 @@ bool Bridge::Read(Snapshot& snapshot, ReadStamp* stamp) {
         next.connected = page->connected.load();
         for (int slot = 0; slot < 4; ++slot) {
             next.pads[slot] = {page->pads[slot].buttonsAndSticks.load(), page->pads[slot].look.load()};
+            if (rumble_) next.motorGeneration[slot] = static_cast<RumbleSidecar*>(rumble_)->generation[slot].load();
         }
         if (page->sequence.load() == seq) {
             snapshot = next;
@@ -59,6 +82,25 @@ bool Bridge::Read(Snapshot& snapshot, ReadStamp* stamp) {
 
 void Bridge::SetRoute(Route route) const {
     if (page_) static_cast<Page*>(page_)->route.store(static_cast<std::uint32_t>(route), std::memory_order_release);
+}
+
+void Bridge::SetDriverRumble(int slot, std::uint32_t generation) const {
+    if (!rumble_) return;
+    std::uint64_t request = 0;
+    if (slot >= 0 && slot < 4 && generation) {
+        const auto beat = static_cast<std::uint32_t>(GetTickCount64());
+        request = (static_cast<std::uint64_t>(generation) << 32) |
+            static_cast<std::uint32_t>((beat << 3) | static_cast<std::uint32_t>(slot + 1));
+    }
+    static_cast<RumbleSidecar*>(rumble_)->request.store(request, std::memory_order_release);
+}
+
+std::uint16_t Bridge::TitleRumble() const {
+    if (!rumble_) return 0;
+    const auto sample = static_cast<const RumbleSidecar*>(rumble_)->title.load(std::memory_order_acquire);
+    const auto time = sample >> 16;
+    const auto now = GetTickCount64();
+    return time && now >= time && now - time <= 160 ? static_cast<std::uint16_t>(sample) : 0;
 }
 
 namespace {

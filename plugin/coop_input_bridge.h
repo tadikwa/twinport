@@ -14,6 +14,7 @@ struct Snapshot {
         std::uint64_t buttonsAndSticks = 0;
         std::uint32_t look = 0;
     } pads[4];
+    std::uint32_t motorGeneration[4]{};
 };
 
 struct ReadStamp {
@@ -25,9 +26,12 @@ class Bridge {
 public:
     bool Read(Snapshot& snapshot, ReadStamp* stamp = nullptr);
     void SetRoute(Route route) const;
+    void SetDriverRumble(int slot, std::uint32_t generation = 0) const;
+    std::uint16_t TitleRumble() const;
 
 private:
     void* page_ = nullptr;
+    void* rumble_ = nullptr;
 };
 
 // TwinPort Labs Remote: the pad of a player on another computer, written by the host
