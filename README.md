@@ -42,7 +42,7 @@
 | Where | One PC | One PC, one screen | One PC, one screen | Two PCs on the same local network |
 | Picture | The original VODKA, without the co-op mod | One camera that follows the group | Each player has their own camera and HUD: top/bottom, or left/right (experimental) | Player 2 has their own full-screen view on their PC |
 | Each extra player needs | - | A controller | A controller | An Xbox controller and the Remote client |
-| Speed on the test PC* | About 42 images per second | About 38 | About 13 for each player | Two views are drawn: expect split-screen speed |
+| Speed on the test PC* | About 42 images per second | About 38 | About 14 for each player | Two views are drawn: expect split-screen speed |
 
 <sub>* RTX 5070 Ti, 4K, DLSS Quality, ray tracing, heavy rain: a demanding scene. Up to about 21 for each player in lighter ones. A lower resolution or ray tracing off runs faster.</sub>
 

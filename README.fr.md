@@ -42,7 +42,7 @@
 | Où | Un PC | Un PC, un écran | Un PC, un écran | Deux PC sur le même réseau local |
 | Image | VODKA d'origine, sans le mod coop | Une caméra qui suit le groupe | Chacun a sa caméra et son affichage : haut/bas, ou gauche/droite (expérimental) | Le joueur 2 a sa propre vue en plein écran sur son PC |
 | Il faut à chaque joueur en plus | - | Une manette | Une manette | Une manette Xbox et le client Remote |
-| Vitesse sur le PC de test* | Environ 42 images par seconde | Environ 38 | Environ 13 par joueur | Deux vues sont dessinées : comptez la vitesse de l'écran partagé |
+| Vitesse sur le PC de test* | Environ 42 images par seconde | Environ 38 | Environ 14 par joueur | Deux vues sont dessinées : comptez la vitesse de l'écran partagé |
 
 <sub>* RTX 5070 Ti, 4K, DLSS Qualité, ray tracing, forte pluie : une scène lourde. Jusqu'à 21 environ par joueur dans des scènes plus légères. Une résolution plus basse ou le ray tracing coupé vont plus vite.</sub>
 

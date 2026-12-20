@@ -7657,10 +7657,131 @@ index 53b855a..28c1c2c 100644
      }
      // Diagnostics: the pass recorder's frame, triggers and saves.
 diff --git a/crates/larp-gpu/src/reflex.rs b/crates/larp-gpu/src/reflex.rs
-index 80af991..cf561f8 100644
+index 80af991..2fd032c 100644
 --- a/crates/larp-gpu/src/reflex.rs
 +++ b/crates/larp-gpu/src/reflex.rs
-@@ -1413,7 +1413,14 @@ pub fn tick_begin() {
+@@ -472,6 +472,100 @@ fn cpu_sleep_policy() -> CpuSleep {
+     *POLICY.get_or_init(|| parse_cpu_sleep(&std::env::var("LARP_REFLEX_CPU_SLEEP").unwrap_or_default()))
+ }
+ 
++/// Whether the sleep before a tick is ours while the two views share the
++/// window. The driver times its own by the frames before, and the views'
++/// frames differ, so the card stood idle 3.3 ms a frame (20/12: 25.3 fps with
++/// the driver's sleep, 27.9 with ours). `TWINPORT_REFLEX_SPLIT=driver` gives
++/// the driver's back.
++fn own_split_sleep() -> bool {
++    static OURS: OnceLock<bool> = OnceLock::new();
++    *OURS.get_or_init(|| {
++        let ours = std::env::var("TWINPORT_REFLEX_SPLIT").as_deref() != Ok("driver");
++        tracing::info!(ours, "Reflex: the sleep while the two views share the window (TWINPORT_REFLEX_SPLIT)");
++        ours
++    })
++}
++
++/// Our sleep's next length, from the card's idle time per frame over the last
++/// [`WINDOW`] reports: a little longer while the card stays busy, shorter once
++/// it stands idle. It holds a tick (and the pads' reading with it) back only
++/// as long as the card has work without it.
++const fn next_split_sleep(sleep_us: u64, idle_us: u64) -> u64 {
++    if idle_us > 900 {
++        sleep_us.saturating_sub(idle_us * 3 / 4)
++    } else if sleep_us < 40_000 {
++        sleep_us + 600
++    } else {
++        sleep_us
++    }
++}
++
++/// The newest [`WINDOW`] reports' mean idle time of the card per frame, and
++/// the mean and longest time from a frame's simulation to its last work on the
++/// card, in microseconds.
++fn idle_and_latency(reports: &[FrameReport; REPORTS], window: usize) -> Option<(u64, u64, u64)> {
++    let newest = &reports[REPORTS - window..];
++    let unsure = |r: &FrameReport| r.frame == 0 || r.gpu_frame_us == 0 || r.simulation[0] == 0 || r.gpu_end <= r.simulation[0];
++    if newest.iter().any(unsure) {
++        return None;
++    }
++    let mean = |of: fn(&FrameReport) -> u64| newest.iter().map(of).sum::<u64>() / window as u64;
++    let idle = mean(|r| u64::from(r.gpu_frame_us.saturating_sub(r.gpu_active_us)));
++    let longest = newest.iter().map(|r| r.gpu_end - r.simulation[0]).max().unwrap_or(0);
++    Some((idle, mean(|r| r.gpu_end - r.simulation[0]), longest))
++}
++
++/// Our sleep's length, the ticks until the next reading, and the frame the
++/// last one ended with.
++struct SplitPace {
++    sleep_us: u64,
++    next: usize,
++    seen: u64,
++    results: LatencyResults,
++}
++
++static SPLIT_PACE: Mutex<SplitPace> = Mutex::new(SplitPace {
++    sleep_us: 0,
++    next: 0,
++    seen: 0,
++    results: LatencyResults { version: 0, reports: [FrameReport::ZERO; REPORTS], reserved: [0; 32] },
++});
++
++impl SplitPace {
++    /// Asks the driver for its reports; `window`: how many of the newest count.
++    fn read(&mut self, api: &Api, window: usize) -> Option<(u64, u64, u64)> {
++        self.results.reports.fill(FrameReport::ZERO);
++        self.results.version = version::<LatencyResults>();
++        // SAFETY: the host device and a structure of the version it names.
++        let status = unsafe { (api.latency?)(api.device as *mut c_void, &mut self.results) };
++        (status == 0).then(|| idle_and_latency(&self.results.reports, window)).flatten()
++    }
++
++    /// The sleep before this tick.
++    fn tick(&mut self, api: &Api) -> std::time::Duration {
++        if self.next == 0 {
++            self.next = WINDOW;
++            let read = self.read(api, WINDOW);
++            let newest = self.results.reports[REPORTS - 1].frame;
++            match read {
++                Some((idle, ..)) if newest != self.seen => {
++                    let next = next_split_sleep(self.sleep_us, idle);
++                    if next < self.sleep_us {
++                        // The reports come frames late: the same idle time is not taken off twice.
++                        self.next = 2 * WINDOW;
++                    }
++                    self.sleep_us = next;
++                }
++                Some(_) => {}
++                None => self.sleep_us = 0,
++            }
++            self.seen = newest;
++        }
++        self.next -= 1;
++        std::time::Duration::from_micros(self.sleep_us)
++    }
++}
++
+ /// Whether a tick sleeps through NVAPI. `held`: frame generation or a limit
+ /// paces the frames by this sleep, so it stays in every policy.
+ const fn should_sleep(policy: CpuSleep, cpu_bound: bool, held: bool) -> bool {
+@@ -1376,6 +1470,8 @@ static REFUSED: AtomicU64 = AtomicU64::new(0);
+ /// Ticks since the last line that went without the sleep ([`should_sleep`],
+ /// [`sl_sleep_now`]).
+ static UNSLEPT: AtomicU64 = AtomicU64::new(0);
++/// The microseconds of our own sleeps among them ([`SplitPace`]).
++static OUR_SLEPT_US: AtomicU64 = AtomicU64::new(0);
+ 
+ fn mark(api: Backend, frame: u64, kind: Kind) {
+     let given = match api {
+@@ -1398,7 +1494,9 @@ fn pace_now(api: &Api) -> (Option<u64>, bool) {
+     let mut frames = frames();
+     // [`give`] changes it under this lock.
+     let boost = GIVEN.load(Relaxed) == Mode::Boost as u8;
+-    let sleeps = frames.pace(api, boost, cpu_sleep_policy(), CPU_BOUND.load(Relaxed), held);
++    let split = crate::coopview::split().is_some() && own_split_sleep();
++    let policy = if split { CpuSleep::Never } else { cpu_sleep_policy() };
++    let sleeps = frames.pace(api, boost, policy, CPU_BOUND.load(Relaxed), held);
+     (frames.tick_activation(), sleeps)
+ }
+ 
+@@ -1413,8 +1511,23 @@ pub fn tick_begin() {
      let Some(activation) = activation else { return };
      // Numbered first: Streamline's sleep is for the frame about to begin.
      let frame = number();
@@ -7674,8 +7795,76 @@ index 80af991..cf561f8 100644
 +        }
 +    } else if !sleeps {
          UNSLEPT.fetch_add(1, Relaxed);
++        if let Backend::Nvapi(api) = api
++            && crate::coopview::split().is_some()
++            && own_split_sleep()
++        {
++            let sleep = SPLIT_PACE.lock().unwrap_or_else(PoisonError::into_inner).tick(api);
++            std::thread::sleep(sleep);
++            OUR_SLEPT_US.fetch_add(sleep.as_micros() as u64, Relaxed);
++        }
      } else {
          let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
+         let before = Instant::now();
+@@ -1536,6 +1649,26 @@ pub(crate) fn line() {
+         );
+     }
+     auto_line(unslept);
++    latency_line(unslept);
++}
++
++/// With `LARP_CARD_TIMES`: the latency the driver saw over its last reports.
++fn latency_line(unslept: u64) {
++    static ON: OnceLock<bool> = OnceLock::new();
++    if !*ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|v| v == "1")) {
++        return;
++    }
++    let Some(Backend::Nvapi(api)) = api() else { return };
++    let ours_ms = OUR_SLEPT_US.swap(0, Relaxed) as f64 / 1e3 / unslept.max(1) as f64;
++    let read = SPLIT_PACE.lock().unwrap_or_else(PoisonError::into_inner).read(api, 60);
++    if let Some((idle, mean, longest)) = read {
++        tracing::info!(
++            "Reflex latency over 60 frames: simulation to the end on the card {:.1} ms on average, {:.1} ms at most; the card idle {:.1} ms a frame; our sleep {ours_ms:.1} ms",
++            mean as f64 / 1e3,
++            longest as f64 / 1e3,
++            idle as f64 / 1e3
++        );
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -1612,6 +1745,31 @@ mod tests {
+         assert!(should_sleep(CpuSleep::Always, true, false) && !should_sleep(CpuSleep::Never, false, false));
+     }
+ 
++    #[test]
++    fn our_split_sleep_grows_to_where_the_card_begins_to_idle() {
++        // A card that stands idle for what the sleep takes beyond 12 ms.
++        let (mut sleep, mut most) = (0, 0);
++        for _ in 0..200 {
++            sleep = next_split_sleep(sleep, u64::saturating_sub(sleep, 12_000));
++            most = most.max(sleep);
++        }
++        assert!((11_000..=13_600).contains(&sleep) && most <= 13_600, "{sleep} {most}");
++        // Idle for another reason: never below none.
++        assert_eq!(next_split_sleep(500, 9_000), 0);
++    }
++
++    #[test]
++    fn idle_time_and_latency_come_from_whole_reports_only() {
++        let mut all = [FrameReport::ZERO; REPORTS];
++        for (n, r) in all.iter_mut().enumerate() {
++            let at = 1_000_000 + n as u64 * 36_000;
++            *r = FrameReport { frame: n as u64 + 1, simulation: [at, at + 9_000], gpu_end: at + 80_000, gpu_active_us: 34_000, gpu_frame_us: 36_000, ..FrameReport::ZERO };
++        }
++        assert_eq!(idle_and_latency(&all, 4), Some((2_000, 80_000, 80_000)));
++        all[REPORTS - 2].gpu_end = 0;
++        assert_eq!(idle_and_latency(&all, 4), None);
++    }
++
+     #[test]
+     fn only_nvapi_in_the_automatic_policy_follows_the_cpu_limit() {
+         assert!(follows_cpu_bound(true, false, CpuSleep::Auto));
 diff --git a/crates/larp-gpu/src/resource.rs b/crates/larp-gpu/src/resource.rs
 index 861c423..b27b68e 100644
 --- a/crates/larp-gpu/src/resource.rs
