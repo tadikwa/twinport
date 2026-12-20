@@ -4141,7 +4141,7 @@ void run(void*) {
     const bool hasBestWpn       = has("GET_BEST_PED_WEAPON");
     const bool hasSetAmmoByType = has("SET_PED_AMMO_BY_TYPE");
     const char* driverCombatMode = std::getenv("TWINPORT_DRIVER_COMBAT");
-    const bool driverCombatEnabled = driverCombatMode && std::strcmp(driverCombatMode, "1") == 0 && has("IS_WEAPON_A_GUN");
+    const bool driverCombatEnabled = (!driverCombatMode || std::strcmp(driverCombatMode, "0") != 0) && has("IS_WEAPON_A_GUN");
     const bool hasAmmoStock = hasSetAmmoByType && has("GET_PED_AMMO_TYPE_FROM_WEAPON") && has("GET_PED_AMMO_BY_TYPE");
     const bool hasHealthRead = has("GET_ENTITY_HEALTH") && has("GET_ENTITY_MAX_HEALTH");
     const bool hasRecAmmo       = has("_GET_AMMO_RECOMMENDED_TYPE_FOR_WEAPON");
@@ -4191,7 +4191,7 @@ void run(void*) {
     CoopCamera coopCam;
     DriverOrbit driverOrbit;
     const char* driverCameraMode = std::getenv("TWINPORT_DRIVER_CAMERA");
-    const bool driverCameraEnabled = driverCameraMode && std::strcmp(driverCameraMode, "1") == 0;
+    const bool driverCameraEnabled = !driverCameraMode || std::strcmp(driverCameraMode, "0") != 0;
     coopCam.supported = hasCamCoord && hasGameplayView && api->native_exists(kPublishCoopView);
     SecondView secondView;
     secondView.configure(api->native_exists(kPublishSecondView));
@@ -4433,7 +4433,7 @@ void run(void*) {
         inputTraceFlag[0] == '1';
     InputCadenceTrace inputCadence;
     const char* driverRumbleMode = std::getenv("TWINPORT_DRIVER_RUMBLE");
-    const bool driverRumbleEnabled = driverRumbleMode && std::strcmp(driverRumbleMode, "1") == 0;
+    const bool driverRumbleEnabled = !driverRumbleMode || std::strcmp(driverRumbleMode, "0") != 0;
     int remoteSlot = -1;  // TwinPort Labs Remote: controller slot lent to the network pad
     static_assert(sizeof(coop_input::RemoteGamepad) == sizeof(XInputGamepad));
     std::uint32_t lastHostMask = UINT32_MAX;
@@ -6836,6 +6836,7 @@ void run(void*) {
                 c.lastAimLock = {};
                 c.shotTarget = {};
             }
+            const bool driverAimStarts = driverCombat.aim && !c.driverAiming;
             c.driverAiming = driverCombat.aim;
             // TwinPort second view: the first clone moves and aims relative to its
             // player's own camera. These shadow the shared basis for this clone only.
@@ -7187,7 +7188,10 @@ void run(void*) {
                             A::SET_VEHICLE_STEER_BIAS(veh, c.currentSteerBias);
                         }
                         if (driverCombat.aim && same(combatVehicle, veh)) {
-                            if (driverCombat.cycle && c.armed) {
+                            // As for a passenger: aiming with empty hands draws a gun.
+                            const bool drawGun = driverAimStarts &&
+                                !is_firearm_weapon(clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn));
+                            if ((driverCombat.cycle || drawGun) && c.armed) {
                                 cycle_clone_weapon(c, c.slotId + 1, hasGiveWpnCol, hasHasWeapon, hasSetWeapon,
                                                    hasGetCurWpn, hasBestWpn, hasHeldWpn);
                             }

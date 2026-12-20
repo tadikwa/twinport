@@ -1,4 +1,4 @@
-TwinPort Remote client 0.8.0 Beta 6 - join a friend's game as player 2
+TwinPort Remote client 0.9.0 - join a friend's game as player 2
 ======================================================================
 (Français plus bas)
 
@@ -37,7 +37,7 @@ Good to know
   (192.168.x.x) in the second box, with an invitation.
 - Forget the hosts: delete the folder %LOCALAPPDATA%\TwinPort Labs.
 
-Full guide: https://github.com/tadikwa/twinport/blob/v0.8.0-beta6/docs/REMOTE.md
+Full guide: https://github.com/tadikwa/twinport/blob/v0.9.0/docs/REMOTE.md
 
 
 FRANÇAIS
@@ -82,6 +82,6 @@ LICENCES
 TwinPortClient.exe: TwinPort code under MIT (LICENSE.txt), packed with Python
 and the components listed in THIRD_PARTY_NOTICES.md ("TwinPort Remote client");
 their texts are in licenses\. The bundled FFmpeg libraries are GPL-2.0-or-later.
-Complete sources: TwinPort-0.8.0-beta6-source.zip on the release page.
+Complete sources: TwinPort-0.9.0-source.zip on the release page.
 TwinPort is not made by the VODKA authors and is not affiliated with or endorsed
 by Rockstar Games or Take-Two Interactive. It contains no game file.

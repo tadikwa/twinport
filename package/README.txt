@@ -1,4 +1,4 @@
-TwinPort 0.8.0 Beta 6 - Independent Views - local co-op for GTA VI on VODKA
+TwinPort 0.9.0 - Independent Views - local co-op for GTA VI on VODKA
 ==========================================================================
 
 BETA: the split view (two players, two cameras on one screen) is tested on
@@ -72,7 +72,7 @@ TwinPort Remote (experimental): player 2 on another PC
 - Your friend: opens the client, clicks Rejoindre (join), pastes the
   invitation, then presses START once your game is on screen.
 - No sound in the client: use a voice call. Tested on one PC only.
-- Guide: https://github.com/tadikwa/twinport/blob/v0.8.0-beta6/docs/REMOTE.md
+- Guide: https://github.com/tadikwa/twinport/blob/v0.9.0/docs/REMOTE.md
 
 Controllers
 - One controller per player, up to four. Player 1 plays with the first
