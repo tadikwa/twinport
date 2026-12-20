@@ -811,6 +811,24 @@ struct LineTest {
 };
 
 // Shared camera for the story player and the clone.
+// Driver orbit adapted from 4PlayersCoop v2.1.0 (vyksav, 9a8fad9/07e2114).
+// Its offset belongs to one shared-camera driver/vehicle pair.
+struct DriverOrbit {
+    Ref driver{}, vehicle{};
+    float yaw = 0.0f, pitch = 0.0f;
+
+    Vec3 update(Ref nextDriver, Ref nextVehicle, float heading, float x, float y, bool behind, float dt) {
+        if (!same(driver, nextDriver) || !same(vehicle, nextVehicle)) {
+            driver = nextDriver;
+            vehicle = nextVehicle;
+            yaw = pitch = 0.0f;
+        }
+        yaw = wrap_rad(yaw - x * 2.6f * dt);
+        pitch = clampf(pitch - y * 1.6f * dt, -0.30f, 0.55f);
+        return {-0.20f - pitch, 0.0f, wrap_rad(heading + yaw + (behind ? kPi : 0.0f))};
+    }
+};
+
 struct CoopCamera {
     bool supported = false;
     bool active = false;
@@ -4172,6 +4190,9 @@ void run(void*) {
     };
 
     CoopCamera coopCam;
+    DriverOrbit driverOrbit;
+    const char* driverCameraMode = std::getenv("TWINPORT_DRIVER_CAMERA");
+    const bool driverCameraEnabled = driverCameraMode && std::strcmp(driverCameraMode, "1") == 0;
     coopCam.supported = hasCamCoord && hasGameplayView && api->native_exists(kPublishCoopView);
     SecondView secondView;
     secondView.configure(api->native_exists(kPublishSecondView));
@@ -6158,7 +6179,38 @@ void run(void*) {
             }
         }
 #endif
-        const bool useDynamicCamera = !secondView.on() && dynamicCameraSelected && !pauseForVehicle && groupPositions.size() >= 2 &&
+        std::optional<Vec3> driverRotation;
+        Ref driverVehicle{};
+        const bool nativeWheel = driverCameraEnabled && hasControlPressed &&
+            A::IS_CONTROL_PRESSED(0, joaat("INPUT_SELECT_WEAPON"));
+        if (driverCameraEnabled && !secondView.on() && dynamicCameraSelected && allInSameVeh &&
+            !p1NativeAim && !nativeWheel && !muteForMenu && !appearanceRequest && !g_demoTarget && !legacyDemo &&
+            gameplayView && !cinematicView && screenFadedIn && hasGetSeat && hasForward && valid(playerVehicle)) {
+            const Ref wheel = A::GET_PED_IN_VEHICLE_SEAT(playerVehicle, kDriverSeat);
+            if (dispatched() && valid(wheel) && !same(wheel, player)) {
+                const auto owner = std::find_if(clones.begin(), clones.end(), [&](const CloneSlot& clone) {
+                    return same(clone.actor, wheel) && !clone.isDowned && tNow >= clone.leavePendingUntilMs;
+                });
+                if (owner != clones.end()) {
+                    const auto slot = std::find(kControllerSlots.begin(), kControllerSlots.end(), owner->device);
+                    if (slot != kControllerSlots.end() && owner->device != primaryPad && padConnected[slot - kControllerSlots.begin()]) {
+                        const auto& input = padStates[slot - kControllerSlots.begin()].Gamepad;
+                        const Vec3 forward = A::GET_ENTITY_FORWARD_VECTOR(playerVehicle);
+                        if (dispatched() && finite(forward) && std::hypot(forward.x, forward.y) > 0.01f) {
+                            const bool aiming = (input.wButtons & kXInputLeftShoulder) != 0;
+                            const bool rear = !aiming && (input.wButtons & kXInputRightThumb) != 0;
+                            driverVehicle = playerVehicle;
+                            driverRotation = driverOrbit.update(wheel, playerVehicle, std::atan2(-forward.x, forward.y),
+                                aiming ? 0.0f : normalize_stick(input.sThumbRX, kXInputRightDeadzone),
+                                aiming ? 0.0f : normalize_stick(input.sThumbRY, kXInputRightDeadzone), rear, dt);
+                        }
+                    }
+                }
+            }
+        }
+        if (!driverRotation) driverOrbit = {};
+        const bool useDynamicCamera = !secondView.on() && dynamicCameraSelected &&
+            (!pauseForVehicle || driverRotation.has_value()) && groupPositions.size() >= 2 &&
             !p1NativeAim && (gameplayView || cinematicView) && (!hasScreenFade || A::IS_SCREEN_FADED_IN());
         if (coopCam.active && !useDynamicCamera) {
             coopCam.disable();
@@ -6194,11 +6246,14 @@ void run(void*) {
             }
             const bool wasRendering = coopCam.renderConfirmed;
             const bool followGameplayOrbit = gameplayView && !cinematicView && hasCamRot;
-            const Vec3 grot = followGameplayOrbit ? A::GET_GAMEPLAY_CAM_ROT(2) : Vec3{};
-            const bool lookingBehind = followGameplayOrbit && hasLookBehind && A::IS_GAMEPLAY_CAM_LOOKING_BEHIND();
+            const Vec3 grot = driverRotation ? *driverRotation :
+                (followGameplayOrbit ? A::GET_GAMEPLAY_CAM_ROT(2) : Vec3{});
+            const bool lookingBehind = !driverRotation && followGameplayOrbit && hasLookBehind &&
+                A::IS_GAMEPLAY_CAM_LOOKING_BEHIND();
             coopCam.canProbe = hasShapeTest;
-            coopCam.probeIgnore = player;
-            coopCam.update(groupPositions, dt, followGameplayOrbit && finite(grot) && !p1StickAiming, grot, lookingBehind);
+            coopCam.probeIgnore = driverRotation ? driverVehicle : player;
+            coopCam.update(groupPositions, dt, driverRotation.has_value() ||
+                (followGameplayOrbit && finite(grot) && !p1StickAiming), grot, lookingBehind);
             if (!wasRendering && coopCam.renderConfirmed) {
                 update_hud_ready(clones, true, winmmPads);
             }

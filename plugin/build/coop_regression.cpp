@@ -117,6 +117,18 @@ static void test_driver_stability() {
 int main() {
     test_driver_stability();
     {
+        DriverOrbit orbit;
+        const Ref driver{3, 1}, vehicle{4, 1};
+        const auto first = orbit.update(driver, vehicle, 0.25f, .5f, 0, false, .1f);
+        const auto rear = orbit.update(driver, vehicle, 0.25f, 0, 0, true, .1f);
+        const auto normal = orbit.update(driver, vehicle, 0.25f, 0, 0, false, .1f);
+        expect(std::fabs(first.z - .12f) < .001f && std::fabs(normal.z - first.z) < .001f &&
+               std::fabs(angle_diff_rad(rear.z, normal.z) - kPi) < .001f,
+               "Stick orbits the car and rear view is temporary.");
+        const auto transfer = orbit.update(Ref{3, 2}, vehicle, 0.25f, 0, 0, false, .1f);
+        expect(std::fabs(transfer.z - .25f) < .001f, "A new driver must not inherit the previous orbit.");
+    }
+    {
         std::uint64_t since = 0;
         expect(coop_health::revive_step(since, false, 1000) == 0 && since == 0, "nobody beside a downed player: no revive");
         expect(coop_health::revive_step(since, true, 1000) == 0 && coop_health::revive_step(since, true, 2500) == 50,
