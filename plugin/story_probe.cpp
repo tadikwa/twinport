@@ -398,6 +398,8 @@ struct CloneSlot {
     std::uint64_t droppedMs = 0;
     Ref keptLock{};               // Auto: the target held when LT was let go, taken back on a quick new LT
     std::uint64_t keptMs = 0;
+    Ref passengerAimVehicle{};
+    int passengerAimSeat = -2;
     const char* lockEvent = nullptr;  // why the lock changed this frame (acquire, flick, chain, hidden), for the log
     Ref targetVeh{};
     int targetSeat = -2;
@@ -3585,6 +3587,28 @@ bool seat_free(Ref vehicle, int seat, bool hasSeatFree) {
     return !seat_occupied(vehicle, seat) && (!hasSeatFree || A::IS_VEHICLE_SEAT_FREE(vehicle, seat));
 }
 
+// Only a confirmed passenger seat may own the aim task's cleanup.
+int passenger_aim_seat(Ref vehicle, Ref actor, int passengerCount) {
+    const auto* api = shvi::api();
+    if (!valid(vehicle) || !SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded) return -2;
+    for (int seat = 0; seat < passengerCount; ++seat) {
+        const Ref occupant = A::GET_PED_IN_VEHICLE_SEAT(vehicle, seat);
+        if (!api->native_call_succeeded()) return -2;
+        if (same(occupant, actor)) return seat;
+    }
+    return -2;
+}
+
+bool take_passenger_aim_cleanup(CloneSlot& clone, Ref vehicle) {
+    const auto taskVehicle = std::exchange(clone.passengerAimVehicle, Ref{});
+    const int seat = std::exchange(clone.passengerAimSeat, -2);
+    const auto* api = shvi::api();
+    if (seat < 0 || !same(taskVehicle, vehicle) ||
+        !SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded) return false;
+    const Ref occupant = A::GET_PED_IN_VEHICLE_SEAT(vehicle, seat);
+    return api->native_call_succeeded() && same(occupant, clone.actor);
+}
+
 struct VehicleApproach {
     Ref vehicle{};
     int seat = -2;
@@ -6550,6 +6574,12 @@ void run(void*) {
 
             if (inVeh != c.wasInVeh) {
                 c.wasInVeh = inVeh;
+                // 4PlayersCoop v2.1.0 (vyksav, 07e2114): drop stale aim ownership on seat transitions.
+                c.passengerAimVehicle = {};
+                c.passengerAimSeat = -2;
+                c.wasAiming = false;
+                c.lastAimLock = {};
+                c.shotTarget = {};
                 c.leavePendingUntilMs = 0;
                 c.lastDrivenVehicle = {};
                 if (inVeh) {
@@ -6864,6 +6894,11 @@ void run(void*) {
                     const bool cloneIsDriver = valid(veh) && hasGetSeat &&
                         same(A::GET_PED_IN_VEHICLE_SEAT(veh, kDriverSeat), c.actor);
                     if (cloneIsDriver) {
+                        if (valid(c.passengerAimVehicle)) {
+                            c.passengerAimVehicle = {};
+                            c.passengerAimSeat = -2;
+                            c.wasAiming = false;
+                        }
                         // 4PlayersCoop v2.0.1 (vyksav), adapted for TwinPort on 2026-12-18.
                         if (!same(c.lastDrivenVehicle, veh)) {
                             c.lastDrivenVehicle = veh;
@@ -6947,7 +6982,6 @@ void run(void*) {
                                 w = clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn);
                             }
                             if (is_firearm_weapon(w)) {
-                                const Ref veh = hasGetVehUsing ? A::GET_VEHICLE_PED_IS_USING(c.actor, false) : Ref{};
                                 const Vec3 aimPos = update_free_aim(c, freshAim, in, cpos, camFx, camFy, camRx, camRy, dt,
                                                                     tNow, rules.aimMode, player, clones,
                                                                     valid(veh) ? veh : c.actor, 1.2f, aimFlags);
@@ -6956,6 +6990,17 @@ void run(void*) {
                                     A::TASK_VEHICLE_AIM_AT_COORD(c.actor, aimPos);
                                     c.lastAimTaskMs = tNow;
                                     c.lastAimTarget = aimPos;
+                                    if (dispatched()) {
+                                        c.passengerAimVehicle = {};
+                                        c.passengerAimSeat = -2;
+                                        if (valid(veh) && hasGetSeat && hasMaxPass) {
+                                            const int count = A::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(veh);
+                                            if (dispatched() && count > 0 && count <= 16) {
+                                                c.passengerAimSeat = passenger_aim_seat(veh, c.actor, count);
+                                                if (c.passengerAimSeat >= 0) c.passengerAimVehicle = veh;
+                                            }
+                                        }
+                                    }
                                 }
                                 if (in.fire && !c.shotBlocked) {
                                     fire_clone_weapon(c, w, c.aimHit, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt, hasShootIgnore, hasShootBullet, realAmmo,
@@ -6968,7 +7013,9 @@ void run(void*) {
                             c.keptMs = tNow;
                             c.lastAimLock = {};
                             c.shotTarget = {};
-                            if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, false, false);
+                            if (take_passenger_aim_cleanup(c, veh) && hasClearTask) {
+                                A::CLEAR_PED_TASKS(c.actor, false, false);
+                            }
                         }
                     }
                 }

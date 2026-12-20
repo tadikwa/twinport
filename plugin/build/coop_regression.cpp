@@ -323,6 +323,29 @@ int main() {
         return candidate.hi != 1;
     });
     expect(same(exact, Ref{11, 3}), "Skin selection must preserve both halves of the eligible NPC reference.");
+    // Adapted from the v2.1.0 task ownership and seat-change regressions (vyksav, 07e2114).
+    {
+        const Ref car{1, 0}, anotherCar{4, 0}, actor{2, 0};
+        api.native_call_succeeded = [] { return 1; };
+        occupants[2] = actor.lo;
+        CloneSlot aiming{};
+        aiming.actor = actor;
+        aiming.passengerAimVehicle = car;
+        aiming.passengerAimSeat = passenger_aim_seat(car, actor, 3);
+        expect(aiming.passengerAimSeat == 1, "Find the actual passenger seat.");
+        expect(take_passenger_aim_cleanup(aiming, car) && !take_passenger_aim_cleanup(aiming, car),
+               "Only the same occupied seat can consume cleanup, once.");
+        aiming.passengerAimVehicle = car;
+        aiming.passengerAimSeat = 1;
+        expect(!take_passenger_aim_cleanup(aiming, anotherCar), "Do not clear tasks after changing vehicles.");
+        aiming.passengerAimVehicle = car;
+        aiming.passengerAimSeat = 1;
+        occupants[0] = actor.lo;
+        occupants[2] = 0;
+        expect(!take_passenger_aim_cleanup(aiming, car), "Do not clear tasks after moving to the wheel.");
+        occupants[0] = 0;
+        api.native_call_succeeded = nullptr;
+    }
     expect(!valid(find_nearest_skin_source(Vec3{0, 0, 0}, 2, [](Ref candidate) {
         return candidate.hi != 1;
     })), "Skin selection must not substitute an NPC outside the requested radius.");
