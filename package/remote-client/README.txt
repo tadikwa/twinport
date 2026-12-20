@@ -15,25 +15,25 @@ Join
    code-signed: if SmartScreen warns, click "More info" then "Run anyway".
    If Windows Firewall asks, allow it on private networks only.
 2. The host starts the game in "Co-op - Remote" mode. Their game shows up in
-   your window ("Partie trouvée").
+   your window ("Game found").
 3. First time only: ask the host for the invitation (TwinPort > Options >
-   Copy the Remote invitation). Click "Rejoindre", paste it, click the big
-   "Rejoindre" button. It is valid 3 minutes and works once; your PC is then
+   Copy the Remote invitation). Click "Join", paste it, click the big
+   "Join" button. It is valid 3 minutes and works once; your PC is then
    remembered. Send it privately: whoever has it can join.
-4. Next times: click "Jouer", or press A.
+4. Next times: click "Play", or press A.
 5. Once the host's game is on screen, press START on your controller.
 
-F11: full screen. Esc: back. Keep the window in front: the controller is
+F11: full screen. Esc: back. M: sound on or off. Keep the window in front: the controller is
 read only then.
 
 Good to know
-- The window is in French: Jouer = Play, Rejoindre = Join,
-  Déconnexion = Leave, Paramètres avancés = Settings.
-- There is no sound in the client: use a voice call with your friend.
+- The window is in English, or in French when Windows is in French.
+- You hear the host's game and feel your own character's vibration. The host
+  needs TwinPort 0.9.0 for both.
 - 1280x720 picture; one remote player, always player 2.
 - Experimental: tested on one PC so far, not between two PCs.
 - Game not found? Same network on both PCs, network set to "Private" in
-  Windows. Otherwise "Rejoindre", then type the host's local address
+  Windows. Otherwise "Join", then type the host's local address
   (192.168.x.x) in the second box, with an invitation.
 - Forget the hosts: delete the folder %LOCALAPPDATA%\TwinPort Labs.
 
@@ -64,11 +64,12 @@ Rejoindre
 4. Les fois suivantes : « Jouer », ou A sur la manette.
 5. Quand la partie de l'hôte est à l'écran, appuyer sur START.
 
-F11 : plein écran. Échap : retour. Garder la fenêtre au premier plan : la
-manette n'est lue que dans ce cas.
+F11 : plein écran. Échap : retour. M : son coupé ou remis. Garder la fenêtre
+au premier plan : la manette n'est lue que dans ce cas.
 
 À savoir
-- Pas de son dans le client : utiliser un appel vocal.
+- Le son du jeu de l'hôte et les vibrations de votre personnage arrivent
+  jusqu'à vous. Il faut TwinPort 0.9.0 chez l'hôte pour les deux.
 - Image en 1280x720 ; un seul joueur distant, toujours le joueur 2.
 - Expérimental : essayé sur un seul PC, pas encore entre deux PC.
 - Partie introuvable ? Même réseau sur les deux PC, réseau « Privé » dans
