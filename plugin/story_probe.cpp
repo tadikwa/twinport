@@ -7473,7 +7473,9 @@ void run(void*) {
                         c.smoothedWalkPace += (pace - c.smoothedWalkPace) * (1.0f - std::exp(-rate * dt));
                     }
                     if (refresh_walk_task(c, heading, pace, tNow)) {
-                        const Vec3 dest{cpos.x + dx * 4.5f, cpos.y + dy * 4.5f, cpos.z};
+                        // 0.9.2: a 4.5 m goal made running/sprinting P2 brake for arrival before each refresh.
+                        const float lead = 4.5f + std::max(0.0f, pace - 1.0f) * 3.0f;
+                        const Vec3 dest{cpos.x + dx * lead, cpos.y + dy * lead, cpos.z};
                         A::TASK_GO_TO_COORD_ANY_MEANS(c.actor, dest, pace, Ref{}, false, 0, 0.0f);
                         c.lastWalkTaskMs = tNow;
                         c.lastTaskHdgRad = heading;
