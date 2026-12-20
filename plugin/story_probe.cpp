@@ -4039,7 +4039,6 @@ void run(void*) {
     const bool hasClearTask     = has("CLEAR_PED_TASKS");
     const bool hasClearTaskImm  = has("CLEAR_PED_TASKS_IMMEDIATELY");
     const bool hasWalkTask      = has("TASK_GO_TO_COORD_ANY_MEANS");
-    const bool hasStraightWalkTask = has("TASK_GO_STRAIGHT_TO_COORD");
     const bool hasJump          = has("TASK_JUMP");
     const bool hasInAir         = has("IS_ENTITY_IN_AIR");
     const bool hasClimbing      = has("IS_PED_CLIMBING");
@@ -7452,18 +7451,7 @@ void run(void*) {
                     }
                     if (refresh_walk_task(c, heading, pace, tNow)) {
                         const Vec3 dest{cpos.x + dx * 4.5f, cpos.y + dy * 4.5f, cpos.z};
-                        // 4PlayersCoop v2.1.0 (vyksav, 07e2114): one direct task for a sharp reversal.
-                        const bool reversal = c.wasMoving && c.lastTaskHdgRad >= 0.0f &&
-                            angle_diff_rad(heading, c.lastTaskHdgRad) > 1.2f;
-                        bool straightDispatched = false;
-                        if (hasStraightWalkTask && reversal) {
-                            A::TASK_GO_STRAIGHT_TO_COORD(c.actor, dest.x, dest.y, dest.z, pace,
-                                                        0, -1, 0, heading, 0.5f, 0);
-                            straightDispatched = dispatched();
-                        }
-                        if (!straightDispatched) {
-                            A::TASK_GO_TO_COORD_ANY_MEANS(c.actor, dest, pace, Ref{}, false, 0, 0.0f);
-                        }
+                        A::TASK_GO_TO_COORD_ANY_MEANS(c.actor, dest, pace, Ref{}, false, 0, 0.0f);
                         c.lastWalkTaskMs = tNow;
                         c.lastTaskHdgRad = heading;
                         c.lastWalkPace = pace;
