@@ -1,5 +1,8 @@
 #include "../coop_input_bridge.h"
 #include <windows.h>
+#include <atomic>
+#include <cstring>
+#include <thread>
 
 bool test_input_page() {
     constexpr std::uintptr_t address = 0x5A52434F0000ull;
@@ -48,4 +51,41 @@ bool test_input_page() {
     VirtualFree(page, 0, MEM_RELEASE);
     return rejectedEmpty && rejectedUnknownVersion && read && correctFrame && wroteRoute && ignoredPartialFrame &&
         oldRunnerUntouched && readExtension && wroteLease && clearedLease && currentEffect && expiredEffect;
+}
+
+// The host writes while the game reads: a pad in use must never look unplugged, and a silent one must.
+bool test_remote_page() {
+    HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 32, L"Local\\TwinPortRemotePad");
+    if (!mapping || GetLastError() == ERROR_ALREADY_EXISTS) return false;
+    auto* bytes = static_cast<std::uint8_t*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 32));
+    if (!bytes) return false;
+    auto& sequence = *reinterpret_cast<std::atomic<std::uint32_t>*>(bytes + 4);
+    const auto write = [&](std::uint64_t tick, std::uint16_t buttons, int busy) {
+        sequence.fetch_add(1);
+        std::memcpy(bytes + 8, &tick, 8);
+        std::memcpy(bytes + 16, &buttons, 2);
+        for (int i = 0; i < busy; ++i) YieldProcessor();
+        sequence.fetch_add(1);
+    };
+    write(GetTickCount64(), 0x1000, 0);
+    *reinterpret_cast<std::uint32_t*>(bytes) = 0x31525054;
+    coop_input::RemoteGamepad pad{};
+    if (!coop_input::ReadRemotePad(pad)) return false;
+    std::atomic<bool> stop = false;
+    std::thread host([&] { while (!stop) { write(GetTickCount64(), 0x1000, 2000); for (int i = 0; i < 500; ++i) YieldProcessor(); } });
+    bool held = true;
+    const auto end = GetTickCount64() + 500;
+    while (GetTickCount64() < end) held = held && coop_input::ReadRemotePad(pad) && pad.buttons == 0x1000;
+    stop = true;
+    host.join();
+    write(GetTickCount64() - 300, 0x1000, 0);
+    const bool silent = !coop_input::ReadRemotePad(pad);
+    write(GetTickCount64(), 0x2000, 0);
+    const bool back = coop_input::ReadRemotePad(pad) && pad.buttons == 0x2000;
+    sequence.fetch_add(1);  // a host killed while writing
+    Sleep(300);
+    const bool dead = !coop_input::ReadRemotePad(pad);
+    UnmapViewOfFile(bytes);
+    CloseHandle(mapping);
+    return held && silent && back && dead;
 }

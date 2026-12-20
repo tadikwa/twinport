@@ -132,17 +132,22 @@ bool ReadRemotePad(RemoteGamepad& pad) {
     }
     const RemotePage* page = remotePage;
     if (page->magic.load(std::memory_order_acquire) != 0x31525054) return false;  // "TPR1"
+    // The last whole state counts until it is 250 ms old: meeting the host while it writes is not a pad unplugged.
+    static RemoteGamepad last{};
+    static std::uint64_t lastTick = 0;
     for (int attempt = 0; attempt < 3; ++attempt) {
         const auto seq = page->sequence.load(std::memory_order_acquire);
         if (seq & 1) continue;
         const RemoteGamepad next = page->pad;
         const auto tick = page->tick.load(std::memory_order_acquire);
         if (page->sequence.load(std::memory_order_acquire) != seq) continue;
-        if (now < tick || now - tick > 250) return false;
-        pad = next;
-        return true;
+        last = next;
+        lastTick = tick;
+        break;
     }
-    return false;
+    if (GetTickCount64() - lastTick > 250) return false;  // the clock is read after the state: never behind it
+    pad = last;
+    return true;
 }
 
 void WriteRemoteRumble(std::uint8_t low, std::uint8_t high) {

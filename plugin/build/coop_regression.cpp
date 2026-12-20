@@ -1,6 +1,7 @@
 #include "../story_probe.cpp"
 
 bool test_input_page();
+bool test_remote_page();
 
 static void test_driver_stability();
 
@@ -303,6 +304,7 @@ int main() {
                "English uses the texts in the code and reports nothing missing");
     }
     expect(test_input_page(), "The plugin must use a supported, coherent host input page and update its route.");
+    expect(test_remote_page(), "A remote pad must stay plugged in while the host writes, and leave once silent.");
     const auto pad = host_gamepad({0x0000800100ff1020, 0x7fff0000});
     expect(pad.wButtons == (kXInputLeftThumb | kXInputY) &&
         pad.bLeftTrigger == 255 && pad.sThumbLX == -32767 && pad.sThumbRY == 32767,

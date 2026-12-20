@@ -28,6 +28,7 @@ Fixed
 - A driver who steps out gets the wheel back when player 1 is still a passenger.
 - Driving orders are renewed before they lapse: a long drive no longer drops the throttle.
 - A passenger's aim ends cleanly when they change seat or vehicle.
+- Remote Play: the friend's controller no longer drops out for an instant, a few times a minute. The game took a state being written for a missing controller; this was there since Beta 5.
 
 Known limitations
 
