@@ -26,6 +26,9 @@ Later 4PlayersCoop work by vyksav, adapted to TwinPort and VODKA 0.8.1 on 2026-1
 | Ammo spent only on a dispatched shot, no automatic refill | v1.1.0, [`0aeab8c`](https://github.com/vyksav/4PlayersCoop/commit/0aeab8ce1b8b0672112f3f5a995198ad37cec3d0) |
 | Jason and Lucia as independent models, NPC appearance kept in place | v2.0.0, [`04fd01d`](https://github.com/vyksav/4PlayersCoop/commit/04fd01d7a0843f5b096b6da3a7855ae5457ade60) |
 | HID pads (DualShock 4, DualSense) in mixed slots, rumble per source (runner) | v2.0.0, [`9485d3f`](https://github.com/vyksav/4PlayersCoop/commit/9485d3f97854aeace4634bbf6a7fc6d8af87c311) |
+| Bounded boarding, passenger aim cleared, guarded return to the wheel, driving task renewal, steering reset, with their tests | v2.1.0, [`9a8fad9`](https://github.com/vyksav/4PlayersCoop/commit/9a8fad9fd68cbbf0367f3b9bd363c19e6862ea92), [`07e2114`](https://github.com/vyksav/4PlayersCoop/commit/07e21142a3b8b92b7b76055b620eb7b16af333cc) |
+| Sharp half-turn on foot | v2.1.0, [`07e2114`](https://github.com/vyksav/4PlayersCoop/commit/07e21142a3b8b92b7b76055b620eb7b16af333cc) |
+| Driver aiming and shooting, driver camera, vehicle vibration (plugin and runner), off by default, with their tests | v2.1.0, [`9a8fad9`](https://github.com/vyksav/4PlayersCoop/commit/9a8fad9fd68cbbf0367f3b9bd363c19e6862ea92), [`07e2114`](https://github.com/vyksav/4PlayersCoop/commit/07e21142a3b8b92b7b76055b620eb7b16af333cc) |
 
 ## LARP
 
