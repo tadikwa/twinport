@@ -41,6 +41,11 @@ class RemotePad:
         struct.pack_into("<QHBBhhhh", self.view, 8, _ticks() - min(int(age * 1000), 60_000), *fields)
         struct.pack_into("<I", self.view, 4, self.sequence)
 
+    def motors(self):
+        """What the game asks of P2's motors, [low, high] in 0..255; None once the request is older than 400 ms."""
+        word = struct.unpack_from("<I", self.view, 28)[0]
+        return [word & 255, word >> 8 & 255] if word and (_ticks() - (word >> 16)) % 65536 < 400 else None
+
     def close(self):
         self.view.close()
 
@@ -54,6 +59,11 @@ if __name__ == "__main__":
     pad.write(start_up)
     magic, sequence, tick, buttons = struct.unpack_from("<IIQH", pad.view, 0)
     assert magic == MAGIC and sequence % 2 == 0 and tick > 0 and buttons == 0x1010
+    assert pad.motors() is None
+    struct.pack_into("<I", pad.view, 28, 200 | 40 << 8 | (_ticks() & 0xFFFF) << 16)
+    assert pad.motors() == [200, 40]
+    struct.pack_into("<I", pad.view, 28, 200 | (_ticks() - 900 & 0xFFFF) << 16)
+    assert pad.motors() is None
     pad.write(zero, .3)
     assert _ticks() - struct.unpack_from("<Q", pad.view, 8)[0] >= 300
     print("remote_pad ok")

@@ -22,7 +22,9 @@ from aiortc.mediastreams import MediaStreamError
 
 from hud_draw import Painter, parse as parse_hud
 from client_core import PairError, SeatError, acquire, connection, pair, play_session, restrict_ice
+from game_audio import Speaker, play_track
 from lan import Discovery, Endpoint, split_invite
+from texts import T
 from windows_io import Credentials, XInput
 
 APP = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "TwinPort Labs"
@@ -121,6 +123,7 @@ class Window:
         self.ring, self.ring_at = [], 0
         self.pad, self.pad_prev, self.pad_seen = XInput(options.pad), {}, None
         self.idle_at = time.monotonic()
+        self.speaker = Speaker()
         self.stats = {"vidéo": "—", "état": "—"}
         root.title("TwinPort Client")
         root.geometry(options.geometry or "1100x660")
@@ -131,6 +134,8 @@ class Window:
         root.protocol("WM_DELETE_WINDOW", self.exit)
         root.bind("<Escape>", lambda _e: self.back())
         root.bind("<F11>", lambda _e: self.toggle_fullscreen())
+        for key in ("m", "M"):
+            root.bind(key, lambda e: None if isinstance(e.widget, tk.Entry) else self.toggle_sound())
         root.bind("<FocusIn>", lambda _e: self.focused.set())
         root.bind("<FocusOut>", lambda _e: self.focused.clear())
         root.bind("<Motion>", lambda _e: self.wake())
@@ -149,10 +154,11 @@ class Window:
         tk.Label(self.bar, text="TWINPORT", bg=BG, fg=GREEN, font=(family, 14, "bold")).pack(side="left")
         self.b_full = Button(self.bar, "", "", self.toggle_fullscreen)
         self.b_settings = Button(self.bar, "", "", lambda: self.show("settings"))
-        self.b_leave = Button(self.bar, "", "Déconnexion", self.stop)
-        self.b_join = Button(self.bar, "", "Rejoindre", lambda: self.show("join"))
-        self.b_play = Button(self.bar, "", "Jouer", self.go)
-        for b in (self.b_full, self.b_settings, self.b_leave, self.b_join, self.b_play):
+        self.b_leave = Button(self.bar, "", T("Déconnexion"), self.stop)
+        self.b_join = Button(self.bar, "", T("Rejoindre"), lambda: self.show("join"))
+        self.b_play = Button(self.bar, "", T("Jouer"), self.go)
+        self.b_sound = Button(self.bar, "\uE767", "", self.toggle_sound)
+        for b in (self.b_full, self.b_sound, self.b_settings, self.b_leave, self.b_join, self.b_play):
             b.pack(side="right", padx=3, pady=6)
 
         # the stream fills the window; the pages sit on top of it until the video starts
@@ -164,11 +170,11 @@ class Window:
 
         home = self.pages["home"] = tk.Frame(root, bg=BG)
         tk.Label(home, text="TWINPORT", bg=BG, fg=GREEN, font=(family, 46, "bold")).pack(pady=(0, 2))
-        tk.Label(home, text="Ton ami lance la partie. Tu la rejoins, manette en main.", bg=BG, fg=MUTED,
+        tk.Label(home, text=T("Ton ami lance la partie. Tu la rejoins, manette en main."), bg=BG, fg=MUTED,
                  font=("Segoe UI", 12)).pack()
         self.host_line = tk.Label(home, text="", bg=BG, fg=TEXT, font=("Segoe UI Semibold", 13))
         self.host_line.pack(pady=(26, 10))
-        self.big_play = Button(home, "", "JOUER", self.go, big=True)
+        self.big_play = Button(home, "", T("JOUER"), self.go, big=True)
         self.big_play.pack()
         self.hint = tk.Label(home, text="", bg=BG, fg=MUTED, font=("Segoe UI", 11), wraplength=560)
         self.hint.pack(pady=(14, 0))
@@ -176,8 +182,8 @@ class Window:
         self.pad_line.pack(pady=(22, 0))
 
         join = self.pages["join"] = tk.Frame(root, bg=BG)
-        tk.Label(join, text="Rejoindre une partie", bg=BG, fg=GREEN, font=(family, 22, "bold")).pack(pady=(0, 14))
-        tk.Label(join, text="Invitation reçue de l’hôte (une seule fois par PC)", bg=BG, fg=MUTED,
+        tk.Label(join, text=T("Rejoindre une partie"), bg=BG, fg=GREEN, font=(family, 22, "bold")).pack(pady=(0, 14))
+        tk.Label(join, text=T("Invitation reçue de l’hôte (une seule fois par PC)"), bg=BG, fg=MUTED,
                  font=("Segoe UI", 11)).pack(anchor="w")
         entry = dict(bg=PANEL, fg=TEXT, insertbackground=GREEN, relief="flat", font=("Segoe UI", 14), width=34,
                      highlightthickness=1, highlightbackground=LINE, highlightcolor=GREEN)
@@ -186,17 +192,17 @@ class Window:
         if options.invitation:
             self.code.insert(0, options.invitation.read_text(encoding="ascii").strip())
         # VPN (Tailscale, Hamachi, WireGuard): no LAN discovery there, so the host's address and an invitation.
-        tk.Label(join, text="Adresse de l’hôte · seulement à travers un VPN", bg=BG, fg=MUTED,
+        tk.Label(join, text=T("Adresse de l’hôte · seulement à travers un VPN"), bg=BG, fg=MUTED,
                  font=("Segoe UI", 11)).pack(anchor="w")
         self.address = tk.Entry(join, **entry)
         self.address.pack(ipady=7, pady=(4, 18))
         self.address.insert(0, options.address or "")
-        self.join_go = Button(join, "", "Rejoindre", self.go, big=True)
+        self.join_go = Button(join, "", T("Rejoindre"), self.go, big=True)
         self.join_go.pack()
 
         settings = self.pages["settings"] = tk.Frame(root, bg=BG)
-        tk.Label(settings, text="Paramètres avancés", bg=BG, fg=GREEN, font=(family, 22, "bold")).pack(pady=(0, 14))
-        tk.Label(settings, text="Hôte", bg=BG, fg=MUTED, font=("Segoe UI", 11)).pack(anchor="w")
+        tk.Label(settings, text=T("Paramètres avancés"), bg=BG, fg=GREEN, font=(family, 22, "bold")).pack(pady=(0, 14))
+        tk.Label(settings, text=T("Hôte"), bg=BG, fg=MUTED, font=("Segoe UI", 11)).pack(anchor="w")
         theme = ttk.Style(root)
         theme.theme_use("clam")
         theme.configure("TCombobox", fieldbackground=PANEL, background=PANEL, foreground=TEXT, arrowcolor=GREEN,
@@ -208,7 +214,7 @@ class Window:
         self.tech = tk.Label(settings, text="", bg=PANEL, fg=TEXT, justify="left", anchor="w", font=(family, 10),
                              padx=14, pady=10, width=56)
         self.tech.pack(fill="x")
-        tk.Label(settings, text="Échap : retour · F11 : plein écran · la barre se cache pendant le jeu",
+        tk.Label(settings, text=T("Échap : retour · F11 : plein écran · M : son · la barre se cache pendant le jeu"),
                  bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack(pady=(14, 0))
 
         self.status = tk.Label(root, bg=BG, fg=DIM, padx=10, anchor="w", font=("Segoe UI", 9), text="")
@@ -227,7 +233,7 @@ class Window:
             self.pages[name].place(in_=self.picture, relx=.5, rely=.46, anchor="center")
             self.pages[name].lift()
         self.ring = {"home": [self.big_play], "join": [self.join_go], "settings": []}.get(name, []) + [
-            self.b_play, self.b_join, self.b_leave, self.b_settings, self.b_full]
+            self.b_play, self.b_join, self.b_leave, self.b_settings, self.b_sound, self.b_full]
         self.ring_at = 0
         self.move(0)
         if name == "join":
@@ -267,7 +273,7 @@ class Window:
         seen = state is not None
         if seen != self.pad_seen:
             self.pad_seen = seen
-            self.pad_line.configure(text="Manette prête · A pour jouer" if seen else "Branchez une manette Xbox (XInput)",
+            self.pad_line.configure(text=T("Manette prête · A pour jouer") if seen else T("Branchez une manette Xbox (XInput)"),
                                     fg=GREEN if seen else MUTED)
         if not seen or self.playing:
             self.pad_prev = {}
@@ -290,7 +296,7 @@ class Window:
         try:
             self.discovery = Discovery()
         except OSError:
-            self.events.put(("hint", "Aucun réseau IPv4 privé disponible."))
+            self.events.put(("hint", T("Aucun réseau IPv4 privé disponible.")))
 
     def show_pair(self, _event=None):
         idx = self.pick.current()
@@ -299,13 +305,13 @@ class Window:
         try:
             paired = Credentials(self.profile).get(self.hosts[idx].id) is not None
         except (ValueError, OSError):
-            self.hint.configure(text="Stockage local illisible. Consultez le mode d’emploi pour réappairer.")
+            self.hint.configure(text=T("Stockage local illisible. Consultez le mode d’emploi pour réappairer."))
             self.set_play(False)
             return
         self.paired = paired
         self.code.configure(state="disabled" if paired else "normal")
-        self.hint.configure(text="Prêt. Appuyez sur Jouer ou sur A." if paired else
-                            "Premier essai avec cet hôte : Rejoindre, puis collez l’invitation.")
+        self.hint.configure(text=T("Prêt. Appuyez sur Jouer ou sur A.") if paired else
+                            T("Premier essai avec cet hôte : Rejoindre, puis collez l’invitation."))
         self.set_play(True)
 
     def set_play(self, enabled):
@@ -336,7 +342,7 @@ class Window:
                 known = next((e for e in self.remembered if e.address == ip), None)
                 if not known:
                     self.show("join")
-                    self.hint.configure(text="Adresse : collez aussi l’invitation copiée sur l’hôte.")
+                    self.hint.configure(text=T("Adresse : collez aussi l’invitation copiée sur l’hôte."))
                     return
                 endpoint = known
         else:
@@ -353,7 +359,7 @@ class Window:
         self.join_go.set(False)
         self.b_leave.set(True)
         self.show("home")
-        self.hint.configure(text="Connexion…")
+        self.hint.configure(text=T("Connexion…"))
         self.worker = threading.Thread(target=self.run, args=(endpoint, self.code.get()), daemon=True)
         if str(self.code.cget("state")) != "disabled":
             self.code.delete(0, "end")
@@ -372,7 +378,7 @@ class Window:
         trust = store.get(endpoint.id)
         needs_save = trust is None
         if needs_save:
-            self.events.put(("hint", "Appairage…"))
+            self.events.put(("hint", T("Appairage…")))
             trust = await pair(endpoint, pin.strip(), socket.gethostname()[:64] or "Windows")
         xinput = XInput(self.options.pad)
         resume = None
@@ -393,8 +399,9 @@ class Window:
                         resume = joined["resume"]
                         connected_once = True
                         delay, lost_at = .8, None
-                        self.events.put(("hint", f"P{joined['seat']} · connecté"))
-                        consumer = None
+                        self.events.put(("hint", T("P{} · connecté", joined["seat"])))
+                        consumer = sound = None
+                        felt_at = 0.0  # when the host last spoke of the motors
                         got_video = False
                         last_picture = None
                         hud, painter = [], Painter()
@@ -423,55 +430,80 @@ class Window:
                                 pass
                             except Exception:  # a dead consumer would otherwise leave the window waiting, silently
                                 traceback.print_exc()
-                                self.events.put(("hint", "Image illisible, voir le journal du client."))
+                                self.events.put(("hint", T("Image illisible, voir le journal du client.")))
                                 raise
 
                         def track_started(track):
-                            print("piste vidéo reçue:", track.kind, flush=True)
-                            nonlocal consumer
+                            print("piste reçue:", track.kind, flush=True)
+                            nonlocal consumer, sound
+                            if track.kind == "audio":
+                                sound = asyncio.create_task(self.listen(track))
+                                return
                             consumer = asyncio.create_task(frames(track))
 
+                        def read_pad():
+                            if time.monotonic() - felt_at > .4:
+                                xinput.rumble()
+                            return xinput.read() if background or self.focused.is_set() else None
+
                         def echoed(message):
+                            nonlocal felt_at
+                            motors = message.get("motors")
+                            if isinstance(motors, list) and len(motors) == 2 and all(
+                                    type(m) is int and 0 <= m <= 255 for m in motors):
+                                felt_at = time.monotonic()
+                                xinput.rumble(*motors)
                             if message.get("video_error"):
-                                self.events.put(("hint", "Impossible de négocier le flux. Vérifiez le réseau local."))
+                                self.events.put(("hint", T("Impossible de négocier le flux. Vérifiez le réseau local.")))
                             elif message.get("video") is False:
-                                self.events.put(("status", "Image en attente · commandes au repos"))
+                                self.events.put(("status", T("Image en attente · commandes au repos")))
                             elif message.get("active"):
-                                self.events.put(("status", f"P{joined['seat']} · manette reçue · {message['count']} états"))
+                                self.events.put(("status", T("P{} · manette reçue · {} états", joined["seat"], message["count"])))
                             else:
-                                self.events.put(("status", "Commandes au repos · branchez une manette XInput"))
+                                self.events.put(("status", T("Commandes au repos · branchez une manette XInput")))
 
                         try:
                             background = self.options.background_input
                             await play_session(ws, joined,
-                                               lambda: xinput.read() if background or self.focused.is_set() else None,
-                                               echoed, track_started, lambda: not self.stopped.is_set(), hud_received,
+                                               read_pad, echoed, track_started, lambda: not self.stopped.is_set(), hud_received,
                                                lambda: None if last_picture is None else time.monotonic() - last_picture)
                         finally:
-                            if consumer:
-                                consumer.cancel()
-                                await asyncio.gather(consumer, return_exceptions=True)
+                            xinput.rumble()
+                            tasks = [t for t in (consumer, sound) if t]
+                            for task in tasks:
+                                task.cancel()
+                            await asyncio.gather(*tasks, return_exceptions=True)
             except SeatError as error:
                 if str(error) == "reprise_expirée" and resume:
                     resume = None
                     continue
-                names = {"device_rejected": "Cet appareil a été révoqué. Réappairez-le sur l’hôte.",
-                         "device_already_playing": "Cet appareil est déjà connecté.",
-                         "slot_indisponible": "Les trois places sont occupées."}
+                names = {"device_rejected": T("Cet appareil a été révoqué. Réappairez-le sur l’hôte."),
+                         "device_already_playing": T("Cet appareil est déjà connecté."),
+                         "slot_indisponible": T("Les trois places sont occupées.")}
                 raise SeatError(names.get(str(error), str(error))) from error
             except (ssl.SSLError,) as error:
-                raise PairError("Identité TLS de l’hôte refusée.") from error
+                raise PairError(T("Identité TLS de l’hôte refusée.")) from error
             except (ClientError, OSError, TimeoutError, TypeError):
                 if not connected_once:
-                    raise PairError("Hôte inaccessible ou identité TLS refusée.")
+                    raise PairError(T("Hôte inaccessible ou identité TLS refusée."))
             if not self.stopped.is_set():
                 lost_at = lost_at or time.monotonic()
                 if time.monotonic() - lost_at > RETRY_SECONDS:
-                    raise PairError("La partie ne répond plus depuis 2 minutes. Vérifiez que le jeu tourne, puis Rejoindre.")
-                self.events.put(("hint", "Reconnexion automatique…"))
-                self.events.put(("status", "Commandes au repos"))
+                    raise PairError(T("La partie ne répond plus depuis 2 minutes. Vérifiez que le jeu tourne, puis Rejoindre."))
+                self.events.put(("hint", T("Reconnexion automatique…")))
+                self.events.put(("status", T("Commandes au repos")))
                 await asyncio.to_thread(self.stopped.wait, delay)  # Quitter n'attend pas la fin du délai
                 delay = min(delay * 2, 5.0)
+
+    async def listen(self, track):
+        try:
+            await play_track(track, self.speaker)
+        except MediaStreamError:
+            pass
+        except Exception:  # the game goes on without sound
+            traceback.print_exc()
+        finally:
+            self.speaker.close()
 
     def tick(self):
         found = self.discovery.snapshot() if self.discovery else ()
@@ -483,13 +515,13 @@ class Window:
             self.pick["values"] = [f"{h.label} · {h.id[:6]}" for h in current]
             if current:
                 self.pick.current(next((i for i, h in enumerate(current) if h.id == previous), 0))
-                self.host_line.configure(text=f"\u25CF  Partie trouvée : {self.hosts[self.pick.current()].label}", fg=GREEN)
+                self.host_line.configure(text="\u25CF  " + T("Partie trouvée : {}", self.hosts[self.pick.current()].label), fg=GREEN)
                 self.show_pair()
             else:
                 self.pick.set("")
                 self.set_play(False)
-                self.host_line.configure(text="\u25CB  Recherche d’une partie sur le réseau…", fg=MUTED)
-                self.hint.configure(text="Sur le même réseau, la partie apparaît seule. Sinon : Rejoindre.")
+                self.host_line.configure(text="\u25CB  " + T("Recherche d’une partie sur le réseau…"), fg=MUTED)
+                self.hint.configure(text=T("Sur le même réseau, la partie apparaît seule. Sinon : Rejoindre."))
         while not self.events.empty():
             kind, text = self.events.get()
             if kind == "hint":
@@ -517,19 +549,21 @@ class Window:
         now = time.monotonic()
         if now - self.shown_at >= 1:
             if self.shown:
-                rate = f"{self.shown / (now - self.shown_at):.0f} im/s"
+                rate = T("{} im/s", round(self.shown / (now - self.shown_at)))
                 self.root.title(f"TwinPort Client · {rate}")
                 self.stats["vidéo"] = rate
             self.shown, self.shown_at = 0, now
             idx = self.pick.current()
             host = self.hosts[idx] if 0 <= idx < len(self.hosts) else None
             self.tech.configure(text="\n".join([
-                f"hôte      {host.label if host else '—'}",
-                f"adresse   {host.address + ':' + str(host.port) if host else '—'}",
-                f"identité  {host.id[:16] + '…' if host else '—'}",
-                f"vidéo     {self.stats['vidéo']}",
-                f"manette   {'XInput ' + str(self.pad.selected + 1) if self.pad_seen and self.pad.selected is not None else 'aucune'}",
-                f"état      {self.stats['état']}"]))
+                T("hôte      {}", host.label if host else "—"),
+                T("adresse   {}", f"{host.address}:{host.port}" if host else "—"),
+                T("identité  {}", host.id[:16] + "…" if host else "—"),
+                T("vidéo     {}", self.stats["vidéo"]),
+                T("son       {}", T("coupé") if self.speaker.muted else T("actif") if self.speaker.played else "—"),
+                T("manette   {}", f"XInput {self.pad.selected + 1}" if self.pad_seen and self.pad.selected is not None
+                  else T("aucune")),
+                T("état      {}", self.stats["état"])]))
         self.poll_pad()
         if self.playing and now - self.idle_at > 2.5 and self.bar.winfo_ismapped():
             self.bar.pack_forget()
@@ -549,10 +583,14 @@ class Window:
     def toggle_fullscreen(self):
         self.exit_fullscreen() if self.fullscreen else self.enter_fullscreen()
 
+    def toggle_sound(self):
+        self.speaker.muted = not self.speaker.muted
+        self.b_sound.configure(text="\uE74F" if self.speaker.muted else "\uE767")
+
     def stop(self):
         self.stopped.set()
         self.exit_fullscreen()
-        self.hint.configure(text="Déconnexion…")
+        self.hint.configure(text=T("Déconnexion…"))
 
     def exit(self):
         self.stop()

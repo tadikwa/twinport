@@ -18,11 +18,18 @@ class InputState(Structure):
     _fields_ = [("packet", DWORD), ("pad", Gamepad)]
 
 
+class Vibration(Structure):
+    _fields_ = [("low", WORD), ("high", WORD)]
+
+
 class XInput:
     def __init__(self, slot=None):
         dll = WinDLL("xinput1_4.dll")
         self.get = dll.XInputGetState
         self.get.argtypes, self.get.restype = (DWORD, POINTER(InputState)), DWORD
+        self.set = dll.XInputSetState
+        self.set.argtypes, self.set.restype = (DWORD, POINTER(Vibration)), DWORD
+        self.shaken = None  # (slot, low, high) last sent, None at rest
         self.fixed = slot  # None: the first controller found
         self.selected = slot
 
@@ -42,6 +49,17 @@ class XInput:
             return {"axes": axes, "buttons": values}
         self.selected = self.fixed
         return None
+
+    def rumble(self, low=0, high=0):
+        """Motors in 0..255 on the controller being read; the one left behind stops."""
+        wanted = (self.selected, low, high) if self.selected is not None and (low or high) else None
+        if wanted == self.shaken:
+            return
+        if self.shaken and (not wanted or wanted[0] != self.shaken[0]):
+            self.set(self.shaken[0], byref(Vibration()))
+        if wanted:
+            self.set(wanted[0], byref(Vibration(low * 257, high * 257)))
+        self.shaken = wanted
 
 
 class Blob(Structure):

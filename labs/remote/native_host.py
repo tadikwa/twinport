@@ -14,6 +14,7 @@ import time
 from aiohttp import web
 from zeroconf import IPVersion, Zeroconf
 
+from game_audio import GameAudio
 from game_video import SecondViewEncoder
 from host import ZERO, Host, server_tls, setup_ice
 from identity import issue, save
@@ -142,6 +143,8 @@ async def run(args):
         host.game_video.start()
         host.remote_pad = RemotePad()
         host.remote_hud = RemoteHud()
+        host.game_audio = GameAudio()
+        host.game_audio.start()
     secure = web.AppRunner(host.secure_app(), access_log=None, shutdown_timeout=3)  # TwinPort kills it at 4 s
     pair = web.AppRunner(host.pair_app(), access_log=None)
     await secure.setup()
@@ -184,6 +187,8 @@ async def run(args):
             host.remote_pad.write(ZERO, 60)  # again: the seats' watchdog may have written until cleanup stopped it
             host.remote_pad.close()
         (args.state / "seats.json").unlink(missing_ok=True)
+        if host.game_audio:
+            host.game_audio.stop()
         if host.game_video:
             host.game_video.stop()
         if zc:

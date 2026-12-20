@@ -12,6 +12,7 @@ from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 import aioice.ice
 
 from lan import ca_pin, split_invite, tls_name, unb64
+from texts import T
 
 
 @dataclass(frozen=True)
@@ -32,40 +33,40 @@ async def pair(endpoint, invitation, device_name="TwinPort Client"):
     try:
         identity, pin, token = split_invite(invitation)
     except ValueError as error:
-        raise PairError("Collez l’invitation TwinPort copiée sur l’hôte.") from error
+        raise PairError(T("Collez l’invitation TwinPort copiée sur l’hôte.")) from error
     if identity != endpoint.id:
-        raise PairError("Cette invitation identifie un autre hôte.")
+        raise PairError(T("Cette invitation identifie un autre hôte."))
     async with ClientSession(timeout=ClientTimeout(total=5), trust_env=False) as client:
         async with client.get(f"http://{endpoint.address}:{endpoint.pair_port}/identity",
                               allow_redirects=False) as response:
             if response.status != 200:
-                raise PairError("L’identité publique de cet hôte est indisponible.")
+                raise PairError(T("L’identité publique de cet hôte est indisponible."))
             raw = bytearray()
             async for chunk in response.content.iter_chunked(1024):
                 raw.extend(chunk)
                 if len(raw) > 4096:
                     break
             if len(raw) > 4096 or not response.content.at_eof():
-                raise PairError("Réponse d’identité trop volumineuse.")
+                raise PairError(T("Réponse d’identité trop volumineuse."))
         try:
             ca = raw.decode("ascii")
             if not hmac.compare_digest(ca_pin(ca), pin):
                 raise ValueError("root mismatch")
             context = tls_context(Trust(ca, ""))
         except (ValueError, ssl.SSLError) as error:
-            raise PairError("L’empreinte de l’hôte ne correspond pas à l’invitation.") from error
+            raise PairError(T("L’empreinte de l’hôte ne correspond pas à l’invitation.")) from error
         async with client.post(endpoint.origin + "/pair/claim",
                                json={"invitation": token, "device": device_name}, allow_redirects=False,
                                ssl=context, server_hostname=tls_name(endpoint.id)) as response:
             if response.status != 200:
-                raise PairError("Invitation utilisée, expirée ou refusée. Copiez une invitation récente.")
+                raise PairError(T("Invitation utilisée, expirée ou refusée. Copiez une invitation récente."))
             verified = await response.json()
         try:
             if verified["host"] != endpoint.id or len(unb64(verified["device"], 60)) != 32:
                 raise ValueError("wrong identity")
             return Trust(ca, verified["device"])
         except (ValueError, KeyError, TypeError) as error:
-            raise PairError("Impossible de confirmer l’inscription de ce client.") from error
+            raise PairError(T("Impossible de confirmer l’inscription de ce client.")) from error
 
 
 def tls_context(trust):
@@ -141,6 +142,8 @@ async def play_session(ws, joined, read_pad, on_state, on_track, active, on_hud=
     peer.on("track", on_track)
     try:
         peer.addTransceiver("video", direction="recvonly")
+        if joined.get("audio"):  # a host before 0.9.0 refuses any section but the video
+            peer.addTransceiver("audio", direction="recvonly")
         await peer.setLocalDescription(await peer.createOffer())
         await ws.send_json({"type": "offer", "generation": generation, "sdp": peer.localDescription.sdp})
         heard = time.monotonic()

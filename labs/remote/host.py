@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import ssl
 import time
@@ -17,6 +18,7 @@ from aiohttp import WSCloseCode, WSMsgType, web
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCRtpSender, RTCSessionDescription
 import aioice.ice
 
+from game_audio import GameAudioTrack
 from game_video import GameVideo
 from video import SeatVideo
 
@@ -58,6 +60,7 @@ class Seat:
     ws: web.WebSocketResponse | None = None
     peer: RTCPeerConnection | None = None
     video: SeatVideo | None = None
+    audio: object = None
     reserve_until: float = 0.0
     sequence: int = -1
     lease: int = 0
@@ -86,8 +89,10 @@ class Seat:
     async def close_media(self):
         peer, self.peer = self.peer, None
         video, self.video = self.video, None
-        if video:
-            video.stop()
+        audio, self.audio = self.audio, None
+        for track in (video, audio):
+            if track:
+                track.stop()
         if peer:
             try:
                 # Measured in game: closing a live peer at host stop waited ~60 s (aiohttp's shutdown limit).
@@ -102,6 +107,7 @@ class Host:
     game_video = None
     remote_pad = None
     remote_hud = None
+    game_audio = None
 
     def __init__(self, code, name, port, network):
         self.code = code
@@ -239,7 +245,7 @@ class Host:
             if seat.ws is not ws:
                 return ws
             await ws.send_json({"type": "joined", "seat": seat.number, "generation": g, "lease": seat.lease,
-                                "resume": seat.token})
+                                "resume": seat.token, "audio": bool(self.game_audio and seat.number == 2)})
             LOG.info("P%s appairé, génération %s", seat.number, g)
             if self.remote_hud and seat.number == 2:
                 hud = asyncio.create_task(self.push_hud(ws, g))
@@ -370,19 +376,22 @@ class Host:
         seat.sequence = seq
         return True
 
-    @staticmethod
-    async def ack(ws, seat):
+    async def ack(self, ws, seat):
+        motors = self.remote_pad.motors() if self.remote_pad and seat.number == 2 and seat.active else None
         await ws.send_json({"type": "echo", "seq": seat.sequence, "count": seat.count, "active": seat.active,
-                            "lease": seat.lease, "video": seat.video_fresh(time_now()), **seat.pad})
+                            "lease": seat.lease, "video": seat.video_fresh(time_now()), "motors": motors or [0, 0],
+                            **seat.pad})
 
     async def answer(self, ws, seat, msg):
         if seat.ws is not ws:
             return
         sdp = msg.get("sdp")
-        if not isinstance(sdp, str) or len(sdp) > 12_000 or sdp.count("\nm=") != 1 or "\nm=video " not in sdp:
-            raise ValueError("one video section required")
-        peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         real = seat.number == 2 and self.game_video is not None
+        sections = sorted(re.findall(r"\nm=(\w+) ", sdp)) if isinstance(sdp, str) and len(sdp) <= 12_000 else None
+        sound = sections == ["audio", "video"] and real and self.game_audio is not None
+        if sections != ["video"] and not sound:
+            raise ValueError("one video section required, and the sound only where the host announced it")
+        peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         video = GameVideo(self.game_video) if real else SeatVideo(seat.number)
         mime = "video/h264" if real else "video/vp8"
         seat.peer, seat.video = peer, video
@@ -391,6 +400,9 @@ class Host:
         codecs = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType.lower() == mime]
         transceiver = peer.addTransceiver(video, direction="sendonly")
         transceiver.setCodecPreferences(codecs)
+        if sound:
+            seat.audio = GameAudioTrack(self.game_audio)
+            peer.addTransceiver(seat.audio, direction="sendonly")
         if real:
             # aiortc answers PLI/FIR only for frames it encodes itself; ours are already H.264.
             asked, picture_lost = [0.0], transceiver.sender._send_keyframe
