@@ -352,6 +352,21 @@ int main() {
     const Ref car{1, 0}, actor{2, 0}, teammate{3, 0};
     std::vector<CloneSlot> clones;
     expect(choose_vehicle_seat(car, true, {}, clones, actor, 100) == -1, "Empty vehicle should allow a driver.");
+    // Adapted from the guarded-wheel cases in 4PlayersCoop v2.1.0 (vyksav, 07e2114).
+    api.native_call_succeeded = [] { return 1; };
+    expect(can_reclaim_guarded_wheel(car, actor, car, actor, {}, clones, 100),
+           "Only the previous driver can reclaim its empty guarded wheel.");
+    expect(!can_reclaim_guarded_wheel(car, actor, car, teammate, {}, clones, 100) &&
+           !can_reclaim_guarded_wheel(car, actor, car, actor, {car, -1}, clones, 100),
+           "Honor both driver identity and an incoming protagonist.");
+    occupants[0] = teammate.lo;
+    expect(!can_reclaim_guarded_wheel(car, actor, car, actor, {}, clones, 100),
+           "An occupied guarded wheel cannot be reclaimed.");
+    occupants[0] = 0;
+    api.native_call_succeeded = [] { return 0; };
+    expect(!can_reclaim_guarded_wheel(car, actor, car, actor, {}, clones, 100),
+           "A failed seat observation cannot authorize a warp.");
+    api.native_call_succeeded = nullptr;
     occupants[0] = 4;
     expect(choose_vehicle_seat(car, true, {}, clones, actor, 100) == 0, "NPC driver should stay in place.");
     occupants[0] = teammate.lo;

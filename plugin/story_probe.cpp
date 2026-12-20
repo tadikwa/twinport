@@ -3653,6 +3653,18 @@ std::optional<int> choose_vehicle_seat(Ref vehicle, bool hasSeatFree,
     return free_passenger_seat(vehicle, hasSeatFree, playerApproach, clones, actor, now);
 }
 
+// 4PlayersCoop v2.1.0 (vyksav, 07e2114): the holder may reclaim its empty reserved wheel.
+bool can_reclaim_guarded_wheel(Ref vehicle, Ref actor, Ref guardVehicle, Ref guardDriver,
+                              const VehicleApproach& playerApproach,
+                              const std::vector<CloneSlot>& clones, std::uint64_t now) {
+    if (!same(vehicle, guardVehicle) || !same(actor, guardDriver) ||
+        seat_reserved(vehicle, kDriverSeat, playerApproach, clones, actor, now)) return false;
+    const Ref occupant = A::GET_PED_IN_VEHICLE_SEAT(vehicle, kDriverSeat);
+    const auto* api = shvi::api();
+    return SHVI_API_HAS(api, native_call_succeeded) && api->native_call_succeeded &&
+        api->native_call_succeeded() && !valid(occupant);
+}
+
 struct ProtectedDriver {
     Ref vehicle{};
     Ref driver{};
@@ -6796,16 +6808,21 @@ void run(void*) {
                     Ref vehicle = find_nearest_vehicle(cpos, kPassengerEntryRadius);
                     // 4PlayersCoop v2.0.2 (vyksav), adapted for TwinPort on 2026-12-18.
                     bool preferPassenger = false;
+                    bool reclaimWheel = false;
                     if (valid(playerVehicle) && A::DOES_ENTITY_EXIST(playerVehicle)) {
                         const Vec3 sharedPos = A::GET_ENTITY_COORDS(playerVehicle, true);
                         const Vec3 otherPos = valid(vehicle) && !same(vehicle, playerVehicle)
                             ? A::GET_ENTITY_COORDS(vehicle, true) : sharedPos;
                         const bool otherClose = valid(vehicle) && !same(vehicle, playerVehicle) &&
                             finite(otherPos) && dist_sq(cpos, otherPos) <= 3.0f * 3.0f;
-                        if (!otherClose && finite(sharedPos) && dist_sq(cpos, sharedPos) <= 10.0f * 10.0f &&
-                            free_passenger_seat(playerVehicle, hasSeatFree, playerApproach, clones, c.actor, tNow)) {
-                            vehicle = playerVehicle;
-                            preferPassenger = true;
+                        if (!otherClose && finite(sharedPos) && dist_sq(cpos, sharedPos) <= 10.0f * 10.0f) {
+                            reclaimWheel = can_reclaim_guarded_wheel(playerVehicle, c.actor, exclusiveVehicle,
+                                                                   exclusiveDriver, playerApproach, clones, tNow);
+                            if (reclaimWheel ||
+                                free_passenger_seat(playerVehicle, hasSeatFree, playerApproach, clones, c.actor, tNow)) {
+                                vehicle = playerVehicle;
+                                preferPassenger = true;
+                            }
                         }
                     }
 #ifdef TWINPORT_TEST_HOOKS
@@ -6827,9 +6844,14 @@ void run(void*) {
                                 }
                             }
                         }
-                        const auto seat = (allyHasWheel || preferPassenger)
-                            ? free_passenger_seat(vehicle, hasSeatFree, playerApproach, clones, c.actor, tNow)
-                            : choose_vehicle_seat(vehicle, hasSeatFree, playerApproach, clones, c.actor, tNow);
+                        // An occupied wheel wins over the earlier vacancy observation.
+                        reclaimWheel = !allyHasWheel && reclaimWheel &&
+                            can_reclaim_guarded_wheel(vehicle, c.actor, exclusiveVehicle, exclusiveDriver,
+                                                      playerApproach, clones, tNow);
+                        const auto seat = reclaimWheel ? std::optional<int>{kDriverSeat} :
+                            (allyHasWheel || preferPassenger)
+                                ? free_passenger_seat(vehicle, hasSeatFree, playerApproach, clones, c.actor, tNow)
+                                : choose_vehicle_seat(vehicle, hasSeatFree, playerApproach, clones, c.actor, tNow);
                         if (!seat) {
                             set_status("No free passenger seats");
                             continue;
@@ -6858,7 +6880,7 @@ void run(void*) {
                         }
                         // Players walk to their door and get in like player 1, driver or passenger. Disguised NPC
                         // clones are seated directly, so ambient AI never yanks them out or loops the entry.
-                        if (c.usesNpcAppearance || !hasEnterVeh) {
+                        if (reclaimWheel || c.usesNpcAppearance || !hasEnterVeh) {
                             A::SET_PED_INTO_VEHICLE(c.actor, vehicle, *seat);
                             if (dispatched()) {
                                 c.assignedVeh = vehicle;
