@@ -16,6 +16,14 @@
 
 > **Works with VODKA 0.8.1, its latest version.** TwinPort is still in its alpha phase: it follows VODKA closely with small, regular releases, and things can break. Always use the latest release, the one on this page. What does not work yet is listed under [Known limitations](#known-limitations).
 
+## New in 0.9.0: Drive Together
+
+- **Drive together**: players 2 to 4 aim and shoot at the wheel, turn the shared camera themselves and feel the car in their own controller.
+- **Remote Play with sound and vibration**: your friend hears the game and feels it on their own PC (same local network).
+- **Smoother split screen**: about 10 % more images per second standing still and 4 % walking, and the slowest 1 % of images come 11 % faster (measured on one PC: RTX 5070 Ti, 4K, ray tracing; NVIDIA cards with Reflex only).
+
+Everything else, fixes included: [changelog](CHANGELOG.md). What does not work yet: [known limitations](#known-limitations).
+
 ## Remote Play
 
 **One game, two PCs.** You run GTA VI. Your friend joins as player 2 from their own PC, with **their own full-screen view, the game's sound and their own controller**, vibration included (new in 0.9.0). They need no GTA VI, no VODKA and no TwinPort: only the small [Remote client](https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-Remote-Client-0.9.0-win64.zip), with nothing to install.
@@ -119,7 +127,7 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 
 | | |
 |--|--|
-| 0.9.0 from its release ZIP: split screen, shared camera, four players, Solo | Automated, on VODKA 0.8.1 |
+| 0.9.0 from its release ZIP: split screen, shared camera, four players, Solo, Remote on one PC | Automated, on VODKA 0.8.1 |
 | Physical controllers | Played by the author on 0.7.0, 0.8.0 Alpha 1 and the Beta 3 candidate; not yet on 0.9.0 |
 | Remote Play | Automated, host and client on one PC; not between two PCs |
 | Real ammo | Automated, four weapons of player 2: 146 shots, 146 rounds; not every weapon |

@@ -36,6 +36,7 @@ Known limitations
 - A third player in a two-seat car shows through the bodywork.
 - Those of Beta 6 otherwise: left and right in the sound follow player 2's camera in split screen, some flicker of the scenery can remain, nearby pedestrians can still switch to simplified geometry, and split screen still draws the world twice (about 14 images per second for each player on the test PC in 4K with ray tracing).
 - Tested with virtual controllers; not yet with physical ones. Remote tested on one PC only, same local network only, with the sound and the vibration read back by the test tools, not yet on a friend's PC.
+- Remote Play: if the host PC freezes for more than a quarter of a second, the friend's controller is put at rest for an instant, on purpose.
 
 Many of the vehicle changes come from [4PlayersCoop](https://github.com/vyksav/4PlayersCoop) 2.1.0 by vyksav, adapted to TwinPort.
 

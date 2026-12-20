@@ -16,6 +16,14 @@
 
 > **Compatible avec VODKA 0.8.1, sa dernière version.** TwinPort est encore en phase alpha : il suit VODKA de près, par petites versions régulières, et tout n'est pas solide. Prenez toujours la dernière version, celle de cette page. Ce qui ne marche pas encore est dans les [limites connues](#limites-connues).
 
+## Nouveau dans la 0.9.0 : « Drive Together »
+
+- **Conduire ensemble** : les joueurs 2 à 4 visent et tirent au volant, tournent eux-mêmes la caméra partagée et sentent la voiture dans leur propre manette.
+- **Remote avec le son et les vibrations** : votre ami entend le jeu et le ressent, sur son propre PC (même réseau local).
+- **Écran partagé plus fluide** : environ 10 % d'images par seconde en plus à l'arrêt et 4 % à pied, et le 1 % d'images les plus lentes arrive 11 % plus vite (mesuré sur un seul PC : RTX 5070 Ti, 4K, ray tracing ; cartes NVIDIA avec Reflex seulement).
+
+Tout le reste, corrections comprises : [changelog, en anglais](CHANGELOG.md). Ce qui ne marche pas encore : [limites connues](#limites-connues).
+
 ## Jouer à distance (Remote)
 
 **Un seul jeu, deux PC.** Vous lancez GTA VI. Votre ami rejoint la partie en joueur 2 depuis son PC, avec **sa propre vue en plein écran, le son du jeu et sa propre manette**, vibrations comprises (nouveau dans la 0.9.0). Il n'a besoin ni de GTA VI, ni de VODKA, ni de TwinPort : seulement du petit [client Remote](https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-Remote-Client-0.9.0-win64.zip), sans rien installer.
@@ -119,7 +127,7 @@ Un problème ? Outils > **Messages et erreurs**, **Ouvrir le journal TwinPort** 
 
 | | |
 |--|--|
-| 0.9.0 depuis le ZIP publié : écran partagé, caméra partagée, quatre joueurs, Solo | Automatique, sur VODKA 0.8.1 |
+| 0.9.0 depuis le ZIP publié : écran partagé, caméra partagée, quatre joueurs, Solo, Remote sur un même PC | Automatique, sur VODKA 0.8.1 |
 | Manettes physiques | Jouées par l'auteur sur la 0.7.0, la 0.8.0 Alpha 1 et le candidat Beta 3 ; pas encore sur la 0.9.0 |
 | Remote | Automatique, hôte et client sur un même PC ; pas entre deux PC |
 | Munitions réelles | Automatique, quatre armes du joueur 2 : 146 tirs, 146 balles ; pas toutes les armes |

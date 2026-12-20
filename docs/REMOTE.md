@@ -60,6 +60,7 @@ If the connection drops, the client tries again by itself for 2 minutes and play
 - **One remote player**, always player 2, with an Xbox (XInput) controller.
 - 1280x720 picture. The game draws two views, so expect split-screen speed: about 13 to 16 images per second in 4K with ray tracing on the test PC (RTX 5070 Ti). Lower the resolution or turn ray tracing off on the host to go faster.
 - The controller is read only while the client's window is in front.
+- If the host PC freezes for more than a quarter of a second, the friend's controller is put at rest for an instant, on purpose.
 
 ## If it does not work
 
