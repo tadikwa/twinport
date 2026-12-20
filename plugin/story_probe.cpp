@@ -5789,11 +5789,22 @@ void run(void*) {
                     if (hasStand) A::TASK_STAND_STILL(confirmed, -1);
                     arm_clone(slot, hasGiveWpnCol);
                     clones.push_back(slot);
-                    char logBuf[128];
+                    char logBuf[224];
                     std::snprintf(logBuf, sizeof(logBuf), "story_probe: clone %zu READY (device=%s)",
                                   slot.slotId + 1, device_name(legacyDemo
                                       ? demo_device(slot.slotId, g_demoTarget, primaryPad, clones) : slot.device, winmmPads));
                     api->log(logBuf);
+                    // Joining inside a shop or a home: which interior and room each one is in.
+                    static const bool hasInterior = has("GET_INTERIOR_FROM_ENTITY") && has("GET_ROOM_KEY_FROM_ENTITY");
+                    if (hasInterior) {
+                        const Vec3 p1 = A::GET_ENTITY_COORDS(player, true), p2 = A::GET_ENTITY_COORDS(confirmed, true);
+                        std::snprintf(logBuf, sizeof(logBuf),
+                                      "story_probe: clone %zu interior %d room %08x at %.1f,%.1f,%.1f, player interior %d room %08x at %.1f,%.1f,%.1f",
+                                      slot.slotId + 1, A::GET_INTERIOR_FROM_ENTITY(confirmed), A::GET_ROOM_KEY_FROM_ENTITY(confirmed),
+                                      p2.x, p2.y, p2.z, A::GET_INTERIOR_FROM_ENTITY(player), A::GET_ROOM_KEY_FROM_ENTITY(player),
+                                      p1.x, p1.y, p1.z);
+                        api->log(logBuf);
+                    }
                     update_hud_ready(clones, coopCam.renderConfirmed, winmmPads);
                 }
                 it = pendingSpawns.erase(it);
