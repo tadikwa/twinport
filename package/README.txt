@@ -68,9 +68,11 @@ TwinPort Remote (experimental): player 2 on another PC
 - You: Options > Co-op - Remote, Play, then Play in VODKA. When TwinPort
   says "TwinPort Remote ready": Options > Copy the Remote invitation
   (valid 3 minutes, once per PC). Send it privately.
-- Your friend: opens the client, clicks Rejoindre (join), pastes the
+- Your friend: opens the client, clicks Join, pastes the
   invitation, then presses START once your game is on screen.
-- No sound in the client: use a voice call. Tested on one PC only.
+- They hear the game (M or the sound button mutes it) and feel the
+  vibration in their controller. Use a headset if you also talk: the
+  client plays the same sound as your PC. Tested on one PC only.
 - Guide: https://github.com/tadikwa/twinport/blob/v0.9.0/docs/REMOTE.md
 
 Controllers
@@ -113,7 +115,8 @@ At the wheel (players 2 to 4)
   RT, LT           accelerate, brake and reverse
   LB held          aim with the right stick, RB fires, X changes weapon
   RB alone         handbrake
-  Right stick      turn the shared camera (Smart and Aerial cameras)
+  Right stick      turn the shared camera (Smart and Aerial cameras), or
+                   player 2's own view in split screen
   R3               look behind
   The driver's own controller vibrates with the car.
 

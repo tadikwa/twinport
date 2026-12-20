@@ -18,7 +18,7 @@
 
 ## Remote Play
 
-**One game, two PCs.** You run GTA VI. Your friend joins as player 2 from their own PC, with **their own full-screen view and their own controller**. They need no GTA VI, no VODKA and no TwinPort: only the small [Remote client](https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-Remote-Client-0.9.0-win64.zip), with nothing to install.
+**One game, two PCs.** You run GTA VI. Your friend joins as player 2 from their own PC, with **their own full-screen view, the game's sound and their own controller**, vibration included (new in 0.9.0). They need no GTA VI, no VODKA and no TwinPort: only the small [Remote client](https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-Remote-Client-0.9.0-win64.zip), with nothing to install.
 
 | On your PC: choose Remote, copy the invitation | On your friend's PC: the game appears by itself |
 |--|--|
@@ -27,10 +27,10 @@
 | | Host | Friend |
 |--|--|--|
 | 1 | In TwinPort: **Options > Co-op - Remote (experimental)**, **Play**, then **Play** in VODKA | Extract the Remote client ZIP, open `TwinPortClient.exe`, plug in an Xbox controller |
-| 2 | When TwinPort shows `TwinPort Remote ready`: **Options > Copy the Remote invitation**, and send it privately (valid 3 minutes, first time only) | Click **Rejoindre** (join), paste the invitation, click the big **Rejoindre** button |
+| 2 | When TwinPort shows `TwinPort Remote ready`: **Options > Copy the Remote invitation**, and send it privately (valid 3 minutes, first time only) | Click **Join**, paste the invitation, click the big **Join** button |
 | 3 | Load your game | Press **START** on the controller |
 
-> **Remote Play is experimental.** Both PCs must be on the **same local network**: not over the Internet, not through a VPN yet. No sound in the client (use a voice call), one remote player, 1280x720 picture, client window in French. We tested it with host and client on one PC, **not yet between two PCs**.
+> **Remote Play is experimental.** Both PCs must be on the **same local network**: not over the Internet, not through a VPN yet. One remote player, 1280x720 picture. We tested it with host and client on one PC, **not yet between two PCs**.
 
 **[Full Remote guide: requirements, pictures of each step, troubleshooting and security](docs/REMOTE.md)**
 
@@ -55,7 +55,7 @@
 - **Own weapons**: real ammo for players 2 to 4, or unlimited, and a weapon wheel for player 2 in split screen.
 - **Aim that fits you**: automatic, assisted or free for players 2 to 4.
 - **Look after each other**: health, down and revive, one press to regroup the team, friendly fire off by default.
-- **Vehicles**: drive together, as driver or passenger. **New in 0.9.0**: whoever drives can aim and shoot, turn the shared camera with their own stick, and feel the car in their own controller.
+- **Vehicles**: drive together, as driver or passenger. **New in 0.9.0**: whoever drives can aim and shoot, turn the shared camera with their own stick, and feel the car in their own controller. In split screen, player 2's view stands further back in a vehicle and turns with it.
 - **Cameras** for the shared screen: classic, Smart or Aerial.
 - **Controller manager**: see every controller live, assign it to a player, test vibration. Xbox, DualShock 4 and DualSense.
 - **Eight languages**: English, French, Spanish, German, Italian, Brazilian Portuguese, Russian and Simplified Chinese (TwinPort and its in-game menu).
@@ -102,10 +102,10 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 
 ## Known limitations
 
-- **Remote Play**: experimental, same local network only, no sound, one remote player. [Details](docs/REMOTE.md#current-limits).
+- **Remote Play**: experimental, same local network only, one remote player. [Details](docs/REMOTE.md#current-limits).
 - **Speed**: split screen and Remote draw the world twice. See the table above.
 - **Video memory**: about 11.5 GB for the game in split screen on the test PC, in the same scene, plus what Windows uses.
-- **Sound in split screen**: left and right follow player 2's camera, so player 1 can hear sounds from the wrong side.
+- **Sound in split screen**: left and right follow player 2's camera, so player 1 can hear sounds from the wrong side. The Remote client plays the same sound as the host.
 - **Picture in split screen**: some scenery flicker can remain, and nearby pedestrians can switch to simplified geometry. Some game prompts show in player 2's half.
 - **Startup**: VODKA sometimes stops a few seconds after Play with `0x80000003`, in Solo too. Click **Play** again.
 - **Controllers**: Switch Pro and older DirectInput pads do not work in Co-op yet. DualShock 4 was tested with virtual pads only; no DualSense was tested. Remote needs an Xbox (XInput) controller.

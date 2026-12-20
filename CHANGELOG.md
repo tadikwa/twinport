@@ -2,13 +2,21 @@
 
 ## 0.9.0 "Drive Together"
 
-Still on **VODKA 0.8.1**, its latest version. `vodka-coop.exe` (build ID `0.9.0+vodka.0.8.1`), the plugin and TwinPort.exe change; `shvi_core.dll` is the Beta 5 file, the Remote client the Beta 3 file, the NativeDB table the Alpha 1 file. From now on TwinPort uses plain version numbers: no more "0.8.0 Beta n".
+Still on **VODKA 0.8.1**, its latest version. `vodka-coop.exe` (build ID `0.9.0+vodka.0.8.1`), the plugin and TwinPort.exe change. The Remote client and host change too. `shvi_core.dll` is the Beta 5 file, the NativeDB table the Alpha 1 file. From now on TwinPort uses plain version numbers: no more "0.8.0 Beta n".
 
 New at the wheel, for players 2 to 4
 
 - **Aim and shoot while driving.** Hold LB and aim with the right stick, RB fires, X changes weapon; RB alone stays the handbrake. A driver with empty hands draws a gun. With real ammo, every round leaves their reserve.
 - **The driver turns the shared camera** with their own right stick and looks behind with R3, with the Smart and Aerial cameras.
 - **The driver feels the car**: engine, impacts and gunfire reach the controller of whoever holds the wheel, instead of player 1's only.
+- In split screen, **player 2's view stands further back in a vehicle**, turns with it, comes back behind it on the move, and looks behind with R3.
+
+New in Remote Play (same local network)
+
+- **The game's sound** reaches the friend's PC. Only the game is captured, nothing else that plays on the host. **M** or the sound button mutes it.
+- **Vibration** reaches the friend's Xbox controller: engine, impacts and gunfire. It stops by itself if the connection drops.
+- The client's window is **in English**, or in French when Windows is in French.
+- A Beta 6 client still joins a 0.9.0 host, and the reverse, with the picture only: both need 0.9.0 for sound and vibration.
 
 Fixed
 
@@ -21,7 +29,7 @@ Known limitations
 
 - A third player in a two-seat car shows through the bodywork.
 - Those of Beta 6 otherwise: left and right in the sound follow player 2's camera in split screen, some flicker of the scenery can remain, nearby pedestrians can still switch to simplified geometry, and split screen draws the world twice (about 13 images per second for each player on the test PC in 4K with ray tracing and rain).
-- Tested with virtual controllers; not yet with physical ones. Remote tested on one PC only, same local network only.
+- Tested with virtual controllers; not yet with physical ones. Remote tested on one PC only, same local network only, with the sound and the vibration read back by the test tools, not yet on a friend's PC.
 
 Many of the vehicle changes come from [4PlayersCoop](https://github.com/vyksav/4PlayersCoop) 2.1.0 by vyksav, adapted to TwinPort.
 

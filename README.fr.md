@@ -18,7 +18,7 @@
 
 ## Jouer à distance (Remote)
 
-**Un seul jeu, deux PC.** Vous lancez GTA VI. Votre ami rejoint la partie en joueur 2 depuis son PC, avec **sa propre vue en plein écran et sa propre manette**. Il n'a besoin ni de GTA VI, ni de VODKA, ni de TwinPort : seulement du petit [client Remote](https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-Remote-Client-0.9.0-win64.zip), sans rien installer.
+**Un seul jeu, deux PC.** Vous lancez GTA VI. Votre ami rejoint la partie en joueur 2 depuis son PC, avec **sa propre vue en plein écran, le son du jeu et sa propre manette**, vibrations comprises (nouveau dans la 0.9.0). Il n'a besoin ni de GTA VI, ni de VODKA, ni de TwinPort : seulement du petit [client Remote](https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-Remote-Client-0.9.0-win64.zip), sans rien installer.
 
 | Sur votre PC : choisissez Remote, copiez l'invitation | Sur le PC de votre ami : la partie apparaît toute seule |
 |--|--|
@@ -30,7 +30,7 @@
 | 2 | Quand TwinPort affiche `TwinPort Remote prêt` : **Options > Copier l'invitation Remote**, puis l'envoyer en privé (valable 3 minutes, la première fois seulement) | Cliquer sur **Rejoindre**, coller l'invitation, puis le grand bouton **Rejoindre** |
 | 3 | Charger la partie | Appuyer sur **START** |
 
-> **Remote est expérimental.** Les deux PC doivent être sur le **même réseau local** : pas encore par Internet ni par VPN. Pas de son dans le client (utilisez un appel vocal), un seul joueur distant, image en 1280x720, fenêtre du client en français. Nous l'avons essayé avec l'hôte et le client sur un même PC, **pas encore entre deux PC**.
+> **Remote est expérimental.** Les deux PC doivent être sur le **même réseau local** : pas encore par Internet ni par VPN. Un seul joueur distant, image en 1280x720. Nous l'avons essayé avec l'hôte et le client sur un même PC, **pas encore entre deux PC**.
 
 **[Guide complet de Remote, en anglais : matériel, captures de chaque étape, dépannage et sécurité](docs/REMOTE.md)**
 
@@ -55,7 +55,7 @@
 - **Ses armes** : munitions réelles pour les joueurs 2 à 4, ou illimitées, et une roue des armes pour le joueur 2 en écran partagé.
 - **Une visée à sa main** : automatique, assistée ou libre pour les joueurs 2 à 4.
 - **Entraide** : santé, joueur à terre et réanimation, regroupement de l'équipe en un bouton, tir ami coupé par défaut.
-- **Véhicules** : roulez ensemble, au volant ou en passager. **Nouveau dans la 0.9.0** : celui qui conduit peut viser et tirer, tourner la caméra partagée avec son propre stick, et sentir la voiture dans sa manette.
+- **Véhicules** : roulez ensemble, au volant ou en passager. **Nouveau dans la 0.9.0** : celui qui conduit peut viser et tirer, tourner la caméra partagée avec son propre stick, et sentir la voiture dans sa manette. En écran partagé, la vue du joueur 2 prend du recul en véhicule et tourne avec lui.
 - **Caméras** pour l'écran commun : classique, intelligente ou aérienne.
 - **Gestion des manettes** : voir chaque manette en direct, l'attribuer à un joueur, tester les vibrations. Xbox, DualShock 4 et DualSense.
 - **Huit langues** : anglais, français, espagnol, allemand, italien, portugais du Brésil, russe et chinois simplifié (TwinPort et son menu en jeu).
@@ -102,10 +102,10 @@ Un problème ? Outils > **Messages et erreurs**, **Ouvrir le journal TwinPort** 
 
 ## Limites connues
 
-- **Remote** : expérimental, même réseau local seulement, sans son, un seul joueur distant. [Détails (en anglais)](docs/REMOTE.md#current-limits).
+- **Remote** : expérimental, même réseau local seulement, un seul joueur distant. [Détails (en anglais)](docs/REMOTE.md#current-limits).
 - **Vitesse** : l'écran partagé et Remote dessinent le monde deux fois. Voir le tableau plus haut.
 - **Mémoire vidéo** : environ 11,5 Go pour le jeu en écran partagé sur le PC de test, dans la même scène, plus ce que prend Windows.
-- **Son en écran partagé** : la gauche et la droite suivent la caméra du joueur 2, donc le joueur 1 peut entendre un son du mauvais côté.
+- **Son en écran partagé** : la gauche et la droite suivent la caméra du joueur 2, donc le joueur 1 peut entendre un son du mauvais côté. Le client Remote joue le même son que l'hôte.
 - **Image en écran partagé** : le décor peut encore scintiller un peu, et des passants proches peuvent passer en version simplifiée. Certaines indications du jeu s'affichent dans la moitié du joueur 2.
 - **Démarrage** : VODKA s'arrête parfois quelques secondes après Jouer avec `0x80000003`, en Solo aussi. Cliquez de nouveau sur **Jouer**.
 - **Manettes** : les manettes Switch Pro et les anciennes manettes DirectInput ne marchent pas encore en Coop. La DualShock 4 n'a été essayée qu'avec des manettes virtuelles ; la DualSense n'a pas été essayée. Remote demande une manette Xbox (XInput).

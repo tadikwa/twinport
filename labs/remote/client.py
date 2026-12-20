@@ -590,7 +590,8 @@ class Window:
     def stop(self):
         self.stopped.set()
         self.exit_fullscreen()
-        self.hint.configure(text=T("Déconnexion…"))
+        if self.worker and self.worker.is_alive():
+            self.hint.configure(text=T("Déconnexion…"))
 
     def exit(self):
         self.stop()

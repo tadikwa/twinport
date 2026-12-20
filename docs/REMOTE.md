@@ -1,6 +1,6 @@
 # TwinPort Remote: two friends, two PCs
 
-One of you runs the game. The other joins as player 2 from another PC, with their own picture and their own controller. The friend who joins needs **neither GTA VI, nor VODKA, nor TwinPort**: only the small Remote client.
+One of you runs the game. The other joins as player 2 from another PC, with their own picture, the game's sound and their own controller. The friend who joins needs **neither GTA VI, nor VODKA, nor TwinPort**: only the small Remote client.
 
 **Experimental.** It was tested on one PC, host and client side by side (automated runs), not yet between two PCs. Both PCs must be on the **same local network**: playing over the Internet, even through a VPN, does not work yet.
 
@@ -28,28 +28,25 @@ Everything the client needs (Python, the video decoder, encryption) is inside th
 
 ## Friend: join with a controller
 
-The client's window is in French for now; the translations are below.
+The client's window is in English, or in French when Windows is in French.
 
 1. Download and extract the [Remote client ZIP](https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-Remote-Client-0.9.0-win64.zip), then open `TwinPortClient.exe`. It is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
-2. Plug in your controller. The host's game appears by itself: **Partie trouvée** (game found).
+2. Plug in your controller. The host's game appears by itself: **Game found**.
 
    <img src="../assets/screenshots/remote-client-home.png" alt="Remote client, home page: a game was found on the network" width="560">
 
-3. First time only: click **Rejoindre** (join), paste the invitation in the first box, leave the address empty, click the big **Rejoindre** button.
+3. First time only: click **Join**, paste the invitation in the first box, leave the address empty, click the big **Join** button.
 
    <img src="../assets/screenshots/remote-client-join.png" alt="Remote client, join page: invitation and optional address" width="560">
 
-   Next times, **Jouer** (play) or **A** on the controller is enough.
-4. Once the host's game is on screen, press **START** on your controller. You are player 2, with your own view.
+   Next times, **Play** or **A** on the controller is enough.
+4. Once the host's game is on screen, press **START** on your controller. You are player 2, with your own view, the game's sound and the vibration of your character in your controller.
 
-| In the client | Meaning |
+| In the client | What it does |
 |--|--|
-| Jouer / Rejoindre / Déconnexion | Play / Join / Leave |
-| Invitation reçue de l'hôte | The invitation the host copied |
-| Adresse de l'hôte | The host's address, only if the game is not found |
-| Paramètres avancés | Settings: host, picture rate, controller |
-| Manette prête · A pour jouer | Controller ready, A to play |
 | **F11** / **Esc** | Full screen / back |
+| **M**, or the sound button in the bar | Mute or unmute the game |
+| **Advanced settings** | Host, picture rate, sound and controller state |
 
 <img src="../assets/screenshots/remote-client-settings.png" alt="Remote client, settings page: host, video and controller state" width="560">
 
@@ -58,20 +55,21 @@ If the connection drops, the client tries again by itself for 2 minutes and play
 ## Current limits
 
 - **Same local network only.** The host listens on its local address and refuses other networks. The address box mentions a VPN, but the host does not answer there yet. Never open ports on your router for this.
-- **No sound** in the client: use a voice call.
+- **The sound is the host's sound**: what the host hears, with the same left and right. Only the game is captured, not your voice call or your music. If you play in the same room, mute the client.
+- Sound and vibration need version 0.9.0 on both sides. With a Beta 6 client or host, you get the picture only.
 - **One remote player**, always player 2, with an Xbox (XInput) controller.
 - 1280x720 picture. The game draws two views, so expect split-screen speed: about 13 to 16 images per second in 4K with ray tracing on the test PC (RTX 5070 Ti). Lower the resolution or turn ray tracing off on the host to go faster.
 - The controller is read only while the client's window is in front.
-- The client's window is in French only.
 
 ## If it does not work
 
 | You see | Try |
 |--|--|
-| *Recherche d'une partie sur le réseau…* (no game found) | Check that the host shows `TwinPort Remote ready`, that both PCs use the same router (not a guest Wi-Fi) and that Windows calls the network **Private**. Then try **Rejoindre** with the host's local IPv4 address (`192.168.…`, shown by `ipconfig`) and a new invitation |
+| *Looking for a game on the network…* | Check that the host shows `TwinPort Remote ready`, that both PCs use the same router (not a guest Wi-Fi) and that Windows calls the network **Private**. Then try **Join** with the host's local IPv4 address (`192.168.…`, shown by `ipconfig`) and a new invitation |
 | The invitation is refused | It is older than 3 minutes or already used: copy a new one |
-| *Hôte inaccessible* (host unreachable) | The host's firewall: allow `TwinPortClient.exe` on private networks. Ports: TCP 8776 and 8777, and UDP for the picture |
+| *Host unreachable* | The host's firewall: allow `TwinPortClient.exe` on private networks. Ports: TCP 8776 and 8777, and UDP for the picture |
 | `already uses port 8776` on the host | Another program or an old host holds the port: TwinPort names it; close it, then Play |
+| Picture but no sound | Press **M**, check the client in the Windows volume mixer, and that both sides are 0.9.0. The host needs Windows 10 version 2004 or later for the sound |
 | Connected, but the controller does nothing | Click the client's window, then press START |
 | Start again from zero on the friend's PC | Delete `%LOCALAPPDATA%\TwinPort Labs`, then use a new invitation |
 
