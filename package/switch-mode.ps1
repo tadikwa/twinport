@@ -66,6 +66,11 @@ Invoke-WithInstallLock $target {
             Write-Output "$Mode mode already selected in the open VODKA launcher."
             return
         }
+        # The co-op runner sits in TwinPort\payload, away from VODKA's SDL3.dll: without it the runner
+        # reads XInput pads only (no Switch Pro, no 8BitDo outside X-input mode). It reads LARP_SDL_PATH.
+        if (!$env:LARP_SDL_PATH -and (Test-Path -LiteralPath (Join-Path $reference 'SDL3.dll') -PathType Leaf)) {
+            $env:LARP_SDL_PATH = $reference
+        }
         try {
             Start-Process -FilePath $launcher -WorkingDirectory $reference
         } catch {
