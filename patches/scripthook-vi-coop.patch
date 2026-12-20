@@ -3410,8 +3410,51 @@ index 0000000..9010261
 +    nextTickUs = nowUs + 15000;
 +    return true;
 +}
+diff --git a/src/games/gta6/gta6_mode.h b/src/games/gta6/gta6_mode.h
+index f4f9eca..6f47f34 100644
+--- a/src/games/gta6/gta6_mode.h
++++ b/src/games/gta6/gta6_mode.h
+@@ -55,16 +55,25 @@ constexpr GameMode ClassifyMode(bool haveObject, std::uint32_t current, std::uin
+ // thread seen never called again, so a gate pinned for good ticked exactly once.
+ // The pin therefore moves to another thread once its own has been quiet for
+ // repinAfter microseconds.
++// A call inside a ped removal context may tick on any thread, and while such calls keep
++// coming no other does: outside it, natives that end a ped's tasks race with the game's
++// own update of that ped (TwinPort issue 1).
+ class TickGate {
+ public:
+     explicit TickGate(std::uint64_t minSpacingUs, std::uint64_t repinAfterUs = 250000)
+         : spacing_(minSpacingUs), repin_(repinAfterUs) {}
+-    bool Allow(std::uint32_t threadId, std::uint64_t nowUs) {
++    bool Allow(std::uint32_t threadId, std::uint64_t nowUs, bool context = false) {
++        if (context) {
++            hadContext_ = true;
++            contextAt_ = nowUs;
++        } else if (hadContext_ && nowUs - contextAt_ < repin_) {
++            return false;
++        }
+         if (!pinned_) {
+             pinned_ = true;
+             thread_ = threadId;
+         } else if (threadId != thread_) {
+-            if (nowUs - last_ < repin_) return false;
++            if (nowUs - last_ < (context ? spacing_ : repin_)) return false;
+             thread_ = threadId;  // the pinned thread went quiet: follow the scripts
+             ++repins_;
+         } else if (nowUs - last_ < spacing_) {
+@@ -81,8 +90,10 @@ private:
+     std::uint64_t repin_;
+     std::uint64_t repins_ = 0;
+     std::uint64_t last_ = 0;
++    std::uint64_t contextAt_ = 0;
+     std::uint32_t thread_ = 0;
+     bool pinned_ = false;
++    bool hadContext_ = false;
+ };
+ 
+ }  // namespace shvi::gta6
 diff --git a/src/games/gta6/gta6_profile.cpp b/src/games/gta6/gta6_profile.cpp
-index 46a16dc..3ed8a91 100644
+index 46a16dc..ab06569 100644
 --- a/src/games/gta6/gta6_profile.cpp
 +++ b/src/games/gta6/gta6_profile.cpp
 @@ -37,11 +37,16 @@
@@ -3489,7 +3532,7 @@ index 46a16dc..3ed8a91 100644
 +                           ((g_wantStoryTick.load(std::memory_order_relaxed) &&
 +                             g_wantStoryTick.exchange(false, std::memory_order_relaxed)) ||
 +                            nowUs < g_wantStoryUntilUs.load(std::memory_order_relaxed));
-+    if (!g_vi.gate.Allow(GetCurrentThreadId(), nowUs) && !storyTick && !CoopRemovalTick(nowUs)) return;
++    if (!g_vi.gate.Allow(GetCurrentThreadId(), nowUs, CoopHasPedRemovalContext()) && !storyTick && !CoopRemovalTick(nowUs)) return;
      std::uint64_t n = ticks.fetch_add(1, std::memory_order_relaxed);
      if (n == 0) SHVI_LOG("gta6: first tick (after script_call, thread %lu)", GetCurrentThreadId());
      // T1.4 runtime check: script_call rate per tick (async continuations resume through it).
@@ -3623,7 +3666,7 @@ index c335b54..86c2721 100644
      }
      int rc = Run(mode);
 diff --git a/tests/tests.cpp b/tests/tests.cpp
-index 7e60e61..3e95ef2 100644
+index 7e60e61..e6147d2 100644
 --- a/tests/tests.cpp
 +++ b/tests/tests.cpp
 @@ -17,6 +17,7 @@
@@ -3665,3 +3708,21 @@ index 7e60e61..3e95ef2 100644
      {
          shvi_api old{};
          old.size = offsetof(shvi_api, script_function_call);  // a 1.5 host
+@@ -522,6 +538,17 @@ TEST(gta6_tick_gate_once_per_frame_on_one_thread) {
+     CHECK(g.Allow(9, 320000));
+ }
+ 
++TEST(gta6_tick_gate_prefers_the_ped_removal_context) {
++    gta6::TickGate g(4000);
++    CHECK(g.Allow(7, 0));                  // no context seen yet: as before
++    CHECK(g.Allow(9, 16000, true));        // the context, on another thread: no wait
++    CHECK(!g.Allow(7, 18000, true));       // the spacing still holds
++    CHECK(!g.Allow(9, 32000));             // the same thread outside the context
++    CHECK(g.Allow(7, 33000, true));
++    CHECK(!g.Allow(7, 280000));            // 247 ms without a context: not long enough
++    CHECK(g.Allow(7, 284000));             // loading or title screen: as before
++}
++
+ // ------------------------------------------------------------------ SDK UI: menu model, layout, input, GTA V backend
+ namespace uit {
+ bool g_flag = false;

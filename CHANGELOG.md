@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.1
+
+A fix release, still on **VODKA 0.8.1**. `vodka-coop.exe` (build ID `0.9.1+vodka.0.8.1`), `shvi_core.dll` and TwinPort.exe change. The plugin, the Remote client and the NativeDB table are those of 0.9.0.
+
+Fixed
+
+- **The game no longer freezes and closes after players 2 to 4 get in and out of vehicles.** TwinPort's per-image work could end a character's task while another game thread was ending it too: the same memory was freed twice, a lock stayed held, the game froze for 20 seconds and stopped. TwinPort now does that work at the moment of the game's image where it cannot happen. Reported in issue 1.
+- **Left and right split screen fills a 32:9 screen.** With VODKA's Ultrawide, or with the resolution VODKA picks by default on a 5120x1440 screen, the two views came out too wide, with black bars. For that mode TwinPort now asks VODKA for two whole 16:9 views: 2560x1440 each on a 5120x1440 screen, 3840x2160 each on 7680x2160. Your VODKA settings are not changed; Ultrawide is only left out of these runs.
+- **Each player keeps their own image history at any resolution.** When the game's picture was not 16:9, the two views shared the textures that carry the previous images, which adds flicker and ghosting.
+- **The minimap and the interface no longer blink in split screen**: each half shows its own player's interface at every image.
+- **Frame Generation is off while the screen is split**, and comes back when it is not. It worked from one player's camera and motion only, while the screen showed both players.
+
+Known limitations
+
+- Top and bottom split screen on a screen wider than 16:9: other players' name tags can sit slightly off.
+- Those of 0.9.0 otherwise.
+
 ## 0.9.0 "Drive Together"
 
 Still on **VODKA 0.8.1**, its latest version. `vodka-coop.exe` (build ID `0.9.0+vodka.0.8.1`), `shvi_core.dll`, the plugin, TwinPort.exe and the Remote client and host change. The NativeDB table is the Alpha 1 file. From now on TwinPort uses plain version numbers: no more "0.8.0 Beta n".

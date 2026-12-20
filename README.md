@@ -7,14 +7,20 @@
 <p align="center"><b>Only one PC runs the game.</b> Free, open-source co-op mod for GTA VI on <a href="https://github.com/skuza-oss/vodka">VODKA</a> 0.8.1.</p>
 
 <p align="center">
-  <a href="https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-0.9.0-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.9.0 (Windows x64, 65.6 MB)" width="400"></a>
+  <a href="https://github.com/tadikwa/twinport/releases/download/v0.9.1/TwinPort-0.9.1-win64.zip"><img src="assets/download.svg" alt="Download TwinPort 0.9.1 (Windows x64, 65.6 MB)" width="400"></a>
   <a href="https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-Remote-Client-0.9.0-win64.zip"><img src="assets/download-remote.svg" alt="Download the Remote client for the friend who joins (Windows x64, 52.5 MB, no game needed)" width="400"></a><br>
-  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.9.0">Latest release: notes and SHA-256</a> · <a href="https://github.com/tadikwa/twinport/releases">All releases</a> · <a href="CHANGELOG.md">Changelog</a></sub>
+  <sub><a href="https://github.com/tadikwa/twinport/releases/tag/v0.9.1">Latest release: notes and SHA-256</a> · <a href="https://github.com/tadikwa/twinport/releases">All releases</a> · <a href="CHANGELOG.md">Changelog</a></sub>
 </p>
 
 <p align="center"><a href="#remote-play">Remote Play</a> · <a href="#modes">Modes</a> · <a href="#features">Features</a> · <a href="#install">Install</a> · <a href="#how-to-play">How to play</a> · <a href="#known-limitations">Known limitations</a> · <a href="#roadmap">Roadmap</a> · <a href="#credits-and-licences">Credits</a></p>
 
 > **Works with VODKA 0.8.1, its latest version.** TwinPort is still in its alpha phase: it follows VODKA closely with small, regular releases, and things can break. Always use the latest release, the one on this page. What does not work yet is listed under [Known limitations](#known-limitations).
+
+## 0.9.1: fixes
+
+- **No more freeze and crash** after players 2 to 4 get in and out of vehicles ([issue 1](https://github.com/tadikwa/twinport/issues/1)).
+- **Left/right split screen fills a 32:9 screen** with two 16:9 views, VODKA's Ultrawide on or off.
+- **Split screen**: the minimap no longer blinks, each player keeps their own image history at any resolution, and Frame Generation is off while the screen is split.
 
 ## New in 0.9.0: Drive Together
 
@@ -75,7 +81,7 @@ Everything else, fixes included: [changelog](CHANGELOG.md). What does not work y
 
 You need GTA VI running on **VODKA 0.8.1**, Windows 10 or 11 (64-bit) and one controller per player.
 
-1. Download [TwinPort](https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-0.9.0-win64.zip) and extract its `TwinPort` folder next to `vodka.exe`.
+1. Download [TwinPort](https://github.com/tadikwa/twinport/releases/download/v0.9.1/TwinPort-0.9.1-win64.zip) and extract its `TwinPort` folder next to `vodka.exe`.
 2. Open `TwinPort\TwinPort.exe` and choose a mode. Remote is in **Options**.
 3. Click **Play**, then **Play** in VODKA.
 
@@ -114,7 +120,7 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 - **Speed**: split screen and Remote draw the world twice. See the table above.
 - **Video memory**: about 11.5 GB for the game in split screen on the test PC, in the same scene, plus what Windows uses.
 - **Sound in split screen**: left and right follow player 2's camera, so player 1 can hear sounds from the wrong side. The Remote client plays the same sound as the host.
-- **Picture in split screen**: some scenery flicker can remain, and nearby pedestrians can switch to simplified geometry. Some game prompts show in player 2's half.
+- **Picture in split screen**: some scenery flicker can remain, and nearby pedestrians can switch to simplified geometry. Some game prompts show in player 2's half. Frame Generation is off while the screen is split. In top and bottom on a screen wider than 16:9, other players' name tags can sit slightly off.
 - **Startup**: VODKA sometimes stops a few seconds after Play with `0x80000003`, in Solo too. Click **Play** again.
 - **Controllers**: Switch Pro and older DirectInput pads do not work in Co-op yet. DualShock 4 was tested with virtual pads only; no DualSense was tested. Remote needs an Xbox (XInput) controller.
 - **Shared camera**: while player 1 aims, the view follows player 1 only.
@@ -127,13 +133,14 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 
 | | |
 |--|--|
-| 0.9.0 from its release ZIP: split screen, shared camera, four players, Solo, Remote on one PC | Automated, on VODKA 0.8.1 |
-| Physical controllers | Played by the author on 0.7.0, 0.8.0 Alpha 1 and the Beta 3 candidate; not yet on 0.9.0 |
+| 0.9.1 from its release ZIP: split screen, shared camera, four players, Solo, Remote on one PC, driving | Automated, on VODKA 0.8.1 |
+| Physical controllers | Played by the author on 0.7.0, 0.8.0 Alpha 1 and the Beta 3 candidate; not yet on 0.9.1 |
 | Remote Play | Automated, host and client on one PC; not between two PCs |
 | Real ammo | Automated, four weapons of player 2: 146 shots, 146 rounds; not every weapon |
 | Player 2's wheel, leaving and joining again, Jason and Lucia, vehicles | Automated |
 | Co-op rules, friendly fire, down and revive, aim modes | Automated; not yet in a mission |
-| Left/right, whole 16:9 views on a 32:9 screen | Automated, experimental |
+| Left/right, whole 16:9 views on a 32:9 screen (5120x1440, VODKA's Ultrawide on and off) and at 7680x2160 | Automated on a real 5120x1440 screen; 7680x2160 rendered on that screen, no 7680x2160 screen tried |
+| Issue 1: players 2 to 4 getting in and out of cars | Automated: 60 times in a row per run, shared camera and split screen, no freeze (0.9.0 froze within a few times) |
 | Kerosene | Automated on VODKA 0.7.6 only |
 
 </details>

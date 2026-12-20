@@ -1,18 +1,18 @@
-# Building TwinPort 0.9.0 from source
+# Building TwinPort 0.9.1 from source
 
-`TwinPort-0.9.0-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.9.0-win64.zip`:
+`TwinPort-0.9.1-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.9.1-win64.zip`:
 
-TwinPort 0.9.0 rebuilds the VODKA core from VODKA 0.8.1 with the TwinPort changes (build ID `0.9.0+vodka.0.8.1`, with the independent views, the per-view auto exposure and the NVENC encoder of TwinPort Remote), the in-game plugin, `shvi_core.dll`, the launcher (TwinPort.exe) and the Remote client; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
+TwinPort 0.9.1 rebuilds the VODKA core from VODKA 0.8.1 with the TwinPort changes (build ID `0.9.1+vodka.0.8.1`, with the independent views, the per-view auto exposure and the NVENC encoder of TwinPort Remote), the in-game plugin, `shvi_core.dll`, the launcher (TwinPort.exe) and the Remote client; the plugin and the Remote client in the download are those of 0.9.0, built from the same sources; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
 | `TwinPort.exe` | `launcher/` | MIT |
-| `payload/0.8.1/vodka-coop.exe` | `vodka-081/`: VODKA [`da4549a`](https://github.com/skuza-oss/vodka/tree/da4549a766325faecbd58d7c0b830b1614d2b44b), tag `v0.8.1` (0.8.1) + `patches/vodka-0.8.1-coop.patch`, already applied | GPL-3.0-or-later |
+| `payload/0.8.1/vodka-coop.exe` | `vodka-091/`: VODKA [`da4549a`](https://github.com/skuza-oss/vodka/tree/da4549a766325faecbd58d7c0b830b1614d2b44b), tag `v0.8.1` (0.8.1) + `patches/vodka-0.8.1-coop.patch`, already applied | GPL-3.0-or-later |
 | `payload/0.8.1/shvi/shvi_core.dll` | `deps/scripthook-vi/` and `deps/minhook/` (both patched), `deps/imgui/`, `deps/zycore/`, `deps/zydis/` | GPL-3.0-or-later, BSD-2-Clause, MIT |
 | `payload/0.8.1/shvi/plugins/story_probe.asi` | `plugin/` with the ScriptHook VI SDK of `deps/scripthook-vi/` | GPL-3.0-or-later |
 | `app/*.ps1` | `package/` (shipped as source) | GPL-3.0-or-later |
 
-`vendor/` holds every Rust crate pinned by `vodka-081/Cargo.lock`, so the build runs offline. Upstream revisions of the C/C++ dependencies:
+`vendor/` holds every Rust crate pinned by `vodka-091/Cargo.lock`, so the build runs offline. Upstream revisions of the C/C++ dependencies:
 
 | Dependency | Revision |
 |---|---|
@@ -38,12 +38,12 @@ subst Z: $root
 $env:DXC = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe'
 $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
 $env:CARGO_TARGET_DIR = 'Z:\rust-release-081'
-$env:VODKA_BUILD_ID = '0.9.0+vodka.0.8.1'
+$env:VODKA_BUILD_ID = '0.9.1+vodka.0.8.1'
 # The release read the crates from Cargo's cache: the third remap gives vendor/ the same path in the binary.
 $env:CARGO_ENCODED_RUSTFLAGS = @('--remap-path-prefix=Z:\=/build/vodka-coop/', '--remap-path-prefix=Z:/=/build/vodka-coop/',
-  '--remap-path-prefix=Z:\vodka-081\..\vendor=/build/vodka-coop/cargo-home\registry\src\index.crates.io-1949cf8c6b5b557f',
+  '--remap-path-prefix=Z:\vodka-091\..\vendor=/build/vodka-coop/cargo-home\registry\src\index.crates.io-1949cf8c6b5b557f',
   '-C', 'link-arg=/PDBALTPATH:vodka-coop.pdb') -join [char]31
-Push-Location Z:\vodka-081
+Push-Location Z:\vodka-091
 cargo build --locked --offline --release -p larp --target x86_64-pc-windows-msvc
 cargo test --locked --offline --release -p larp-hle --lib modules::gameinput --target x86_64-pc-windows-msvc
 Pop-Location

@@ -98,7 +98,7 @@ index 7c892c0..b8e922e 100644
  }
  
 diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
-index 4651ce1..d662a94 100644
+index 4651ce1..5da445f 100644
 --- a/apps/larp/src/main.rs
 +++ b/apps/larp/src/main.rs
 @@ -17,6 +17,8 @@ mod pieces;
@@ -110,7 +110,7 @@ index 4651ce1..d662a94 100644
  mod shader;
  mod subrender;
  mod shader_manifest;
-@@ -290,6 +292,14 @@ enum Console {
+@@ -290,6 +292,16 @@ enum Console {
  fn main() -> Result<()> {
      #[cfg(windows)]
      tune_allocator();
@@ -122,20 +122,26 @@ index 4651ce1..d662a94 100644
 +        // SAFETY: first lines of main, no other thread has started yet.
 +        unsafe { std::env::set_var("LARP_RT", rt) };
 +    }
++    #[cfg(windows)]
++    let whole_views = scripthook_host::fit_whole_views();
      larp_gpu::overlay::set_version(env!("CARGO_PKG_VERSION"));
      larp_core::logging::init();
      struct LogFlushGuard;
-@@ -299,6 +309,9 @@ fn main() -> Result<()> {
+@@ -299,6 +311,13 @@ fn main() -> Result<()> {
          }
      }
      let _log_flush = LogFlushGuard;
 +    if let Some(rt) = twinport_rt {
 +        tracing::info!(rt, "TwinPort Labs: TWINPORT_RT overrides LARP_RT");
 +    }
++    #[cfg(windows)]
++    if let Some((width, height)) = whole_views {
++        tracing::info!(width, height, "TwinPort views: two whole 16:9 views side by side, Ultrawide and the wider resolution off for this run");
++    }
      // The baseline launcher inspects this marker before starting a v3 binary
      // on older CPUs. Leave custom builds targeting a lower baseline alone.
      #[cfg(all(
-@@ -435,8 +448,14 @@ fn main() -> Result<()> {
+@@ -435,8 +454,14 @@ fn main() -> Result<()> {
          } => {
              // Mods load before the title is mapped and started, as LarpCity's do.
              if execute {
@@ -262,10 +268,10 @@ index fc403aa..813ffbe 100644
      let code = main
 diff --git a/apps/larp/src/scripthook_host.rs b/apps/larp/src/scripthook_host.rs
 new file mode 100644
-index 0000000..c2801cf
+index 0000000..843ed6e
 --- /dev/null
 +++ b/apps/larp/src/scripthook_host.rs
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,305 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +use std::ffi::c_void;
@@ -304,6 +310,53 @@ index 0000000..c2801cf
 +        return PathBuf::from(dir).canonicalize();
 +    }
 +    std::env::current_exe()?.with_file_name("").canonicalize()
++}
++
++/// Left and right with whole views puts two title frames side by side, so a
++/// frame wider than 16:9 (Ultrawide, or the 21:9 the launcher defaults to on
++/// a 32:9 screen) would make a strip twice too wide. This process then asks
++/// for a 16:9 frame of the same height; the player's settings stay as they
++/// are. Call first in `main`, before any other thread.
++pub(crate) fn fit_whole_views() -> Option<(u32, u32)> {
++    // Runs before configure_for_run sets VICTORY_SCRIPTHOOK.
++    if !asked().ok()? {
++        return None;
++    }
++    // The package root, two folders above the runner's; its file as the plugin reads it.
++    let layout = folder().ok()?.ancestors().nth(2).map(|root| root.join("twinport-second-view.cfg"))?;
++    let layout = std::fs::read_to_string(layout).ok()?;
++    if !["side-by-side", "whole"].iter().all(|word| layout.split_whitespace().any(|w| w == *word)) {
++        return None;
++    }
++    let asked = std::env::var("LARP_RESOLUTION").ok().and_then(|text| {
++        let (w, h) = text.trim().split_once(['x', 'X'])?;
++        Some((w.parse().ok()?, h.parse().ok()?))
++    });
++    let ultrawide = std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1");
++    let frame = match asked {
++        Some(size) => size,
++        None if ultrawide => larp_ultrawide::screen_size()?,
++        None => return None,
++    };
++    let (w, h) = whole_view_size(frame);
++    if (w, h) == frame && !ultrawide {
++        return None;
++    }
++    // SAFETY: first lines of main, no other thread has started yet.
++    unsafe {
++        std::env::set_var("LARP_RESOLUTION", format!("{w}x{h}"));
++        std::env::set_var("LARP_ULTRAWIDE", "0");
++    }
++    Some((w, h))
++}
++
++/// The frame of one whole view: `frame` itself up to 16:9, else the largest
++/// 16:9 size the title lists that is no taller.
++fn whole_view_size(frame: (u32, u32)) -> (u32, u32) {
++    if u64::from(frame.0) * 9 * 20 <= u64::from(frame.1) * 16 * 21 {
++        return frame;
++    }
++    [(3840, 2160), (2560, 1440), (1920, 1080)].into_iter().find(|size| size.1 <= frame.1).unwrap_or((1280, 720))
 +}
 +
 +pub(crate) fn enabled() -> bool {
@@ -375,16 +428,20 @@ index 0000000..c2801cf
 +    larp_hle::coopview::set_layout(u8::try_from(layout).unwrap_or(u8::MAX), keep_history & 1 != 0, keep_history & 2 != 0);
 +}
 +
-+/// A custom executable chosen in the VODKA launcher keeps the launcher's
-+/// environment. The portable script can still explicitly select Play or Solo.
-+pub(crate) fn configure_for_run() -> anyhow::Result<bool> {
-+    let active = match std::env::var_os("VICTORY_SCRIPTHOOK") {
++/// Co-op asked for this run: `VICTORY_SCRIPTHOOK`, else the runner's own name.
++fn asked() -> anyhow::Result<bool> {
++    Ok(match std::env::var_os("VICTORY_SCRIPTHOOK") {
 +        Some(value) => value == "1",
 +        None => std::env::current_exe()?
 +            .file_name()
 +            .is_some_and(|name| name.eq_ignore_ascii_case("vodka-coop.exe")),
-+    };
-+    if !active {
++    })
++}
++
++/// A custom executable chosen in the VODKA launcher keeps the launcher's
++/// environment. The portable script can still explicitly select Play or Solo.
++pub(crate) fn configure_for_run() -> anyhow::Result<bool> {
++    if !asked()? {
 +        return Ok(false);
 +    }
 +    let root = folder()?;
@@ -495,6 +552,30 @@ index 0000000..c2801cf
 +        );
 +    }
 +    result == 0
++}
++
++#[cfg(test)]
++mod whole_view_tests {
++    use super::whole_view_size;
++
++    #[test]
++    fn a_whole_view_is_never_wider_than_16_9() {
++        // 32:9 and 21:9 screens, and 3840x1600 whose height the title does not list.
++        for (asked, view) in [
++            ((5120, 1440), (2560, 1440)),
++            ((3440, 1440), (2560, 1440)),
++            ((7680, 2160), (3840, 2160)),
++            ((3840, 1080), (1920, 1080)),
++            ((3840, 1600), (2560, 1440)),
++            // 16:9 and 16:10 are left alone.
++            ((2560, 1440), (2560, 1440)),
++            ((3840, 2160), (3840, 2160)),
++            ((2560, 1600), (2560, 1600)),
++        ] {
++            assert_eq!(whole_view_size(asked), view, "{asked:?}");
++            assert!(larp_game::settings::title_lists(view.0, view.1) || view == (2560, 1600));
++        }
++    }
 +}
 diff --git a/crates/larp-gpu/build.rs b/crates/larp-gpu/build.rs
 index c9c89f0..d75cbf2 100644
@@ -5340,10 +5421,10 @@ index c0b9b4e..62a0a81 100644
  /// depth plane's twin into the plane (`crate::host::HostList::twin_out`),
 diff --git a/crates/larp-gpu/src/coopview.rs b/crates/larp-gpu/src/coopview.rs
 new file mode 100644
-index 0000000..366e8ea
+index 0000000..65c1a9e
 --- /dev/null
 +++ b/crates/larp-gpu/src/coopview.rs
-@@ -0,0 +1,1308 @@
+@@ -0,0 +1,1334 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +//! TwinPort, experimental: the frames the game renders from the second
@@ -5857,17 +5938,28 @@ index 0000000..366e8ea
 +    .any(|&(w, h, f)| desc.Width == w && desc.Height == h && desc.Format.0 == f && desc.DepthOrArraySize == 1)
 +}
 +
-+/// Whether a written texture is shaped like the screen (one 2D picture in
-+/// 16:9, from 256 wide): a view's history (colour, depth, motion, the
-+/// upscaler's), not a world cache (shadows, clipmaps, wetness), which both
-+/// views must share.
-+// shortcut: 16:9 only, by aspect; read the frame's render size for other screens.
++/// The title's last presented frame, `width << 32 | height`: the shape of its screen textures.
++static FRAME: AtomicU64 = AtomicU64::new((16 << 32) | 9);
++
++/// The title presents a frame of this size.
++pub(crate) fn frame_presented([width, height]: [u32; 2]) {
++    FRAME.store((u64::from(width) << 32) | u64::from(height), Ordering::Relaxed);
++}
++
++/// Whether a written texture is shaped like the title's frame (one 2D
++/// picture of its aspect, from 256 wide): a view's history (colour, depth,
++/// motion, the upscaler's), not a world cache (shadows, clipmaps,
++/// wetness), which both views must share.
 +fn screen_shaped(desc: &D3D12_RESOURCE_DESC) -> bool {
-+    let (w, h) = (desc.Width, u64::from(desc.Height));
++    let frame = FRAME.load(Ordering::Relaxed);
 +    desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
 +        && desc.DepthOrArraySize == 1
-+        && w >= 256
-+        && (w * 9).abs_diff(h * 16) <= w * 9 / 20
++        && shaped_as([frame >> 32, frame & 0xFFFF_FFFF], [desc.Width, u64::from(desc.Height)])
++}
++
++/// From 256 wide, of the frame's aspect within 5%.
++fn shaped_as([fw, fh]: [u64; 2], [w, h]: [u64; 2]) -> bool {
++    w >= 256 && (w * fh).abs_diff(h * fw) <= w * fh / 20
 +}
 +
 +/// The twins, all of them, once the swap is off: to retire.
@@ -6036,9 +6128,10 @@ index 0000000..366e8ea
 +/// Records, on the present's list, the split picture into `back` (which is
 +/// in the copy-destination state, `format`, the picture's size): `source`'s
 +/// centre band, or with whole views all of it (in the copy-source state),
-+/// into the half of `view`, then the whole picture. With whole views the
-+/// `planes` laid over the frame (the title's interface) are drawn into that
-+/// half too, so each half keeps its own. The picture is made at the first
++/// into the half of `view`, then the whole picture. The `planes` laid over
++/// the frame (the title's interface) are drawn into that half too, so each
++/// half keeps its own view's: over the half with whole views, else over the
++/// whole picture and only that half of them. The picture is made at the first
 +/// call and again for another size or format; the one it replaces is
 +/// returned, to hold until the list has run. None when it could not be
 +/// made: the caller copies `source` itself.
@@ -6109,12 +6202,13 @@ index 0000000..366e8ea
 +        };
 +        list.CopyTextureRegion(&to, x, y, 0, &from, Some(&band));
 +        let mut state = D3D12_RESOURCE_STATE_COPY_DEST;
-+        if whole(layout) && !planes.is_empty() {
++        if !planes.is_empty() {
 +            list.ResourceBarrier(&[crate::host::transition(&composed, state, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
 +            state = D3D12_RESOURCE_STATE_RENDER_TARGET;
 +            let half = [band.right - band.left, band.bottom - band.top];
++            let (at, size) = if whole(layout) { ([x, y], half) } else { ([0, 0], [picture.Width as u32, picture.Height]) };
 +            for plane in planes {
-+                crate::planes::record_at(host, list, &composed, [x, y], half, format, &plane.0.texture, plane.1, true);
++                crate::planes::record_at(host, list, &composed, at, size, ([x, y], half), format, &plane.0.texture, plane.1, true);
 +            }
 +        }
 +        list.ResourceBarrier(&[crate::host::transition(&composed, state, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
@@ -6593,6 +6687,19 @@ index 0000000..366e8ea
 +    }
 +
 +    #[test]
++    fn screen_textures_have_the_frames_shape() {
++        // 16:9, its DLSS Quality render size (1712x960) and halves of it; not a square map.
++        for at in [[2560, 1440], [1712, 960], [856, 480], [428, 240]] {
++            assert!(shaped_as([2560, 1440], at), "{at:?}");
++        }
++        assert!(!shaped_as([2560, 1440], [2048, 2048]) && !shaped_as([2560, 1440], [54, 30]));
++        // 21:9 and 32:9 frames: theirs, no longer none at all.
++        assert!(shaped_as([3440, 1440], [2288, 960]) && shaped_as([3440, 1440], [1144, 480]));
++        assert!(shaped_as([5120, 1440], [3408, 960]) && shaped_as([7680, 2160], [5120, 1440]));
++        assert!(!shaped_as([3440, 1440], [2560, 1440]) && !shaped_as([5120, 1440], [2048, 1024]));
++    }
++
++    #[test]
 +    fn whole_views_fill_a_picture_twice_as_large() {
 +        // Two 2560x1440 views side by side on a 5120x1440 screen.
 +        assert_eq!(picture(Some((MAIN, SIDE_BY_SIDE_WHOLE)), [2560, 1440]), [5120, 1440]);
@@ -6751,7 +6858,7 @@ index 5ee47fd..f446d1f 100644
              // SAFETY: checked non-null; the title passes its token.
              unsafe { token.write(frame) };
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index 9b57c63..f39aa79 100644
+index 9b57c63..73e6324 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -11645,6 +11645,115 @@ impl Host {
@@ -6997,7 +7104,7 @@ index 9b57c63..f39aa79 100644
              crate::reflex::line();
              #[cfg(feature = "diagnostics")]
              crate::descriptor::makings_line();
-@@ -18773,7 +18932,12 @@ impl Host {
+@@ -18773,7 +18932,13 @@ impl Host {
              .collect();
          // The scene plane sets the presentation size. Overlay planes, including
          // the Series S 4K UI, are sampled at that size when composed.
@@ -7005,13 +7112,14 @@ index 9b57c63..f39aa79 100644
 +        let frame_size = [desc.Width as u32, desc.Height];
 +        // TwinPort split screen: with whole views the window's picture holds
 +        // two frames, side by side or one above the other.
++        crate::coopview::frame_presented(frame_size);
 +        let split = crate::coopview::split();
 +        let whole = split.is_some_and(|(_, layout)| crate::coopview::whole(layout));
 +        let size @ [width, height] = crate::coopview::picture(split, frame_size);
          if !over.is_empty() {
              static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
              if !ONCE.swap(true, Ordering::Relaxed) {
-@@ -18799,6 +18963,8 @@ impl Host {
+@@ -18799,6 +18964,8 @@ impl Host {
              };
          }
          let p = presenter.as_mut()?;
@@ -7020,27 +7128,28 @@ index 9b57c63..f39aa79 100644
          // Issue #96: if the HWND was destroyed under the swap chain (session change, a close
          // that reached the title's own procedure), end the run instead of running on as a
          // headless zombie process; #267: through the title's ending, not `process::exit`.
-@@ -18871,7 +19037,8 @@ impl Host {
+@@ -18871,7 +19038,11 @@ impl Host {
          crate::sharpen::trim_disabled();
          crate::framewarp::trim_disabled();
          let dlssfg_t0 = std::time::Instant::now();
 -        let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
 +        // Frame generation and Frame Warp work on the frame's size: not with whole views.
-+        let dlssfg_presented = !xefg && !whole && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
++        // Split screen: the camera, depth and motion handed to the generators are one player's, the
++        // picture shown holds both, so nothing is generated (`plain`) while the views alternate.
++        let plain = read_now || split.is_some();
++        let dlssfg_presented = !xefg && !whole && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, plain);
          note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
          if dlssfg_presented {
              p.meter.frame(p.hwnd);
-@@ -18921,7 +19088,8 @@ impl Host {
+@@ -18921,7 +19092,6 @@ impl Host {
              crate::cardzones::layer(list, false, "layer: the present's copy");
              // The picture: the first plane, then the others over it. With
              // planes drawn, a saved frame is read from the picture.
 -            let drawn = !over.is_empty();
-+            // With whole views the split picture draws them into the frame's half.
-+            let drawn = !over.is_empty() && !whole;
              let mut state = D3D12_RESOURCE_STATE_PRESENT;
              let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                  list.ResourceBarrier(&[transition(&back, *state, next)]);
-@@ -18932,7 +19100,7 @@ impl Host {
+@@ -18932,7 +19102,7 @@ impl Host {
              // scene before `planes::record` and `overlay::record` composite the
              // HUD/UI unwarped on top.
              let sl_warped = crate::dlssfg::take_streamline_warped();
@@ -7049,16 +7158,19 @@ index 9b57c63..f39aa79 100644
                  crate::dlssfg::take_for_framewarp().and_then(|fw_in| {
                      let mut work = crate::framewarp::WarpWork::default();
                      let target = crate::framewarp::record_warp(
-@@ -18960,12 +19128,25 @@ impl Host {
+@@ -18960,12 +19130,32 @@ impl Host {
                  unread.extend(from);
              }
              crate::barriers::record_textures(list, &read);
 -            list.CopyResource(&back, copy_src);
 +            // TwinPort split screen: this frame into its player's half of the picture.
-+            let planes: &[crate::dlssfg::Over] = if whole { &laid } else { &[] };
-+            match split.and_then(|(view, layout)| {
-+                crate::coopview::record_split(self, list, copy_src, &back, format, view, layout, planes)
-+            }) {
++            // It draws the planes into that half: over the whole picture, the interface of the
++            // frame of the moment would change both halves at every present.
++            let composed = split.and_then(|(view, layout)| {
++                crate::coopview::record_split(self, list, copy_src, &back, format, view, layout, &laid)
++            });
++            let drawn = !over.is_empty() && !whole && composed.is_none();
++            match composed {
 +                Some(replaced) => {
 +                    if let Some(old) = replaced {
 +                        copy.hold(Box::new(old));
@@ -7073,11 +7185,15 @@ index 9b57c63..f39aa79 100644
              }
              if xefg {
 -                if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
++                if split.is_some() {
++                    // Dropped: without inputs XeSS generates nothing to this frame, for the same reason.
++                    drop(crate::dlssfg::take_for_xefg());
++                }
 +                if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, frame_size) {
                      copy.hold(Box::new(inputs));
                  }
              }
-@@ -18976,7 +19157,8 @@ impl Host {
+@@ -18976,7 +19166,8 @@ impl Host {
                  }
              }
  
@@ -7087,7 +7203,7 @@ index 9b57c63..f39aa79 100644
              let composed_capture = (diagnostic_composed || photo.is_some())
                  .then(|| {
                      to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-@@ -19063,6 +19245,106 @@ impl Host {
+@@ -19063,6 +19254,106 @@ impl Host {
          }
      }
  
@@ -7194,7 +7310,7 @@ index 9b57c63..f39aa79 100644
      /// Graphics queue timestamp frequency in Hz for GPU timing passes (`framewarp`).
      pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
          // SAFETY: live graphics command queue.
-@@ -19217,6 +19499,10 @@ impl Host {
+@@ -19217,6 +19508,10 @@ impl Host {
                  format,
                  copy,
                  ahead: Vec::new(),
@@ -7583,19 +7699,20 @@ index 1f5b7f3..a966fb1 100644
      match ensure() {
          Outcome::NotHere(why) => tracing::debug!(why, "NVIDIA driver profile: nothing set, no NVAPI driver settings here"),
 diff --git a/crates/larp-gpu/src/planes.rs b/crates/larp-gpu/src/planes.rs
-index a645ee9..401d535 100644
+index a645ee9..9ac6adf 100644
 --- a/crates/larp-gpu/src/planes.rs
 +++ b/crates/larp-gpu/src/planes.rs
-@@ -256,6 +256,23 @@ pub(crate) fn record(
+@@ -256,6 +256,25 @@ pub(crate) fn record(
      plane: &ID3D12Resource,
      viewed: DXGI_FORMAT,
      blend: bool,
 +) -> bool {
-+    record_at(host, list, back, [0, 0], size, format, plane, viewed, blend)
++    record_at(host, list, back, [0, 0], size, ([0, 0], size), format, plane, viewed, blend)
 +}
 +
-+/// As [`record`], over the `size` rectangle of `back` at `at` (TwinPort's
-+/// whole-view split screen: one view's half of the picture).
++/// As [`record`], over the `size` rectangle of `back` at `at`, only inside
++/// the `clip` rectangle (its corner and size): TwinPort's split screen, one
++/// view's half of the picture.
 +#[allow(clippy::too_many_arguments)]
 +pub(crate) fn record_at(
 +    host: &crate::host::Host,
@@ -7603,6 +7720,7 @@ index a645ee9..401d535 100644
 +    back: &ID3D12Resource,
 +    at: [u32; 2],
 +    size: [u32; 2],
++    clip: ([u32; 2], [u32; 2]),
 +    format: DXGI_FORMAT,
 +    plane: &ID3D12Resource,
 +    viewed: DXGI_FORMAT,
@@ -7610,7 +7728,7 @@ index a645ee9..401d535 100644
  ) -> bool {
      let Some(pass) = pass(&host.device) else { return false };
      let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
-@@ -286,14 +303,15 @@ pub(crate) fn record(
+@@ -286,14 +305,15 @@ pub(crate) fn record(
          list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
          list.OMSetRenderTargets(1, Some(&target), false, None);
          list.RSSetViewports(&[D3D12_VIEWPORT {
@@ -7624,8 +7742,8 @@ index a645ee9..401d535 100644
              MaxDepth: 1.0,
          }]);
 -        list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: size[0] as i32, bottom: size[1] as i32 }]);
-+        let (left, top) = (at[0] as i32, at[1] as i32);
-+        list.RSSetScissorRects(&[RECT { left, top, right: left + size[0] as i32, bottom: top + size[1] as i32 }]);
++        let ([left, top], [width, height]) = (clip.0.map(|v| v as i32), clip.1.map(|v| v as i32));
++        list.RSSetScissorRects(&[RECT { left, top, right: left + width, bottom: top + height }]);
          list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4));
          list.DrawInstanced(3, 1, 0, 0);
      }
@@ -8942,3 +9060,28 @@ index e362b39..99e9fd6 100644
          && our_window_in_front()
          && !mnk::menu_open()
          && !larp_gpu::pipeline::holding_input();
+diff --git a/crates/larp-ultrawide/src/lib.rs b/crates/larp-ultrawide/src/lib.rs
+index 7c2f9fc..e0c18cb 100644
+--- a/crates/larp-ultrawide/src/lib.rs
++++ b/crates/larp-ultrawide/src/lib.rs
+@@ -17,6 +17,7 @@ mod window;
+ 
+ use std::path::PathBuf;
+ 
++pub use options::screen_size;
+ use sys::{SetEnvironmentVariableW, wide};
+ 
+ fn set_env(k: &str, v: &str) {
+diff --git a/crates/larp-ultrawide/src/options.rs b/crates/larp-ultrawide/src/options.rs
+index 135d9db..fd2333c 100644
+--- a/crates/larp-ultrawide/src/options.rs
++++ b/crates/larp-ultrawide/src/options.rs
+@@ -214,7 +214,7 @@ pub fn options() -> Options {
+ /// VODKA: asked per-monitor DPI aware. vodka.exe is not DPI aware at startup, so Windows answered with the size
+ /// divided by the display scale (5120x2160 at 150% came back as 3413x1440) and the game was patched to that, then
+ /// stretched to the monitor: HUD and text drawn at two thirds of the monitor's resolution.
+-fn screen_size() -> Option<(u32, u32)> {
++pub fn screen_size() -> Option<(u32, u32)> {
+     use crate::sys::{GetSystemMetrics, SetThreadDpiAwarenessContext};
+     const PER_MONITOR_AWARE_V2: isize = -4;
+     let (w, h) = unsafe {

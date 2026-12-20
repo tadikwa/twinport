@@ -1,7 +1,7 @@
 """Write the complete corresponding source ZIP of a TwinPort release (see docs/BUILD.md).
 
 Usage: python -I package/archive-sources.py <work> <output.zip>
-<work> holds the prepared checkouts the release was built from: vodka-081/
+<work> holds the prepared checkouts the release was built from: vodka-091/
 (VODKA 0.8.1), deps/<name>/ and vendor/. The TwinPort files come from this
 repository's HEAD, so commit first.
 """
@@ -13,7 +13,7 @@ import tomllib
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-CORES = ("vodka-081",)
+CORES = ("vodka-091",)
 CPP_DEPENDENCIES = ("scripthook-vi", "minhook", "imgui", "zycore", "zydis")
 # Game data or prebuilt binaries never belong in a source archive.
 FORBIDDEN = {".rpf", ".xvc", ".msixvc", ".asi", ".exe", ".dll", ".pdb", ".zip"}

@@ -56,7 +56,7 @@ If the connection drops, the client tries again by itself for 2 minutes and play
 
 - **Same local network only.** The host listens on its local address and refuses other networks. The address box mentions a VPN, but the host does not answer there yet. Never open ports on your router for this.
 - **The sound is the host's sound**: what the host hears, with the same left and right. Only the game is captured, not your voice call or your music. If you play in the same room, mute the client.
-- Sound and vibration need version 0.9.0 on both sides. With a Beta 6 client or host, you get the picture only.
+- Sound and vibration need version 0.9.0 or later on both sides. With a Beta 6 client or host, you get the picture only.
 - **One remote player**, always player 2, with an Xbox (XInput) controller.
 - 1280x720 picture. The game draws two views, so expect split-screen speed: about 13 to 16 images per second in 4K with ray tracing on the test PC (RTX 5070 Ti). Lower the resolution or turn ray tracing off on the host to go faster.
 - The controller is read only while the client's window is in front.
@@ -70,7 +70,7 @@ If the connection drops, the client tries again by itself for 2 minutes and play
 | The invitation is refused | It is older than 3 minutes or already used: copy a new one |
 | *Host unreachable* | The host's firewall: allow `TwinPortClient.exe` on private networks. Ports: TCP 8776 and 8777, and UDP for the picture |
 | `already uses port 8776` on the host | Another program or an old host holds the port: TwinPort names it; close it, then Play |
-| Picture but no sound | Press **M**, check the client in the Windows volume mixer, and that both sides are 0.9.0. The host needs Windows 10 version 2004 or later for the sound |
+| Picture but no sound | Press **M**, check the client in the Windows volume mixer, and that both sides are 0.9.0 or later. The host needs Windows 10 version 2004 or later for the sound |
 | Connected, but the controller does nothing | Click the client's window, then press START |
 | Start again from zero on the friend's PC | Delete `%LOCALAPPDATA%\TwinPort Labs`, then use a new invitation |
 
