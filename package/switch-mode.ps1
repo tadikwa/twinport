@@ -1,7 +1,10 @@
 param(
     [ValidateSet('Solo', 'Coop')][string]$Mode,
     [ValidateSet('On', 'Off')][string]$ExternalMods,
-    [string]$Vodka
+    [string]$Vodka,
+    # Direct Play: vodka-launcher.exe --play starts the game with the saved settings, without its window
+    # (VODKA 0.8.1 and later; an open launcher of the same installation receives the request).
+    [switch]$Direct
 )
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\launcher.ps1"
@@ -67,25 +70,30 @@ Invoke-WithInstallLock $target {
             Assert-VodkaGameClosed $cores
             Set-VodkaCore $config $previous $core
         } elseif (Get-VodkaLauncher $launcher $config) {
-            if (!$sdl) {
+            if (!$sdl -and !$Direct) {
                 Write-Output "$Mode mode already selected in the open VODKA launcher."
                 return
             }
-            # Opened earlier, it may lack LARP_SDL_PATH: restart it (or ask for it, when it does not close).
-            Write-Output 'Restarting the VODKA launcher so the co-op game reads every controller.'
-            Close-VodkaLauncher $launcher $config
-            Assert-VodkaGameClosed $cores
+            if ($sdl) {
+                # Opened earlier, it may lack LARP_SDL_PATH: restart it (or ask for it, when it does not close).
+                Write-Output 'Restarting the VODKA launcher so the co-op game reads every controller.'
+                Close-VodkaLauncher $launcher $config
+                Assert-VodkaGameClosed $cores
+            }
         }
         if ($sdl -and !$env:LARP_SDL_PATH) { $env:LARP_SDL_PATH = $reference }
         # Controller mappings shipped with TwinPort (SDL_GameControllerDB): SDL reads them at its start. A file set by the player wins.
         $mappings = Join-Path (Split-Path -Parent $core) 'gamecontrollerdb.txt'
         if ($sdl -and !$env:SDL_GAMECONTROLLERCONFIG_FILE -and (Test-Path -LiteralPath $mappings -PathType Leaf)) { $env:SDL_GAMECONTROLLERCONFIG_FILE = $mappings }
+        $start = @{ FilePath = $launcher; WorkingDirectory = $reference }
+        if ($Direct) { $start.ArgumentList = '--play' }
         try {
-            Start-Process -FilePath $launcher -WorkingDirectory $reference
+            Start-Process @start
         } catch {
             if ($previous -ne $core) { Set-VodkaCore $config $core $previous }
             throw
         }
-        Write-Output "$Mode mode selected. Click Play in VODKA."
+        if ($Direct) { Write-Output "$Mode mode selected. The game is starting." }
+        else { Write-Output "$Mode mode selected. Click Play in VODKA." }
     }
 }

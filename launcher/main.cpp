@@ -23,7 +23,7 @@
 #include "art.h"
 #include "../plugin/twinport_i18n.h"
 
-#define VERSION_TEXT L"1.0.0-pads1"
+#define VERSION_TEXT L"1.0.0-launcher1"
 static const int W = 676, H = 470;
 
 // ---------------------------------------------------------------- colors and fonts
@@ -77,6 +77,9 @@ static std::wstring g_vodkaOverride;    // folder picked with Setup
 static std::map<std::wstring, std::wstring> g_status;
 static bool g_coop = true, g_mods = false, g_busy = false, g_statusLoaded = false, g_error = false;
 static bool g_gameRunning = false, g_launcherRunning = false, g_playRequested = false;
+// Direct Play: Play starts the game with vodka-launcher.exe --play (VODKA's saved settings, no VODKA window).
+// g_direct is the player's choice (launcher-play.txt, off by default); --play on the command line always plays directly.
+static bool g_direct = false, g_directRun = false, g_argPlay = false, g_argTv = false, g_exitAfterGame = false, g_autoPlayed = false;
 // Co-op view, kept in twinport-second-view.cfg (read by the plugin at start): 0 shared camera,
 // 1 split top and bottom, 2 split side by side, 3 Remote (player 2's view on another PC).
 static int g_view = 0;
@@ -104,6 +107,7 @@ enum {
     CMD_NOP, CMD_LANG_AUTO, CMD_LANG_FIRST, CMD_LANG_LAST = CMD_LANG_FIRST + 7,
     CMD_VIEW_FIRST, CMD_VIEW_LAST = CMD_VIEW_FIRST + 3, CMD_INVITE,
     CMD_OPEN_LOG, CMD_MESSAGES, CMD_PAD_REPORT, CMD_COPY_TEXT,
+    CMD_PLAY_DIRECT, CMD_PLAY_VODKA, CMD_PLAY_NOW,  // appended: tools/showcase posts the numbers above
 };
 enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED };
 enum { TASK_STATUS = 1, TASK_PLAY, TASK_VERIFY, TASK_UNINSTALL };
@@ -365,7 +369,8 @@ static std::wstring StatusText(COLORREF &c) {
     if (g_error) { c = RGB(160, 0, 0); return T("launcher.status.error", "Error - see console"); }
     if (St(L"vodkaDir").empty()) { c = RGB(160, 0, 0); return T("launcher.status.no_vodka", "VODKA not found - Setup"); }
     if (g_coop && St(L"coopReady") != L"yes") { c = RGB(160, 0, 0); return T("launcher.status.no_coop", "Co-op unavailable"); }
-    if (g_playRequested && g_launcherRunning) return T("launcher.status.click_play", "Click Play in VODKA");
+    if (g_playRequested && g_launcherRunning)
+        return g_directRun ? T("launcher.status.starting", "Starting the game...") : T("launcher.status.click_play", "Click Play in VODKA");
     return T("launcher.status.ready", "Ready");
 }
 static std::wstring RuntimeText() {
@@ -679,6 +684,9 @@ static void OpenMenu(int i) {
                      {T("launcher.view.invite", "Copy the Remote invitation"), CMD_INVITE, false, !g_remoteHost || g_remoteSince, false},
                      {L"", 0, false, false, true},
                      {T("launcher.external_mods", "Load external mods"), CMD_TOGGLE_MODS, g_mods, g_busy || !g_coop, false},
+                     {L"", 0, false, false, true},
+                     {T("launcher.menu.play_direct", "Play starts the game directly"), CMD_PLAY_DIRECT, g_direct, false, false},
+                     {T("launcher.menu.play_vodka", "Play opens the VODKA launcher"), CMD_PLAY_VODKA, !g_direct, false, false},
                      {L"", 0, false, false, true}};
             items.push_back({T("launcher.menu.language_auto", "Language: automatic"), CMD_LANG_AUTO, g_langChoice == "auto", false, false});
         }
@@ -917,6 +925,12 @@ static std::wstring Messages() {
     return all;
 }
 
+// Brought back from the taskbar: after --play (started minimized), a failure must be seen.
+static void ShowMain() {
+    if (IsIconic(g_main)) ShowWindow(g_main, SW_RESTORE);
+    SetForegroundWindow(g_main);
+}
+
 // ---------------------------------------------------------------- scripts
 static std::wstring g_output;  // what the running script said, shown whole if it fails
 static std::wstring PowerShell() {
@@ -1037,12 +1051,18 @@ static void OnScriptDone(int task, DWORD code) {
         // TwinPort always opens on Co-op: "open TwinPort, click Play" must start co-op whatever VODKA last ran.
         g_mods = St(L"externalMods") == L"On";
         if (!g_playRequested && !g_error) ReportStatus();  // keep the "click Play in VODKA" hint, or the error, in view
+        if (g_argPlay && !g_autoPlayed) {  // TwinPort.exe --play: once, as soon as the folders are known
+            g_autoPlayed = true;
+            if (Enabled(ID_PLAY)) PostMessageW(g_main, WM_COMMAND, CMD_PLAY_NOW, 0);
+            else { g_exitAfterGame = false; ShowMain(); }
+        }
     } else {
         g_error = code != 0;
-        if (code == 0 && task == TASK_PLAY) { g_playRequested = true; g_holdPadsUntil = GetTickCount64() + 10000; HoldPads(true); Log(L"[OK] " + T("launcher.log.opened", "VODKA launcher opened: click Play")); Log(L"[..] " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join")); Log(L"[..] " + T("launcher.log.menu", "In game, F8 or RB + D-Pad Right opens the TwinPort menu")); }
+        if (code == 0 && task == TASK_PLAY) { g_playRequested = true; g_holdPadsUntil = GetTickCount64() + 10000; HoldPads(true); Log(L"[OK] " + (g_directRun ? T("launcher.log.direct", "Direct Play: the game is starting, no click in VODKA") : T("launcher.log.opened", "VODKA launcher opened: click Play"))); Log(L"[..] " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join")); Log(L"[..] " + T("launcher.log.menu", "In game, F8 or RB + D-Pad Right opens the TwinPort menu")); }
         if (code == 0 && task == TASK_VERIFY) Log(L"[OK] " + T("launcher.log.verified", "Co-op files verified"));
         if (code == 0 && task == TASK_UNINSTALL) Log(L"[OK] " + T("launcher.log.restored", "Solo restored: this folder can be removed"));
         if (code != 0) Log(L"[!!] " + TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), C_TERM_ERR);
+        if (code != 0 && task == TASK_PLAY) { g_directRun = g_exitAfterGame = false; ShowMain(); }
         if (code != 0) ShowText(TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), g_output + L"\n----\n" + Messages());
         Refresh();
     }
@@ -1927,6 +1947,7 @@ static std::wstring ModeName(int mode) {
 }
 static std::wstring ViewFile() { return g_pkg + L"\\twinport-second-view.cfg"; }
 static std::wstring ModeFile() { return g_pkg + L"\\launcher-mode.txt"; }
+static std::wstring PlayFile() { return g_pkg + L"\\launcher-play.txt"; }  // "direct" or "vodka" (default)
 // Written whole or not at all: a temporary file renamed over the old one.
 static bool WriteSmall(const std::wstring &path, const char *text) {
     std::wstring tmp = path + L".tmp";
@@ -2120,7 +2141,8 @@ static void PollProcesses() {
     seenBefore = seen;
     if (game != g_gameRunning) {
         Log(game ? L"[OK] " + TF("launcher.log.game_started", "Game started ({0})", {which}) : L"[OK] " + T("launcher.log.game_closed", "Game closed"));
-        if (!game) g_playRequested = false;
+        if (!game) g_playRequested = g_directRun = false;
+        if (!game && g_exitAfterGame) { PostMessageW(g_main, WM_COMMAND, CMD_EXIT, 0); return; }  // --play: Steam sees the end of the game
         if (game && g_coop && g_view == 3) StartRemoteHost();
         if (!game) StopRemoteHost();
         if (!game) {  // the split direction may have been changed in the game's menu
@@ -2133,10 +2155,19 @@ static void PollProcesses() {
     CheckRemoteHost();
     // After Play, a VODKA launcher whose window never appears (seen once after a WebView2 update) is said, not hidden.
     static int hiddenPolls = 0;
-    if (g_playRequested && launcher && !game && !LauncherWindowShown(launcherPid)) {
+    if (g_playRequested && !g_directRun && launcher && !game && !LauncherWindowShown(launcherPid)) {
         if (++hiddenPolls == 14)  // about 20 s
             Log(L"[!!] " + T("launcher.log.launcher_hidden", "The VODKA launcher window did not appear: end vodka-launcher.exe in the Task Manager, then click Play again"), C_TERM_ERR);
     } else hiddenPolls = 0;
+    // Direct Play with neither the game nor the VODKA launcher left: VODKA refused (it then shows why), or its window was closed.
+    static int idlePolls = 0;
+    if (g_playRequested && g_directRun && !g_busy && !launcher && !game && !g_gameRunning) {
+        if (++idlePolls == 3) {  // about 4 s
+            g_playRequested = g_directRun = g_exitAfterGame = false;
+            Log(L"[!!] " + T("launcher.log.direct_none", "The game did not start: see the VODKA message, or choose Play opens the VODKA launcher in Options"), C_TERM_ERR);
+            ShowMain();
+        }
+    } else idlePolls = 0;
     if (game != g_gameRunning || launcher != g_launcherRunning) InvalidateRect(g_main, nullptr, FALSE);
     g_gameRunning = game;
     g_launcherRunning = launcher;
@@ -2166,10 +2197,17 @@ static void PickVodkaFolder() {
     }
     dlg->Release();
 }
+static void SavePlayChoice(bool direct) {
+    if (!WriteSmall(PlayFile(), direct ? "direct\n" : "vodka\n")) { Log(L"[!!] " + T("launcher.log.play_choice_failed", "Could not save the Play choice"), C_TERM_ERR); return; }
+    g_direct = direct;
+    Log(L"[OK] " + (direct ? T("launcher.menu.play_direct", "Play starts the game directly") : T("launcher.menu.play_vodka", "Play opens the VODKA launcher")));
+}
 static void Command(int cmd) {
     switch (cmd) {
     case CMD_PLAY:
+    case CMD_PLAY_NOW:  // TwinPort.exe --play, here or forwarded by a second TwinPort: always direct
         if (!Enabled(ID_PLAY)) return;
+        g_directRun = cmd == CMD_PLAY_NOW || g_direct;
         Log(L"> " + ModeName(Mode()));
         if (g_coop && g_mods) Log(L"> " + T("launcher.log.coop_mods", "Co-op with external mods"));
         // The view file is written again right before the game starts, where the plugin reads it.
@@ -2180,9 +2218,13 @@ static void Command(int cmd) {
         g_task = TASK_PLAY;
         g_holdPadsUntil = GetTickCount64() + 60000;  // SDL lets the pads go before the game can open them
         HoldPads(true);
+        AllowSetForegroundWindow(ASFW_ANY);  // the game window comes first, not this one
         RunScript(TASK_PLAY, L"switch-mode.ps1",
-                  (g_coop ? std::wstring(L"-Mode Coop -ExternalMods ") + (g_mods ? L"On" : L"Off") : std::wstring(L"-Mode Solo")) + VodkaArg());
+                  (g_coop ? std::wstring(L"-Mode Coop -ExternalMods ") + (g_mods ? L"On" : L"Off") : std::wstring(L"-Mode Solo")) + VodkaArg() +
+                      (g_directRun ? L" -Direct" : L""));
         break;
+    case CMD_PLAY_DIRECT: SavePlayChoice(true); break;
+    case CMD_PLAY_VODKA: SavePlayChoice(false); break;
     case CMD_OPEN_MODS: OpenPath(St(L"modsDir")); break;
     case CMD_SETUP: PickVodkaFolder(); break;
     case CMD_EXIT: DestroyWindow(g_main); break;
@@ -2260,12 +2302,13 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetTimer(h, 3, 500, nullptr);  // controllers
         SetTimer(h, 4, 1500, nullptr); // game and launcher processes
         ReadMode();
+        g_direct = ReadSmall(PlayFile()).compare(0, 6, "direct") == 0;
         PollPads();
         PollProcesses();
         Refresh();
         return 0;
     case WM_TIMER:
-        if (IsIconic(h)) return 0;
+        if (IsIconic(h) && w != 4) return 0;  // the game is still watched while minimized (--play ends with it)
         if (w == 1) { StepRain(); RECT r{BANNER.left * g_scale, BANNER.top * g_scale, BANNER.right * g_scale, BANNER.bottom * g_scale}; InvalidateRect(h, &r, FALSE); }
         if (w == 2) { g_cursorOn = !g_cursorOn; RECT c = CtlRect(ID_CONSOLE); RECT r{c.left * g_scale, c.top * g_scale, c.right * g_scale, c.bottom * g_scale}; InvalidateRect(h, &r, FALSE); }
         if (w == 3) PollPads();
@@ -2352,6 +2395,39 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+// A TwinPort already open from this same folder: a second start (a Steam shortcut) goes to it instead.
+static HWND OtherInstance() {
+    struct Find { std::wstring exe; HWND found; } f{g_pkg, nullptr};
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    f.exe = self;
+    EnumWindows([](HWND w, LPARAM l) -> BOOL {
+        auto *f = (Find *)l;
+        wchar_t cls[64]; DWORD pid = 0;
+        if (!GetClassNameW(w, cls, 64) || wcscmp(cls, L"VodkaCoopLauncher")) return TRUE;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == GetCurrentProcessId()) return TRUE;
+        if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+            wchar_t path[MAX_PATH]; DWORD n = MAX_PATH;
+            if (QueryFullProcessImageNameW(p, 0, path, &n) && !_wcsicmp(path, f->exe.c_str())) f->found = w;
+            CloseHandle(p);
+        }
+        return !f->found;
+    }, (LPARAM)&f);
+    return f.found;
+}
+static void ReadArguments() {
+    int n = 0;
+    if (wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &n)) {
+        for (int i = 1; i < n; i++) {
+            if (!_wcsicmp(argv[i], L"--play")) g_argPlay = true;
+            if (!_wcsicmp(argv[i], L"--tv")) g_argTv = true;
+        }
+        LocalFree(argv);
+    }
+    g_exitAfterGame = g_argPlay && !g_argTv;  // --tv --play comes back to the TV menu after the game
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g_inst = inst;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
@@ -2360,6 +2436,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     g_pkg = exe;
     g_pkg.resize(g_pkg.find_last_of(L'\\'));
+    ReadArguments();
+    if (g_argPlay || g_argTv)
+        if (HWND other = OtherInstance()) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(other, &pid);
+            AllowSetForegroundWindow(pid);
+            if (g_argPlay) PostMessageW(other, WM_COMMAND, CMD_PLAY_NOW, 0);
+            else { if (IsIconic(other)) ShowWindow(other, SW_RESTORE); SetForegroundWindow(other); }
+            return 0;
+        }
     HDC screen = GetDC(nullptr);
     int dpi = GetDeviceCaps(screen, LOGPIXELSY);
     ReleaseDC(nullptr, screen);
@@ -2392,7 +2478,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                                 (work.left + work.right - w) / 2, (work.top + work.bottom - h) / 2, w, h, nullptr, nullptr, inst, nullptr);
     DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
     DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
-    ShowWindow(hwnd, show);
+    ShowWindow(hwnd, g_exitAfterGame ? SW_SHOWMINNOACTIVE : show);  // --play: in the taskbar, shown only on an error
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (g_textWnd && (msg.hwnd == g_textWnd || IsChild(g_textWnd, msg.hwnd))) {
