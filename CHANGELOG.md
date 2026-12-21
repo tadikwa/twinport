@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.0 RC 1
+
+Still on **VODKA 0.8.1**. Only the launcher side changes: `TwinPort.exe`, its scripts, translations and notices, and a new controller mappings file. `vodka-coop.exe` (build ID `0.9.1+vodka.0.8.1`), `shvi_core.dll`, the plugin, the NativeDB table and the Remote client are those of 0.9.2: everything 0.9.2 does in game stays the same.
+
+New
+
+- **Direct Play.** Options > Play chooses between starting the game directly (no VODKA launcher window) and opening the VODKA launcher as before. `TwinPort.exe --play` starts the game with your last settings and closes with it: made for a Steam shortcut, and Steam follows the game. A `--play` sent to a TwinPort that is already open is handed to it and still follows the game.
+- **TV mode.** `TwinPort.exe --tv` opens a full-screen menu made for a TV, in TwinPort's retro look, usable entirely with a controller (any controller VODKA's SDL reads, or XInput), keyboard or mouse: Play, mode, external mods, launch, update, quit. It comes back to the menu after the game. Tried through Steam Big Picture.
+- **Updates from GitHub.** TwinPort checks the official GitHub releases once a day at most (`off` in `update-check.txt` turns this off) and shows a newer version at the bottom left, in Tools and in the TV menu. The update is downloaded from the GitHub release only, its size and SHA-256 are checked, dangerous paths and player files are refused, and only TwinPort's own files are replaced, in one journaled transaction. Your settings, saves and mods are kept; a file you changed that the new version drops is kept aside, not deleted. If the update fails or the PC stops in the middle, TwinPort finishes it or puts the previous version back, at the latest at its next start. Tools can go back to the previous version. 0.9.2 and older have no updater: install 1.0 by hand once.
+- **Native controller support in the launcher.** TwinPort reads controllers the way the co-op game does, through VODKA's own SDL: Nintendo Switch Pro, 8BitDo and other SDL controllers are listed with their real names, can be tested in Tools > Game Controllers (buttons, vibration) and assigned to players 1 to 4. A filtered copy of SDL_GameControllerDB (zlib) is shipped and given to the game; nothing is downloaded.
+- **Steam Input.** Steam's virtual controller is no longer counted next to the real one. In 0.9.2, with Steam Input on, assigning a player from the launcher could point to the wrong controller in game.
+- **Controller diagnostic** (Tools) also saves `controller-diagnostic.txt`, without user names, folder paths or serial numbers, to attach to a bug report.
+
+Known limitations
+
+- Release candidate: the update manager is still waiting for an independent review. It is first used for the update after this one.
+- Physical controllers (Switch Pro, 8BitDo, Steam Input with a real controller): tested with virtual controllers and the real SDL library only.
+- A controller plugged in while the game runs is listed by TwinPort only after the game closes (the game sees it).
+- Starting the VODKA launcher by hand, not through TwinPort's Play, gives the co-op game XInput controllers and no controller mappings.
+- `--tv` sent to a classic TwinPort window that is already open only brings it to the front.
+- Those of 0.9.2 otherwise.
+
 ## 0.9.2
 
 A fix release, still on **VODKA 0.8.1**. The plugin, TwinPort.exe and the mode script change. `vodka-coop.exe` (build ID `0.9.1+vodka.0.8.1`), `shvi_core.dll` and the NativeDB table are those of 0.9.1, the Remote client that of 0.9.0.

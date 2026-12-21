@@ -1,5 +1,5 @@
-TwinPort 0.9.2 - Drive Together - local co-op for GTA VI on VODKA
-=================================================================
+TwinPort 1.0.0 RC 1 - local co-op for GTA VI on VODKA
+=====================================================
 
 ALPHA PROJECT: expect rough edges. This version is tested on one PC with
 virtual controllers; the known limits are listed below and in the release.
@@ -20,6 +20,26 @@ virtual controllers; the known limits are listed below and in the release.
 
 TwinPort is not code-signed: if Windows SmartScreen warns, click
 "More info" then "Run anyway".
+
+Launch options (1.0)
+- Options > Play: start the game directly (no VODKA launcher window), or
+  open the VODKA launcher as before.
+- TwinPort.exe --play starts the game directly with your last settings and
+  closes with it: use it for a Steam shortcut (Add a Non-Steam Game, then
+  add --play to its launch options). Steam follows the game.
+- TwinPort.exe --tv opens a full-screen menu made for a TV and a
+  controller (Play, mode, external mods, launch, update, quit).
+
+Updates (1.0)
+- TwinPort checks GitHub once a day at most for a newer public release and
+  shows it at the bottom left (and in Tools). One click downloads it from
+  the official GitHub release, checks its size and SHA-256, and replaces
+  TwinPort's own files only: your settings, saves and mods stay. If the
+  update fails, or the PC stops in the middle, TwinPort finishes it or
+  puts the previous version back, at the latest at its next start. Tools > Go back to TwinPort (previous
+  version) undoes the last update.
+- To turn the check off, write off in TwinPort\update-check.txt.
+- 0.9.2 and older have no updater: unzip 1.0 over them by hand once.
 
 Works with VODKA 0.8.1 only, with the game build VODKA already runs.
 Open the VODKA launcher once before, so it knows your game folder.
@@ -76,7 +96,7 @@ TwinPort Remote (experimental): player 2 on another PC
 - They hear the game (M or the sound button mutes it) and feel the
   vibration in their controller. Use a headset if you also talk: the
   client plays the same sound as your PC. Tested on one PC only.
-- Guide: https://github.com/tadikwa/twinport/blob/v0.9.2/docs/REMOTE.md
+- Guide: https://github.com/tadikwa/twinport/blob/main/docs/REMOTE.md
 
 Controllers
 - One controller per player, up to four. Player 1 plays with the first
@@ -85,12 +105,15 @@ Controllers
   player with A (a controller already taken swaps places) and tests
   vibration player by player.
 - Three and four players: tested with virtual controllers only.
-- Nintendo Switch Pro and 8BitDo controllers (0.9.2): the co-op game now
-  reads them through VODKA's own SDL3.dll, like the original VODKA. This
-  needs a VODKA launcher started by TwinPort's Play: if the VODKA launcher
-  was already open, TwinPort closes it and starts it again. A VODKA
-  launcher you open yourself gives the co-op game Xbox-style (XInput)
-  controllers only. Tested with virtual controllers only.
+- Nintendo Switch Pro, 8BitDo and other SDL controllers (1.0): TwinPort
+  now lists them with their real names, like the co-op game, through
+  VODKA's own SDL3.dll, and ships community controller mappings
+  (SDL_GameControllerDB, zlib). Steam Input's virtual controller is no
+  longer counted twice. Tools > Controller diagnostic saves
+  controller-diagnostic.txt (no names, paths or serial numbers) to attach
+  to a bug report. A VODKA launcher you open yourself gives the co-op
+  game Xbox-style (XInput) controllers only. Tested with virtual
+  controllers only.
 - In game, F8 or RB + D-Pad Right opens the TwinPort menu: players (each
   with their controller, weapon and character), revive, regroup, camera,
   co-op rules and options. RB + D-Pad Left stays Kerosene's. ViceMenu uses

@@ -15,9 +15,9 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "TwinPort - Local Co-op for VODKA"
-            VALUE "FileVersion", "1.0.0-pads1"
+            VALUE "FileVersion", "1.0.0-rc1"
             VALUE "ProductName", "TwinPort"
-            VALUE "ProductVersion", "1.0.0-pads1"
+            VALUE "ProductVersion", "1.0.0-rc1"
             VALUE "OriginalFilename", "TwinPort.exe"
         END
     END
