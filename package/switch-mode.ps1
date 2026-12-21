@@ -58,19 +58,25 @@ Invoke-WithInstallLock $target {
             throw 'Use -Mode Coop to choose external mods.'
         }
         Save-VodkaReference $target $reference $settings.paths.gameDir
+        # The co-op runner sits in TwinPort\payload, away from VODKA's SDL3.dll: without it the runner
+        # reads XInput pads only (no Switch Pro, no 8BitDo outside X-input mode). It reads LARP_SDL_PATH,
+        # which only a VODKA launcher started from here passes on.
+        $sdl = $Mode -eq 'Coop' -and (Test-Path -LiteralPath (Join-Path $reference 'SDL3.dll') -PathType Leaf)
         if ($previous -ne $core) {
             Close-VodkaLauncher $launcher $config
             Assert-VodkaGameClosed $cores
             Set-VodkaCore $config $previous $core
         } elseif (Get-VodkaLauncher $launcher $config) {
-            Write-Output "$Mode mode already selected in the open VODKA launcher."
-            return
+            if (!$sdl) {
+                Write-Output "$Mode mode already selected in the open VODKA launcher."
+                return
+            }
+            # Opened earlier, it may lack LARP_SDL_PATH: restart it (or ask for it, when it does not close).
+            Write-Output 'Restarting the VODKA launcher so the co-op game reads every controller.'
+            Close-VodkaLauncher $launcher $config
+            Assert-VodkaGameClosed $cores
         }
-        # The co-op runner sits in TwinPort\payload, away from VODKA's SDL3.dll: without it the runner
-        # reads XInput pads only (no Switch Pro, no 8BitDo outside X-input mode). It reads LARP_SDL_PATH.
-        if (!$env:LARP_SDL_PATH -and (Test-Path -LiteralPath (Join-Path $reference 'SDL3.dll') -PathType Leaf)) {
-            $env:LARP_SDL_PATH = $reference
-        }
+        if ($sdl -and !$env:LARP_SDL_PATH) { $env:LARP_SDL_PATH = $reference }
         try {
             Start-Process -FilePath $launcher -WorkingDirectory $reference
         } catch {
