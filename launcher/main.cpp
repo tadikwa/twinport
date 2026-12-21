@@ -1579,7 +1579,7 @@ static void ShowPadReport() {
         s += L"  " + (p.name.empty() ? L"?" : p.name) + L" (" + id + L"): " +
              (p.xinput ? T("launcher.diag.xinput", "Xbox (XInput), works in co-op")
               : sony   ? T("launcher.diag.ps", "PlayStation, read by the game, works in co-op")
-                       : T("launcher.diag.other", "not Xbox nor PlayStation: not read in co-op")) + L"\n";
+                       : T("launcher.diag.other", "other controller: read in co-op through SDL (Switch Pro, 8BitDo...)")) + L"\n";
     }
     if (pads.empty()) s += L"  " + T("launcher.device.none", "None") + L"\n";
     s += L"\nXInput:\n";
@@ -1590,7 +1590,7 @@ static void ShowPadReport() {
     for (int p = 0; p < PLAYERS; p++) s += L"  " + TF("launcher.pads.player", "Player {0}", {std::to_wstring(p + 1)}) + L": " + PlayerText(p) + L"\n";
     s += L"\n";
     if (pads.empty() && g_pads <= 0) s += L"- " + T("launcher.diag.tip_none", "Windows sees no controller: check the cable or Bluetooth, then run joy.cpl (Win+R). A controller missing there cannot work in the game.") + L"\n";
-    if (other) s += L"- " + T("launcher.diag.tip_other", "A controller that is neither Xbox nor PlayStation must be presented as an Xbox controller: its XInput mode if it has one, or Steam Input.") + L"\n";
+    if (other) s += L"- " + T("launcher.diag.tip_other", "A controller that is neither Xbox nor PlayStation is read in co-op through VODKA's SDL3.dll, as long as TwinPort starts the VODKA launcher. If it does not respond in game: its XInput mode if it has one, or Steam Input.") + L"\n";
     if (ps) s += L"- " + T("launcher.diag.tip_ps", "PlayStation controllers show no button here: Player 1 tests them in the game. DS4Windows or Steam Input can make one controller count twice here, but not in the game.") + L"\n";
     if (ps && xinput) s += L"- " + T("launcher.diag.tip_mixed", "Next to an Xbox controller, a PlayStation controller is taken into account after a first press on any button.") + L"\n";
     s += L"- " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join") + L"\n";
