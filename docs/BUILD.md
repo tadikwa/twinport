@@ -1,8 +1,8 @@
-# Building TwinPort 0.9.1 from source
+# Building TwinPort 0.9.2 from source
 
-`TwinPort-0.9.1-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.9.1-win64.zip`:
+`TwinPort-0.9.2-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.9.2-win64.zip`:
 
-TwinPort 0.9.1 rebuilds the VODKA core from VODKA 0.8.1 with the TwinPort changes (build ID `0.9.1+vodka.0.8.1`, with the independent views, the per-view auto exposure and the NVENC encoder of TwinPort Remote), the in-game plugin, `shvi_core.dll`, the launcher (TwinPort.exe) and the Remote client; the plugin and the Remote client in the download are those of 0.9.0, built from the same sources; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
+TwinPort 0.9.2 builds the VODKA core from VODKA 0.8.1 with the TwinPort changes (build ID `0.9.1+vodka.0.8.1`, with the independent views, the per-view auto exposure and the NVENC encoder of TwinPort Remote), the in-game plugin, `shvi_core.dll`, the launcher (TwinPort.exe) and the Remote client. 0.9.2 changes the plugin, the launcher and the mode script: the VODKA core and `shvi_core.dll` in the download are those of 0.9.1, the Remote client that of 0.9.0, built from the same sources; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
