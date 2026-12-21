@@ -354,13 +354,22 @@ Check '  the leftover is gone at the next change' (!(Test-Path -LiteralPath $und
 
 Cut 'after-commit' { [void](Apply) }
 Locked { $script:code = Recover }
-Check 'last.json unreadable at the restart after the commit: finished, not undone' ($code -eq 0 -and (Same $state2 (Get-State)) -and !(& $journal))
+Check 'locked receipt after commit: unchanged, recovery pending' ($code -ne 0 -and (Same $state2 (Get-State)) -and (& $journal))
+Check '  after unlock: finish without undo' ((Recover) -eq 0 -and (Same $state2 (Get-State)) -and !(& $journal))
 Check '  rollback after it' (Back '2.0.0' $state1)
 
 [void](Prepare)
 Cut 'step2' { [void](Apply) }
 Locked { $script:code = Recover }
-Check 'last.json unreadable at the restart before the commit: undone' ($code -eq 0 -and (Same $state1 (Get-State)) -and !(& $journal))
+Check 'locked receipt before commit: whole files, recovery pending' ($code -ne 0 -and (Test-Whole) -and (& $journal))
+Check '  after unlock: undo' ((Recover) -eq 0 -and (Same $state1 (Get-State)) -and !(& $journal))
+
+[void](Prepare)
+Cut 'after-commit' { [void](Apply) }
+$lock = [IO.File]::Open($journalPath, 'Open', 'Read', 'Read')
+try { $code = Recover } finally { $lock.Dispose() }
+Check 'journal readable but cannot be removed: committed, cleanup pending' ($code -ne 0 -and (Same $state2 (Get-State)) -and (& $journal))
+Check '  after unlock: cleanup and rollback' ((Recover) -eq 0 -and !(& $journal) -and (Back '2.0.0' $state1))
 
 [void](Prepare)
 Cut 'cleanup' { $script:code = Apply }

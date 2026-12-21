@@ -14,7 +14,7 @@
 #     old version back; after it, recovery only cleans up. The previous backup is removed only after it.
 # Obsolete files: inventory.json (written by stage.ps1) lists every file a version ships with its SHA-256. A file the
 # new version no longer ships is removed only if the installed version shipped it and it is unchanged; a shipped file
-# the player changed stays in place, or is copied to updates\kept\<version>\ when the new version replaces it.
+# the player changed stays in place, or is copied to updates\kept\<version>\<transaction>\ when the new version replaces it.
 # The player's settings are never in an accepted package, and their hashes are compared before and after.
 # -Api (a JSON file) and -Mirror (a folder holding the release ZIP) let tools/test-update.ps1 run offline: the URL,
 # size and SHA-256 checks stay the same.
@@ -357,7 +357,9 @@ function Add-Put($Path, $Source, $Inventory, $From) {
     $old = Get-FileSha $full
     $new = Get-Sha256 $Source
     if ($old -eq $new) { return }
-    if ($old -and $Inventory -and $Path -ne 'inventory.json' -and $Inventory[$Path] -ne $old) { $script:Kept.Add([pscustomobject]@{ Path = $Path; From = $From }) }
+    if ($old -and $Path -ne 'inventory.json' -and (!$Inventory -or $Inventory[$Path] -ne $old)) {
+        $script:Kept.Add([pscustomobject]@{ Path = $Path; Hash = $old })
+    }
     $script:Steps.Add([pscustomobject]@{ Path = $Path; Action = 'put'; Old = $old; New = $new })
 }
 # A file the change removes, only if it is still the one TwinPort shipped.
@@ -371,11 +373,13 @@ function Add-Remove($Path, $Shipped) {
 }
 # Writes the record, the engine, then the journal: from the journal on, the change can always be finished or undone.
 function Save-Prepared($Id, $From, $To, $PreviousId) {
-    foreach ($item in $script:Kept) {  # only once the whole change is checked: a refused update leaves nothing
-        $kept = Join-Path $updates "kept\$($item.From)\$($item.Path.Replace('/', '\'))"
-        if (Test-Path -LiteralPath $kept) { Remove-Aside $kept }
+    foreach ($item in $script:Kept) {
+        $keptRoot = Join-Path $updates "kept\$From\$Id"
+        $kept = Join-Path $keptRoot $item.Path.Replace('/', '\')
+        Assert-UpdateDestination $kept
         Copy-Durable (Get-Full $item.Path) $kept
-        $script:Notes.Add("Your changed $($item.Path) is kept in updates\kept\$($item.From).")
+        if ((Get-Sha256 $kept) -cne $item.Hash) { throw "The user copy of $($item.Path) changed while preparing." }
+        $script:Notes.Add("Your changed $($item.Path) is kept in updates\kept\$From\$Id.")
     }
     # TwinPort.exe first: a copy of TwinPort that cannot start is the worst place to stop.
     $steps = @($script:Steps | Sort-Object { $_.Path -ne 'TwinPort.exe' }, { $_.Path })
@@ -389,15 +393,52 @@ function Save-Prepared($Id, $From, $To, $PreviousId) {
 }
 
 # --- apply, finish, undo
-# The commit is the move of txn-<id>\last.json to updates\last.json: the record is under one of the two names, never both.
-# An unreadable updates\last.json (locked a moment) is decided by the name the record left.
+# The two records have the same bytes from preparation. An unavailable record is
+# not evidence of which side of the commit we are on. Keep the journal and retry.
 function Test-Committed($Record) {
-    try { $last = Read-Record $lastFile } catch { return !(Test-Path -LiteralPath (Join-Path (Get-TransactionDir $Record.Id) 'last.json')) }
-    [bool]($last -and $last.Id -ceq $Record.Id)
+    $dir = Get-TransactionDir $Record.Id
+    Assert-UpdateDirectoryPath $dir
+    $candidate = Join-Path $dir 'last.json'
+    $last = Read-Record $lastFile
+    $pending = Read-Record $candidate
+    $expected = Get-Sha256 $journal
+    if ($last -and $last.Id -ceq $Record.Id) {
+        if ($pending -or (Get-Sha256 $lastFile) -cne $expected) {
+            throw 'Inconsistent committed update record: Play stays blocked.'
+        }
+        return $true
+    }
+    if (!$pending -or (Get-Sha256 $candidate) -cne $expected -or "$($last.Id)" -cne "$($Record.PreviousId)") {
+        throw 'Cannot prove which version is installed: Play stays blocked.'
+    }
+    return $false
+}
+
+function Remove-Journal {
+    Remove-Item -LiteralPath $journal -Force -ErrorAction Stop
+}
+
+# A prepared change can be abandoned without touching the installation. For a
+# journal made by older engines, additionally require all put sources to remain.
+function Test-Unstarted($Record) {
+    $dir = Get-TransactionDir $Record.Id
+    if ((Get-UpdateItem (Join-Path $dir 'apply.started')) -or (Get-UpdateItem (Join-Path $dir 'backup'))) { return $false }
+    foreach ($step in @($Record.Files)) {
+        if ($step.Action -ceq 'put' -and !(Get-UpdateItem (Get-StagedPath $dir $step.Path))) { return $false }
+    }
+    return $true
+}
+
+function Assert-Installed($Record) {
+    foreach ($step in @($Record.Files)) {
+        $full = Get-Full $step.Path
+        Assert-UpdateDestination $full
+        if ((Get-FileSha $full) -cne $step.New) { throw "The committed $($step.Path) is missing or different: Play stays blocked." }
+    }
 }
 # After the commit. Nothing here may undo the change or block Play: what cannot be removed now goes at the next update.
 function Complete-Transaction($Record) {
-    Remove-Item -LiteralPath $journal -Force -ErrorAction SilentlyContinue
+    Remove-Journal
     Test-Cut 'cleanup'
     $left = 0
     foreach ($path in @((Join-Path (Get-TransactionDir $Record.Id) 'staging')) + @($Record.PreviousId | Where-Object { $_ } | ForEach-Object { Get-TransactionDir $_ })) {
@@ -409,7 +450,8 @@ function Complete-Transaction($Record) {
 # Puts each file of the record back as it was, by hash; removes only what the change created. Repeatable.
 function Undo-Transaction($Record) {
     $dir = Get-TransactionDir $Record.Id
-    $steps = @($Record.Files)
+    $steps = if (Test-Unstarted $Record) { @() } else { @($Record.Files) }
+    $steps = @($steps)
     [array]::Reverse($steps)
     $problems = @()
     $done = 0
@@ -432,17 +474,22 @@ function Undo-Transaction($Record) {
     }
     if ($problems) { throw "TwinPort could not be put back as it was: Play stays blocked. Close what uses these files, then restart TwinPort.`n$($problems -join "`n")" }
     # Every file is back. The change's folder goes only once the journal is gone, so a later recovery still finds it.
-    Remove-Item -LiteralPath $journal -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $journal) { return }
+    Remove-Journal
     try { Test-Fail 'undo-cleanup'; Remove-Aside $dir } catch { }
     Clear-Trash
 }
 function Invoke-Apply($Record) {
     $dir = Get-TransactionDir $Record.Id
     $steps = @($Record.Files)
-    if (Test-Path -LiteralPath (Join-Path $dir 'backup')) { throw 'This change was already started: it is undone instead.' }
+    if (!(Test-Unstarted $Record)) { throw 'This change was already started: it is undone instead.' }
+    foreach ($step in $steps) {
+        $full = Get-Full $step.Path
+        Assert-UpdateDestination $full
+        if ((Get-FileSha $full) -cne $step.Old) { throw "$($step.Path) changed since the update was prepared." }
+    }
     $owned = @($steps | ForEach-Object { $_.Path })
     $protected = Get-Protected $owned
+    Write-Durable (Join-Path $dir 'apply.started') $Record.Id
     $done = 0
     foreach ($step in $steps) {
         Test-Cut "step$done"; $done++
@@ -467,7 +514,7 @@ function Invoke-Apply($Record) {
 # After a cut: finished if the commit was reached, undone otherwise.
 function Resolve-Journal {
     $record = Read-Record $journal
-    if (Test-Committed $record) { Complete-Transaction $record; "TwinPort $($record.To) is installed." }
+    if (Test-Committed $record) { Assert-Installed $record; Complete-Transaction $record; "TwinPort $($record.To) is installed." }
     else { Undo-Transaction $record; "The interrupted change was undone: TwinPort $($record.From) is back." }
 }
 
@@ -519,6 +566,7 @@ try {
             catch {  # before the commit only: a committed change is never undone
                 $why = $_.Exception.Message
                 if (!(Test-Committed $record)) { Undo-Transaction $record; throw "TwinPort $($record.From) is unchanged: $why" }
+                Assert-Installed $record
             }
             Complete-Transaction $record
             "TwinPort $($record.To) is installed."
@@ -527,12 +575,12 @@ try {
         if (Test-Path -LiteralPath $journal) { throw 'An interrupted update must be finished first: restart TwinPort.' }
         Assert-Closed
         [void](New-Folder $updates)
-        $last = Read-Last
+        $last = Read-Record $lastFile
         # Folders of changes that never reached their journal, or left by a cleanup that failed: only the backup of
         # the last committed one is kept.
         foreach ($old in Get-ChildItem -LiteralPath $updates -Directory -Filter 'txn-*') {
-            if (!$last -or $old.Name -cne "txn-$($last.Id)") { Remove-Aside $old.FullName }
-            else { Remove-Aside (Join-Path $old.FullName 'staging') }
+            if ($last -and $old.Name -cne "txn-$($last.Id)") { Remove-Aside $old.FullName }
+            elseif ($last) { Remove-Aside (Join-Path $old.FullName 'staging') }
         }
         Clear-Trash
         $script:Steps = New-Object Collections.Generic.List[object]
