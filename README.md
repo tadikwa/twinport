@@ -80,13 +80,13 @@
 
 You need GTA VI running on **VODKA 0.8.1**, Windows 10 or 11 (64-bit) and one controller per player.
 
-1. Download [TwinPort](https://github.com/tadikwa/twinport/releases/download/v0.9.2/TwinPort-0.9.2-win64.zip) and extract its `TwinPort` folder next to `vodka.exe`.
+1. Download [TwinPort](https://github.com/tadikwa/twinport/releases/download/v1.0.0-rc1/TwinPort-1.0.0-rc1-win64.zip) and extract its `TwinPort` folder next to `vodka.exe`.
 2. Open `TwinPort\TwinPort.exe` and choose a mode. Remote is in **Options**.
 3. Click **Play**, then **Play** in VODKA. With **Options > Play starts the game directly**, the game starts without the VODKA window.
 
 TwinPort is not code-signed: if SmartScreen warns, click **More info**, then **Run anyway**.
 
-**Update:** from 1.0 on, TwinPort offers each new release itself (bottom left, or **Tools**), from its GitHub release only. From 0.9.2 or older, once: update VODKA to 0.8.1 first (older versions are refused), close TwinPort and VODKA, then extract the new `TwinPort` folder over the old one. Tick **Load external mods** again if you used it. To stop the daily check, write `off` in `TwinPort\update-check.txt`.
+**Update:** from 1.0 on, TwinPort offers each new release itself (bottom left, or **Tools**), from its GitHub release only. From 0.9.2 or older, once: update VODKA to 0.8.1 first (older versions are refused), close TwinPort and VODKA, then extract the new `TwinPort` folder over the old one. Tick **Load external mods** again if you used it. To stop the daily check, write `off` in `TwinPort\update-check.txt`. **From 1.0.0 RC 1, install the next release by hand too** (see [Known limitations](#known-limitations)).
 
 ### Steam and TV
 
@@ -122,7 +122,7 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 
 ## Known limitations
 
-- **1.0 release candidate**: the update manager is still waiting for an independent review; it is first used for the update after 1.0. Launcher controller support (Switch Pro, 8BitDo, Steam Input with a real controller) was tested with virtual controllers and the real SDL library only. A controller plugged in while the game runs shows in TwinPort after the game. `--tv` sent to a classic TwinPort window that is already open only brings it to the front.
+- **1.0 release candidate**: **do not use the built-in updater of 1.0.0 RC 1.** An independent review found defects in it: if a file is locked or the update is cut, the previous-version backup or a file you changed can be lost, or a half-updated copy can pass as finished. Install the next release by hand, as from 0.9.2; the fix comes in the next release. Launcher controller support (Switch Pro, 8BitDo, Steam Input with a real controller) was tested with virtual controllers and the real SDL library only. A controller plugged in while the game runs shows in TwinPort after the game. `--tv` sent to a classic TwinPort window that is already open only brings it to the front.
 - **Remote Play**: experimental, same local network only, one remote player. [Details](docs/REMOTE.md#current-limits).
 - **Speed**: split screen and Remote draw the world twice. See the table above.
 - **Video memory**: about 11.5 GB for the game in split screen on the test PC, in the same scene, plus what Windows uses.
@@ -140,7 +140,7 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 
 | | |
 |--|--|
-| 1.0.0 RC 1 from its release ZIP: split screen | Automated, on VODKA 0.8.1 |
+| 1.0.0 RC 1 from its release ZIP: split screen, four players, shared camera, Solo, driving, Direct Play, TV mode, Remote on one PC | Automated, on VODKA 0.8.1 |
 | 1.0 launcher: Direct Play, TV mode, Steam Big Picture with `--play` and `--tv` | Automated, with a virtual controller |
 | 1.0 updates | Off-game tests (bad downloads, dangerous paths, power cut at each step, cleanup failures, rollback) and one real install and rollback from a local copy of a release; not yet from GitHub |
 | 0.9.2 from its release ZIP, same game files as 1.0: split screen, shared camera, four players, Solo, Remote on one PC, driving | Automated, on VODKA 0.8.1 |

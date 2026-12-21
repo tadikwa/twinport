@@ -80,13 +80,13 @@
 
 Il faut GTA VI qui tourne sur **VODKA 0.8.1**, Windows 10 ou 11 (64 bits) et une manette par joueur.
 
-1. Téléchargez [TwinPort](https://github.com/tadikwa/twinport/releases/download/v0.9.2/TwinPort-0.9.2-win64.zip) et extrayez son dossier `TwinPort` à côté de `vodka.exe`.
+1. Téléchargez [TwinPort](https://github.com/tadikwa/twinport/releases/download/v1.0.0-rc1/TwinPort-1.0.0-rc1-win64.zip) et extrayez son dossier `TwinPort` à côté de `vodka.exe`.
 2. Ouvrez `TwinPort\TwinPort.exe` et choisissez un mode. Remote est dans **Options**.
 3. Cliquez sur **Jouer**, puis sur **Jouer** dans VODKA. Avec **Options > Jouer lance directement le jeu**, le jeu démarre sans la fenêtre de VODKA.
 
 TwinPort n'est pas signé : si SmartScreen s'affiche, cliquez sur **Informations complémentaires**, puis **Exécuter quand même**.
 
-**Mettre à jour :** à partir de la 1.0, TwinPort propose lui-même chaque nouvelle version (en bas à gauche, ou **Outils**), uniquement depuis sa release GitHub. Depuis la 0.9.2 ou une version plus ancienne, une seule fois : passez d'abord VODKA en 0.8.1 (les versions plus anciennes sont refusées), fermez TwinPort et VODKA, puis extrayez le nouveau dossier `TwinPort` par-dessus l'ancien. Recochez **Charger les mods externes** si vous l'utilisiez. Pour couper la vérification quotidienne, écrivez `off` dans `TwinPort\update-check.txt`.
+**Mettre à jour :** à partir de la 1.0, TwinPort propose lui-même chaque nouvelle version (en bas à gauche, ou **Outils**), uniquement depuis sa release GitHub. Depuis la 0.9.2 ou une version plus ancienne, une seule fois : passez d'abord VODKA en 0.8.1 (les versions plus anciennes sont refusées), fermez TwinPort et VODKA, puis extrayez le nouveau dossier `TwinPort` par-dessus l'ancien. Recochez **Charger les mods externes** si vous l'utilisiez. Pour couper la vérification quotidienne, écrivez `off` dans `TwinPort\update-check.txt`. **Depuis la 1.0.0 RC 1, installez aussi la version suivante à la main** (voir [Limites connues](#limites-connues)).
 
 ### Steam et TV
 
@@ -122,7 +122,7 @@ Un problème ? Outils > **Messages et erreurs**, **Ouvrir le journal TwinPort** 
 
 ## Limites connues
 
-- **Version candidate 1.0** : le gestionnaire de mises à jour attend encore une revue indépendante ; il servira pour la première fois à la mise à jour qui suivra la 1.0. Les manettes du lanceur (Switch Pro, 8BitDo, Steam Input avec une vraie manette) n'ont été essayées qu'avec des manettes virtuelles et la vraie bibliothèque SDL. Une manette branchée pendant la partie apparaît dans TwinPort après la partie. `--tv` envoyé à une fenêtre TwinPort classique déjà ouverte la met seulement au premier plan.
+- **Version candidate 1.0** : **n'utilisez pas le gestionnaire de mises à jour intégré de la 1.0.0 RC 1.** Une revue indépendante y a trouvé des défauts : si un fichier est verrouillé ou si la mise à jour est coupée, la sauvegarde de la version précédente ou un fichier que vous avez modifié peut être perdu, ou une copie à moitié mise à jour peut passer pour terminée. Installez la version suivante à la main, comme depuis la 0.9.2 ; le correctif arrive dans la prochaine version. Les manettes du lanceur (Switch Pro, 8BitDo, Steam Input avec une vraie manette) n'ont été essayées qu'avec des manettes virtuelles et la vraie bibliothèque SDL. Une manette branchée pendant la partie apparaît dans TwinPort après la partie. `--tv` envoyé à une fenêtre TwinPort classique déjà ouverte la met seulement au premier plan.
 - **Remote** : expérimental, même réseau local seulement, un seul joueur distant. [Détails (en anglais)](docs/REMOTE.md#current-limits).
 - **Vitesse** : l'écran partagé et Remote dessinent le monde deux fois. Voir le tableau plus haut.
 - **Mémoire vidéo** : environ 11,5 Go pour le jeu en écran partagé sur le PC de test, dans la même scène, plus ce que prend Windows.
@@ -140,7 +140,7 @@ Un problème ? Outils > **Messages et erreurs**, **Ouvrir le journal TwinPort** 
 
 | | |
 |--|--|
-| 1.0.0 RC 1 depuis son ZIP : écran partagé | Automatique, sur VODKA 0.8.1 |
+| 1.0.0 RC 1 depuis son ZIP : écran partagé, quatre joueurs, caméra partagée, Solo, conduite, jeu direct, mode TV, Remote sur un même PC | Automatique, sur VODKA 0.8.1 |
 | Lanceur 1.0 : jeu direct, mode TV, Steam Big Picture avec `--play` et `--tv` | Automatique, avec une manette virtuelle |
 | Mises à jour 1.0 | Tests hors jeu (téléchargements faussés, chemins dangereux, coupure de courant à chaque étape, nettoyage en échec, retour arrière) et une vraie installation suivie d'un retour arrière depuis une copie locale d'une release ; pas encore depuis GitHub |
 | 0.9.2 depuis le ZIP publié, mêmes fichiers de jeu que la 1.0 : écran partagé, caméra partagée, quatre joueurs, Solo, Remote sur un même PC, conduite | Automatique, sur VODKA 0.8.1 |
