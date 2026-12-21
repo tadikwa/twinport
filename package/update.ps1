@@ -27,6 +27,8 @@ param([switch]$Check, [switch]$Install, [switch]$Rollback, [switch]$Apply, [swit
 $engineRun = (Split-Path -Leaf $PSScriptRoot) -eq 'engine'
 $target = (Resolve-Path -LiteralPath $(if ($engineRun) { "$PSScriptRoot\..\.." } else { "$PSScriptRoot\.." })).ProviderPath.TrimEnd('\')
 $updates = Join-Path $target 'updates'
+# The test hooks below work only in a bench install holding this marker (tools/test-update.ps1); no package ships it.
+$testBench = Test-Path -LiteralPath (Join-Path $target 'twinport-test-bench.txt') -PathType Leaf
 $engine = Join-Path $updates 'engine'
 if ($engineRun -and [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\') -ne $engine) { throw 'Unexpected engine folder.' }
 $journal = Join-Path $updates 'transaction.json'
@@ -148,9 +150,9 @@ function Remove-Aside($Path) {
 }
 function Clear-Trash { Remove-Item -LiteralPath (Join-Path $updates 'trash') -Recurse -Force -ErrorAction SilentlyContinue }
 # tools/test-update.ps1 stops the process at a named point, as a power cut would.
-function Test-Cut($Label) { if ($env:TWINPORT_TEST_CUT -and $env:TWINPORT_TEST_CUT -ceq $Label) { [Environment]::Exit(70) } }
+function Test-Cut($Label) { if ($testBench -and $env:TWINPORT_TEST_CUT -and $env:TWINPORT_TEST_CUT -ceq $Label) { [Environment]::Exit(70) } }
 # tools/test-update.ps1 makes a cleanup step fail, as a locked file would.
-function Test-Fail($Label) { if ($env:TWINPORT_TEST_FAIL -and $env:TWINPORT_TEST_FAIL -ceq $Label) { throw "Test failure at $Label" } }
+function Test-Fail($Label) { if ($testBench -and $env:TWINPORT_TEST_FAIL -and $env:TWINPORT_TEST_FAIL -ceq $Label) { throw "Test failure at $Label" } }
 # Folders left empty by a removal (an old payload version) go, never one with a player's file in it.
 function Remove-EmptyParents($Path) {
     for ($p = Split-Path -Parent $Path; $p.Length -gt $target.Length; $p = Split-Path -Parent $p) {
@@ -203,7 +205,7 @@ function Save-Release($Release, $To) {
 }
 
 function Assert-Closed {
-    if ($env:TWINPORT_TEST_IGNORE_RUNNING -ceq '1') { return }  # tools/test-update.ps1 runs while a game may be played
+    if ($testBench -and $env:TWINPORT_TEST_IGNORE_RUNNING -ceq '1') { return }  # tools/test-update.ps1 runs while a game may be played
     $running = @(Get-Process -Name 'vodka-coop', 'vodka', 'vodka-launcher', 'TwinPortClient' -ErrorAction SilentlyContinue)
     if ($running) { throw "Close $(($running.ProcessName | Sort-Object -Unique) -join ', ') before changing TwinPort's version." }
 }
@@ -347,7 +349,11 @@ function Read-Record($Path) {
     $record
 }
 function Read-Last { try { Read-Record $lastFile } catch { $null } }  # a damaged last.json only loses the rollback
-function Get-TransactionDir($Id) { Join-Path $updates "txn-$Id" }
+function Get-TransactionDir($Id) {  # its backup and staging folders are read and written: never through a link
+    $dir = Join-Path $updates "txn-$Id"
+    foreach ($p in $dir, (Join-Path $dir 'staging'), (Join-Path $dir 'backup')) { Assert-UpdateDirectoryPath $p }
+    $dir
+}
 
 # --- prepare: nothing in TwinPort changes here
 # A file the change puts in place; a player's change to the current file is copied to updates\kept first.
@@ -545,10 +551,12 @@ if ($Check) {
     return
 }
 
-if ($Apply -and $WaitPid) {  # TwinPort.exe cannot be replaced while it runs
-    try { [void](Get-Process -Id $WaitPid -ErrorAction Stop).WaitForExit(30000) } catch { }
-}
 try {
+    if ($Apply -and $WaitPid) {  # TwinPort.exe cannot be replaced while it runs
+        $closed = $true
+        try { $closed = (Get-Process -Id $WaitPid -ErrorAction Stop).WaitForExit(30000) } catch { }  # already gone
+        if (!$closed) { throw 'TwinPort did not close within 30 seconds: nothing was changed.' }
+    }
     Invoke-WithInstallLock $target {
         Assert-NormalDirectory $target
         Assert-UpdateDirectoryPath $updates
@@ -562,6 +570,7 @@ try {
             $record = Read-Record $journal
             if (!$record) { throw 'Nothing prepared.' }
             if (Test-Committed $record) { Resolve-Journal; return }
+            Assert-Closed  # checked at preparation too: the game may have been started since
             try { Invoke-Apply $record }
             catch {  # before the commit only: a committed change is never undone
                 $why = $_.Exception.Message

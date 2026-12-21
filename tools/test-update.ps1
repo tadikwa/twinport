@@ -85,6 +85,7 @@ function Test-Whole {
 }
 function Run([string[]]$Arguments, [switch]$Engine) {
     $script = if ($Engine) { Join-Path $installed 'updates\engine\update.ps1' } else { Join-Path $installed 'app\update.ps1' }
+    $ErrorActionPreference = 'Continue'  # Windows PowerShell 5.1 as host turns the engine's stderr into a stop
     $script:out = & $Shell -NoProfile -ExecutionPolicy Bypass -File $script @Arguments 2>&1 | Out-String
     $LASTEXITCODE
 }
@@ -102,6 +103,7 @@ $journal = { Test-Path -LiteralPath (Join-Path $installed 'updates\transaction.j
 if (Test-Path -LiteralPath $Work) { Remove-Item -LiteralPath $Work -Recurse -Force }
 $mirror = (New-Item -ItemType Directory -Path (Join-Path $Work 'mirror')).FullName
 $installed = (New-Item -ItemType Directory -Path (Join-Path $Work 'TwinPort')).FullName
+[IO.File]::WriteAllText((Join-Path $installed 'twinport-test-bench.txt'), 'test hooks on')  # update.ps1 honours TWINPORT_TEST_* only here
 $elsewhere = (New-Item -ItemType Directory -Path (Join-Path $Work 'elsewhere')).FullName
 $api = Join-Path $Work 'latest.json'
 
@@ -243,10 +245,12 @@ Check 'new files in place' ($state2['TwinPort.exe'] -eq (Sha 'exe two') -and $st
 Check 'unchanged obsolete files removed' (!$state2.ContainsKey('licenses\old\LICENSE') -and !$state2.ContainsKey('payload\0.8.1\vodka-coop.exe') -and
                                           !(Test-Path -LiteralPath (Join-Path $installed 'payload\0.8.1\shvi\plugins')) -and !(Test-Path -LiteralPath (Join-Path $installed 'licenses\old')))
 Check 'obsolete file changed by the player kept' ($state2['lang\it.ini'] -eq (Sha '[launcher] mine') -and $notes -match 'Kept, changed by you: lang/it\.ini')
-Check 'replaced file changed by the player copied to updates\kept' ((Get-Content -Raw -LiteralPath (Join-Path $installed 'updates\kept\1.0.0\README.txt')) -ceq 'my notes' -and $state2['README.txt'] -eq (Sha 'TwinPort 2.0.0'))
+# One copy per prepared change, never overwritten: earlier prepares above left theirs too.
+$keptCopies = @(Get-ChildItem -LiteralPath (Join-Path $installed 'updates\kept\1.0.0') -Recurse -File -ErrorAction SilentlyContinue)
+Check 'replaced file changed by the player copied to updates\kept\1.0.0\<change>' ($keptCopies.Count -ge 1 -and !($keptCopies | Where-Object { $_.Name -cne 'README.txt' -or (Get-Content -Raw -LiteralPath $_.FullName) -cne 'my notes' }) -and $state2['README.txt'] -eq (Sha 'TwinPort 2.0.0'))
 $userKept = $true; foreach ($name in $user.Keys) { if ($name -notin 'README.txt' -and $state2[$name] -ne $state1[$name]) { $userKept = $false } }
 Check 'player settings untouched, payload folder with their files kept' $userKept
-Check 'inventory.json is never taken for a player change' (!(Test-Path -LiteralPath (Join-Path $installed 'updates\kept\1.0.0\inventory.json')) -and $notes -notmatch 'inventory\.json')
+Check 'inventory.json is never taken for a player change' (!($keptCopies | Where-Object Name -eq 'inventory.json') -and $notes -notmatch 'inventory\.json')
 $left = @(Get-ChildItem -LiteralPath (Join-Path $installed 'updates') -Name | Where-Object { $_ -notin 'last.json', 'check.json', 'engine', 'kept', 'apply.log' })
 Check 'only the last change is kept in updates\' ($left.Count -eq 1 -and $left[0] -like 'txn-*' -and !(Test-Path -LiteralPath (Join-Path $installed "updates\$($left[0])\staging")))
 Check 'check names the previous version' ((Run '-Check', '-Current', '2.0.0', '-Api', $api) -eq 0 -and $out -match 'previous=1\.0\.0')
@@ -376,6 +380,17 @@ Cut 'cleanup' { $script:code = Apply }
 $code2 = Recover
 Check 'cut during the cleanup, restart: installed, nothing to recover' ($code -eq 70 -and $code2 -eq 0 -and (Same $state2 (Get-State)) -and !(& $journal))
 Check '  rollback after it' (Back '2.0.0' $state1)
+
+# Outside a bench install the TWINPORT_TEST_* variables do nothing: a stray variable never cuts or unguards a real update.
+if (@(Get-Process -Name 'vodka-coop', 'vodka', 'vodka-launcher', 'TwinPortClient' -ErrorAction SilentlyContinue).Count) {
+    Write-Output 'skip no bench marker: a game or Remote client runs, update.ps1 would rightly refuse'
+} else {
+    $marker = Join-Path $installed 'twinport-test-bench.txt'
+    Remove-Item -LiteralPath $marker
+    try { $code = Prepare; Cut 'step1' { $script:code = $code + (Apply) } } finally { [IO.File]::WriteAllText($marker, 'test hooks on') }
+    Check 'no bench marker: test hooks ignored, update finished' ($code -eq 0 -and (Same $state2 (Get-State)) -and !(& $journal))
+    Check '  rollback after it' (Back '2.0.0' $state1)
+}
 
 # A TwinPort without inventory.json: the update installs, nothing is removed as obsolete.
 Remove-Item -LiteralPath (Join-Path $installed 'inventory.json')
