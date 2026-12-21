@@ -22,7 +22,7 @@ Everything the client needs (Python, the video decoder, encryption) is inside th
 
    <img src="../assets/screenshots/remote-options.png" alt="TwinPort Options menu with the Remote mode and the Copy the Remote invitation command" width="560">
 
-2. Click **Play**, then **Play** in VODKA. If Windows Firewall asks about `TwinPortClient.exe`, allow it on **private networks only**.
+2. Click **Play**, then **Play** in VODKA (with **Options > Play starts the game directly**, the game starts by itself). If Windows Firewall asks about `TwinPortClient.exe`, allow it on **private networks only**.
 3. Wait for `TwinPort Remote ready` in the TwinPort window.
 4. First time with this friend: **Options > Copy the Remote invitation**, and send it privately. It is valid for 3 minutes and works once. Their PC is then remembered.
 
