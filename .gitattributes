@@ -1,0 +1,2 @@
+# SDL reads this file as shipped: keep the bytes tried in game (LF), whatever core.autocrlf says.
+package/gamecontrollerdb.txt text eol=lf
