@@ -27,7 +27,7 @@ if (Test-Path -LiteralPath $root) { throw "Destination already exists: $root" }
 Assert-NormalDirectory (Split-Path -Parent $root)
 # Player layout: TwinPort.exe and README.txt on top, the launcher's scripts in app\, binaries in payload\.
 foreach ($dir in @('app', 'payload')) { [void][IO.Directory]::CreateDirectory((Join-Path $root $dir)) }
-foreach ($file in @('common.ps1', 'launcher.ps1', 'switch-mode.ps1', 'status.ps1', 'play.ps1', 'uninstall.ps1')) {
+foreach ($file in @('common.ps1', 'launcher.ps1', 'switch-mode.ps1', 'status.ps1', 'play.ps1', 'uninstall.ps1', 'update.ps1')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $root 'app')
 }
 Copy-Item -LiteralPath "$PSScriptRoot\runtimes.json" -Destination (Join-Path $root 'payload')

@@ -65,6 +65,18 @@ int wmain(int argc, wchar_t **argv) {
     int before = Mode();
     TvClick(POINT{m.right - 10, m.top + 5}); CHECK(Mode() == (before + 1) % 4);
     TvClick(POINT{m.left + TV_VALUE + 4, m.top + 5}); CHECK(Mode() == before);
+    // the update row: only when GitHub has a newer TwinPort; Exit takes its place otherwise
+    RECT q = TvRowRect(TV_QUIT);
+    CHECK(TvRowAt(POINT{q.left + 5, q.top + 5}) == TV_QUIT && !TvEnabled(TV_UPDATE));
+    g_update = L"1.0.1";
+    g_tvRow = TV_LAUNCH; TvKey(TK_DOWN); CHECK(g_tvRow == TV_UPDATE);
+    TvKey(TK_RIGHT); CHECK(g_tvRow == TV_UPDATE && g_task == 0);  // left and right change nothing on a button
+    TvKey(TK_DOWN); CHECK(g_tvRow == TV_QUIT);
+    q = TvRowRect(TV_QUIT); CHECK(q.top > TvRowRect(TV_UPDATE).top && TvRowAt(POINT{q.left + 5, q.top + 5}) == TV_QUIT);
+    g_gameRunning = true; CHECK(!TvEnabled(TV_UPDATE)); g_gameRunning = false;
+    g_tvRow = TV_UPDATE;
+    Shot(out + L"\\tv-update.bmp");
+    g_update.clear();
 
     SetMode(1);
     g_mods = true;
@@ -75,6 +87,6 @@ int wmain(int argc, wchar_t **argv) {
     g_tvTitle = TF("launcher.log.failed", "Failed (code {0})", {L"1"});
     g_tvMessage = L"Checking the co-op files...\n[!!] nvngx_dlss.dll not found next to vodka.exe\nReinstall VODKA's components with its launcher, then click Play again.";
     Shot(out + L"\\tv-error.bmp");
-    printf(g_failed ? "%d check(s) failed\n" : "OK: TV screen logic, 3 pictures\n", g_failed);
+    printf(g_failed ? "%d check(s) failed\n" : "OK: TV screen logic, 4 pictures\n", g_failed);
     return g_failed ? 1 : 0;
 }

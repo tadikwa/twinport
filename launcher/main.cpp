@@ -25,7 +25,8 @@
 
 #define VERSION_TEXT L"1.0.0-launcher1"
 static const int W = 676, H = 470;
-static const int TW = 640, TH = 360;  // TV mode (--tv): its own layout, scaled to the whole screen
+static const int TW = 640, TH = 360;
+static const RECT STATUS_BAR{12, 442, 490, 465};  // the build, or the update link  // TV mode (--tv): its own layout, scaled to the whole screen
 
 // ---------------------------------------------------------------- colors and fonts
 static const COLORREF C_FACE = RGB(192, 192, 192), C_LIGHT = RGB(223, 223, 223), C_WHITE = RGB(255, 255, 255),
@@ -109,9 +110,12 @@ enum {
     CMD_VIEW_FIRST, CMD_VIEW_LAST = CMD_VIEW_FIRST + 3, CMD_INVITE,
     CMD_OPEN_LOG, CMD_MESSAGES, CMD_PAD_REPORT, CMD_COPY_TEXT,
     CMD_PLAY_DIRECT, CMD_PLAY_VODKA, CMD_PLAY_NOW,  // appended: tools/showcase posts the numbers above
+    CMD_UPDATE, CMD_ROLLBACK,
 };
-enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED };
-enum { TASK_STATUS = 1, TASK_PLAY, TASK_VERIFY, TASK_UNINSTALL };
+enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED, WM_APP_UPDATE };
+enum { TASK_STATUS = 1, TASK_PLAY, TASK_VERIFY, TASK_UNINSTALL, TASK_UPDATE, TASK_ROLLBACK, TASK_RECOVER };
+static std::wstring g_update, g_previous;  // from app\update.ps1 -Check: a newer GitHub release, the version a rollback gives
+static bool g_relaunch;                    // after an update or a rollback: start the new TwinPort.exe on exit
 
 struct Ctl { int id; RECT rc; };
 static const Ctl CTLS[] = {
@@ -560,7 +564,8 @@ static void PaintMain(HDC dc) {
     // status bar
     Frame(dc, RECT{5, 442, 492, 465}, C_SHADOW, C_WHITE);
     Frame(dc, RECT{496, 442, 671, 465}, C_SHADOW, C_WHITE);
-    Text(dc, TF("launcher.statusbar", "Build {0}     Portable mode supported", {VERSION_TEXT}), RECT{12, 442, 490, 465}, fSmall, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+    if (g_update.empty()) Text(dc, TF("launcher.statusbar", "Build {0}     Portable mode supported", {VERSION_TEXT}), STATUS_BAR, fSmall, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+    else Text(dc, TF("launcher.update.bar", "Build {0}     TwinPort {1} available: click to update", {VERSION_TEXT, g_update}), STATUS_BAR, fUiBold, C_NAVY, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     std::wstring core = St(L"mode");
     core = core == L"Coop" ? T("launcher.core.coop", "Active mode: Co-op") : core == L"Solo" ? T("launcher.core.solo", "Active mode: Solo") : core.empty() ? L"" : T("launcher.core.other", "Active mode: other");
     Text(dc, core, RECT{503, 442, 650, 465}, fSmall, C_BLACK, DT_VCENTER | DT_SINGLELINE);
@@ -591,13 +596,15 @@ template <class F> static void Present(HWND hwnd, int w, int h, F paint) {
 // ---------------------------------------------------------------- TV mode (--tv): a screen of its own for the couch
 // Big rows read from across the room, one controller drives everything (A, B, D-pad or stick, START), the same
 // rain and Windows 95 look as the classic window. Logical 640x360, scaled by a whole number to fill the screen.
-enum { TV_PLAY, TV_MODE, TV_MODS, TV_LAUNCH, TV_QUIT, TV_ROWS };
+enum { TV_PLAY, TV_MODE, TV_MODS, TV_LAUNCH, TV_UPDATE, TV_QUIT, TV_ROWS };  // TV_UPDATE only when GitHub has a newer TwinPort
 static int g_tvRow = TV_PLAY;
 static std::wstring g_tvTitle, g_tvMessage;  // a failure, shown over the menu until A or B
 
 static const int TV_VALUE = 186;  // where a setting's value starts in its row
+static bool TvButton(int r) { return r == TV_PLAY || r == TV_UPDATE || r == TV_QUIT; }
 static RECT TvRowRect(int r) {
     if (r == TV_PLAY) return RECT{130, 104, 510, 136};
+    if (r == TV_QUIT && g_update.empty()) r = TV_UPDATE;  // Exit moves up when there is no update
     int y = 142 + (r - 1) * 24;
     return RECT{130, y, 510, y + 22};
 }
@@ -607,6 +614,7 @@ static bool TvEnabled(int r) {
     case TV_MODE: return Enabled(ID_SOLO);
     case TV_MODS: return Enabled(ID_MODS_CHECK) && !g_busy;
     case TV_LAUNCH: return !g_busy;
+    case TV_UPDATE: return !g_update.empty() && !g_busy && !g_gameRunning;
     }
     return true;
 }
@@ -677,13 +685,14 @@ static void PaintTv(HDC dc) {
     Art(dc, ART_COMPUTER, 16, panel.left + 6, panel.top + 4, 1);
     Text(dc, L"TWINPORT TV", RECT{panel.left + 26, panel.top + 3, panel.right - 6, panel.top + 21}, fTitle, C_WHITE, DT_VCENTER | DT_SINGLELINE);
     for (int r = 0; r < TV_ROWS; r++) {
+        if (r == TV_UPDATE && g_update.empty()) continue;
         RECT rc = TvRowRect(r);
         const bool focus = g_tvRow == r && g_tvMessage.empty(), en = TvEnabled(r);
-        if (r == TV_PLAY || r == TV_QUIT) {  // buttons
+        if (TvButton(r)) {  // buttons
             if (focus) { Frame(dc, Inset(rc, -2), C_BLACK, C_BLACK); }
             Fill(dc, rc.left, rc.top, rc.right, rc.bottom, focus ? C_NAVY : C_FACE);
             Raised(dc, rc);
-            const std::wstring label = r == TV_PLAY ? T("launcher.play", "Play") : T("launcher.exit", "Exit");
+            const std::wstring label = r == TV_PLAY ? T("launcher.play", "Play") : r == TV_UPDATE ? TF("launcher.update.install", "Install TwinPort {0}", {g_update}) : T("launcher.exit", "Exit");
             HFONT f = r == TV_PLAY ? fButton : fUiBold;
             SIZE s; SelectObject(dc, f); GetTextExtentPoint32W(dc, label.c_str(), (int)label.size(), &s);
             int art = r == TV_PLAY ? 22 : 0, x = (rc.left + rc.right - s.cx - art) / 2;
@@ -912,6 +921,9 @@ static void OpenMenu(int i) {
                  {T("launcher.menu.pad_report", "Controller diagnostic..."), CMD_PAD_REPORT, false, false, false},
                  {L"", 0, false, false, true},
                  {T("launcher.menu.uninstall", "Restore Solo and uninstall..."), CMD_UNINSTALL, false, g_busy || g_gameRunning, false}};
+        if (!g_update.empty() || !g_previous.empty()) items.push_back({L"", 0, false, false, true});
+        if (!g_update.empty()) items.push_back({TF("launcher.update.menu", "Install TwinPort {0}...", {g_update}), CMD_UPDATE, false, g_busy || g_gameRunning, false});
+        if (!g_previous.empty()) items.push_back({TF("launcher.rollback.menu", "Go back to TwinPort {0}...", {g_previous}), CMD_ROLLBACK, false, g_busy || g_gameRunning, false});
         break;
     case 3:
         items = {{T("launcher.menu.readme", "Read me"), CMD_README, false, false, false},
@@ -1162,49 +1174,79 @@ static void PostLine(const std::string &bytes) {
     MultiByteToWideChar(CP_UTF8, 0, line.c_str(), (int)line.size(), w->data(), n);
     PostMessageW(g_main, WM_APP_LINE, 0, (LPARAM)w);
 }
+// The command line of one package script, its output in UTF-8.
+static std::wstring ScriptCommand(const std::wstring &script, const std::wstring &args) {
+    std::wstring command = L"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+                           L"try { & " + Quote(g_pkg + L"\\app\\" + script) + L" " + args +
+                           L" 2>&1 | ForEach-Object { \"$_\" } } catch { 'ERROR: ' + $_.Exception.Message; exit 1 }";
+    std::wstring cmdline = L"\"" + PowerShell() + L"\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" +
+                           [&] { std::wstring e; for (wchar_t c : command) { if (c == L'"') e += L"\\\""; else e += c; } return e; }() + L"\"";
+    return cmdline;
+}
+// Runs a command line with no window, on the calling thread; each output line goes to onLine. Returns the exit code.
+template <class F> static DWORD RunHidden(std::wstring cmdline, F onLine) {
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE rd, wr;
+    CreatePipe(&rd, &wr, &sa, 0);
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{sizeof si};
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = wr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi{};
+    DWORD code = 1;
+    if (CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, g_pkg.c_str(), &si, &pi)) {
+        CloseHandle(wr);
+        std::string pending;
+        char buf[4096];
+        DWORD n;
+        while (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n) {
+            pending.append(buf, n);
+            for (size_t p; (p = pending.find('\n')) != std::string::npos; pending.erase(0, p + 1)) onLine(pending.substr(0, p));
+        }
+        if (!pending.empty()) onLine(pending);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    } else {
+        CloseHandle(wr);
+        onLine("ERROR: PowerShell could not be started.");
+    }
+    CloseHandle(rd);
+    return code;
+}
 // Run one package script without a console window. Output lines come back as WM_APP_LINE.
 static void RunScript(int task, const std::wstring &script, const std::wstring &args) {
     g_busy = true;
     if (task != TASK_STATUS) g_error = false;  // the status check that follows a failure must not hide it
     g_output.clear();
     InvalidateRect(g_main, nullptr, FALSE);
-    std::wstring command = L"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
-                           L"try { & " + Quote(g_pkg + L"\\app\\" + script) + L" " + args +
-                           L" 2>&1 | ForEach-Object { \"$_\" } } catch { 'ERROR: ' + $_.Exception.Message; exit 1 }";
-    std::wstring cmdline = L"\"" + PowerShell() + L"\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" +
-                           [&] { std::wstring e; for (wchar_t c : command) { if (c == L'"') e += L"\\\""; else e += c; } return e; }() + L"\"";
-    std::thread([task, cmdline]() mutable {
-        SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
-        HANDLE rd, wr;
-        CreatePipe(&rd, &wr, &sa, 0);
-        SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-        STARTUPINFOW si{sizeof si};
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdOutput = si.hStdError = wr;
-        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-        PROCESS_INFORMATION pi{};
-        DWORD code = 1;
-        if (CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, g_pkg.c_str(), &si, &pi)) {
-            CloseHandle(wr);
-            std::string pending;
-            char buf[4096];
-            DWORD n;
-            while (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n) {
-                pending.append(buf, n);
-                for (size_t p; (p = pending.find('\n')) != std::string::npos; pending.erase(0, p + 1)) PostLine(pending.substr(0, p));
-            }
-            if (!pending.empty()) PostLine(pending);
-            WaitForSingleObject(pi.hProcess, INFINITE);
-            GetExitCodeProcess(pi.hProcess, &code);
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
-        } else {
-            CloseHandle(wr);
-            PostLine("ERROR: PowerShell could not be started.");
-        }
-        CloseHandle(rd);
-        PostMessageW(g_main, WM_APP_DONE, task, code);
+    std::thread([task, cmdline = ScriptCommand(script, args)] {
+        PostMessageW(g_main, WM_APP_DONE, task, RunHidden(cmdline, PostLine));
     }).detach();
+}
+// Asks GitHub, on a thread of its own so Play never waits: update.ps1 -Check answers at most once a day.
+static void CheckUpdate() {
+    std::thread([cmdline = ScriptCommand(L"update.ps1", L"-Check -Current " + Quote(VERSION_TEXT))] {
+        auto *out = new std::string;
+        RunHidden(cmdline, [out](const std::string &line) { *out += line + "\n"; });
+        PostMessageW(g_main, WM_APP_UPDATE, 0, (LPARAM)out);
+    }).detach();
+}
+static void OnUpdateChecked(const std::string &out) {
+    auto value = [&](const char *key) {
+        size_t a = out.find(key);
+        if (a == std::string::npos) return std::wstring();
+        a += strlen(key);
+        std::string v = out.substr(a, out.find_first_of("\r\n", a) - a);
+        return v == "none" || v == "unknown" || v == "off" ? std::wstring() : Widen(v);
+    };
+    g_previous = value("previous=");
+    std::wstring update = value("update=");
+    if (!update.empty() && update != g_update) Log(L"[..] " + TF("launcher.update.log", "TwinPort {0} is available on GitHub: click the status bar, or Tools", {update}));
+    g_update = update;
+    InvalidateRect(g_main, nullptr, FALSE);
 }
 static int g_task = 0;
 // Actions get the folder status.ps1 detected, so the scripts never prompt (they run with no console).
@@ -1272,6 +1314,8 @@ static void OnScriptDone(int task, DWORD code) {
         if (code == 0 && task == TASK_PLAY) { g_playRequested = true; g_holdPadsUntil = GetTickCount64() + 10000; HoldPads(true); Log(L"[OK] " + (g_directRun ? T("launcher.log.direct", "Direct Play: the game is starting, no click in VODKA") : T("launcher.log.opened", "VODKA launcher opened: click Play"))); Log(L"[..] " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join")); Log(L"[..] " + T("launcher.log.menu", "In game, F8 or RB + D-Pad Right opens the TwinPort menu")); }
         if (code == 0 && task == TASK_VERIFY) Log(L"[OK] " + T("launcher.log.verified", "Co-op files verified"));
         if (code == 0 && task == TASK_UNINSTALL) Log(L"[OK] " + T("launcher.log.restored", "Solo restored: this folder can be removed"));
+        if (code == 0 && (task == TASK_UPDATE || task == TASK_ROLLBACK)) { g_relaunch = true; DestroyWindow(g_main); return; }
+        if (code != 0 && task == TASK_RECOVER) g_autoPlayed = true;  // a half-installed TwinPort does not start the game by itself
         if (code != 0) Log(L"[!!] " + TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), C_TERM_ERR);
         if (code != 0 && task == TASK_PLAY) { g_directRun = g_exitAfterGame = false; ShowMain(); }
         if (code != 0 && g_tv) { g_tvTitle = TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}); g_tvMessage = g_output.empty() ? Messages() : g_output; }
@@ -2466,6 +2510,22 @@ static void Command(int cmd) {
         g_task = TASK_UNINSTALL;
         RunScript(TASK_UNINSTALL, L"uninstall.ps1", L"-Portable" + VodkaArg());
         break;
+    case CMD_UPDATE:
+        if (g_busy || g_update.empty()) return;
+        if (!g_tv && MessageBoxW(g_main, TF("launcher.update.confirm", "Install TwinPort {0} from its GitHub release?\n\nTwinPort restarts. Your settings are kept, and Tools can bring back this version.", {g_update}).c_str(),
+                                 L"TwinPort", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+        Log(L"> " + TF("launcher.update.install", "Install TwinPort {0}", {g_update}));
+        g_task = TASK_UPDATE;
+        RunScript(TASK_UPDATE, L"update.ps1", L"-Install -Current " + Quote(VERSION_TEXT));
+        break;
+    case CMD_ROLLBACK:
+        if (g_busy || g_previous.empty()) return;
+        if (MessageBoxW(g_main, TF("launcher.rollback.confirm", "Go back to TwinPort {0}?\n\nTwinPort restarts. Your settings are kept.", {g_previous}).c_str(),
+                        L"TwinPort", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+        Log(L"> " + TF("launcher.rollback.menu", "Go back to TwinPort {0}...", {g_previous}));
+        g_task = TASK_ROLLBACK;
+        RunScript(TASK_ROLLBACK, L"update.ps1", L"-Rollback");
+        break;
     case CMD_README: OpenPath(g_pkg + L"\\README.txt"); break;
     case CMD_ABOUT: ShowAbout(); break;
     case CMD_CONTROLLERS: ShowControllers(); break;
@@ -2521,9 +2581,10 @@ static void TvKey(int key) {
             if (TvEnabled(g_tvRow)) break;
         }
     } else if (key == TK_LEFT || key == TK_RIGHT) {
-        if (g_tvRow != TV_PLAY && g_tvRow != TV_QUIT) TvChange(g_tvRow, key == TK_RIGHT ? 1 : -1);
+        if (!TvButton(g_tvRow)) TvChange(g_tvRow, key == TK_RIGHT ? 1 : -1);
     } else if (key == TK_OK) {
         if (g_tvRow == TV_PLAY) Command(CMD_PLAY);
+        else if (g_tvRow == TV_UPDATE) Command(CMD_UPDATE);  // the row's own words are the confirmation
         else if (g_tvRow == TV_QUIT) Command(CMD_EXIT);
         else TvChange(g_tvRow, 1);
     } else if (key == TK_BACK) g_tvRow = TV_QUIT;  // B never quits by itself: it goes to Exit, A confirms
@@ -2536,7 +2597,11 @@ static POINT TvPoint(HWND h, LPARAM l) {
     return POINT{(GET_X_LPARAM(l) - x) / s, (GET_Y_LPARAM(l) - y) / s};
 }
 static int TvRowAt(POINT p) {
-    for (int r = 0; r < TV_ROWS; r++) { RECT rc = TvRowRect(r); if (PtInRect(&rc, p)) return r; }
+    for (int r = 0; r < TV_ROWS; r++) {
+        if (r == TV_UPDATE && g_update.empty()) continue;
+        RECT rc = TvRowRect(r);
+        if (PtInRect(&rc, p)) return r;
+    }
     return -1;
 }
 static void TvClick(POINT p) {
@@ -2544,7 +2609,7 @@ static void TvClick(POINT p) {
     int r = TvRowAt(p);
     if (r < 0 || !TvEnabled(r)) return;
     g_tvRow = r;
-    if (r == TV_PLAY || r == TV_QUIT) TvKey(TK_OK);
+    if (TvButton(r)) TvKey(TK_OK);
     else TvKey(p.x < (TvRowRect(r).left + TV_VALUE + TvRowRect(r).right) / 2 ? TK_LEFT : TK_RIGHT);  // left half of the value: back
 }
 // Every 33 ms: all the controllers together drive the menu, through SDL (the pads PollPads opened in TV mode) or
@@ -2606,7 +2671,13 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (g_tv) { g_rainRows = 41; SetTimer(h, 5, 33, nullptr); }  // TV: rain down to the horizon, controller menu
         PollPads();
         PollProcesses();
-        Refresh();
+        if (GetFileAttributesW((g_pkg + L"\\updates\\transaction.json").c_str()) != INVALID_FILE_ATTRIBUTES) {
+            // an update was cut (crash, power cut): put the previous version back before anything else
+            Log(L"> " + T("launcher.update.recover", "Undo the interrupted update"));
+            g_task = TASK_RECOVER;
+            RunScript(TASK_RECOVER, L"update.ps1", L"-Recover");  // OnScriptDone refreshes after it
+        } else Refresh();
+        CheckUpdate();
         return 0;
     case WM_TIMER:
         if (IsIconic(h) && w != 4) return 0;  // the game is still watched while minimized (--play ends with it)
@@ -2661,6 +2732,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         int id = HitTest(p), was = g_pressed;
         g_pressed = 0;
         if (id == was && was) Activate(id);
+        if (!was && !g_update.empty() && PtInRect(&STATUS_BAR, p)) Command(CMD_UPDATE);
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     }
@@ -2711,6 +2783,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_COMMAND: Command(LOWORD(w)); return 0;
     case WM_APP_LINE: { auto *s = (std::wstring *)l; OnScriptLine(*s); delete s; return 0; }
     case WM_APP_DONE: OnScriptDone((int)w, (DWORD)l); return 0;
+    case WM_APP_UPDATE: { auto *s = (std::string *)l; OnUpdateChecked(*s); delete s; return 0; }
     case WM_APP_POPUP_CLOSED: ClosePopup(); return 0;
     case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) ClosePopup(); return 0;
     case WM_DESTROY: ClosePopup(); StopRemoteHost(); SdlStop(); PostQuitMessage(0); return 0;
@@ -2817,5 +2890,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (g_relaunch) ShellExecuteW(nullptr, L"open", (g_pkg + L"\\TwinPort.exe").c_str(), g_tv ? L"--tv" : nullptr, g_pkg.c_str(), SW_SHOWNORMAL);
     return 0;
 }
