@@ -355,7 +355,7 @@ function Add-Put($Path, $Source, $Inventory, $From) {
     $old = Get-FileSha $full
     $new = Get-Sha256 $Source
     if ($old -eq $new) { return }
-    if ($old -and $Inventory -and $Inventory[$Path] -ne $old) { $script:Kept.Add([pscustomobject]@{ Path = $Path; From = $From }) }
+    if ($old -and $Inventory -and $Path -ne 'inventory.json' -and $Inventory[$Path] -ne $old) { $script:Kept.Add([pscustomobject]@{ Path = $Path; From = $From }) }
     $script:Steps.Add([pscustomobject]@{ Path = $Path; Action = 'put'; Old = $old; New = $new })
 }
 # A file the change removes, only if it is still the one TwinPort shipped.

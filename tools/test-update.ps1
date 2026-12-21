@@ -246,6 +246,7 @@ Check 'obsolete file changed by the player kept' ($state2['lang\it.ini'] -eq (Sh
 Check 'replaced file changed by the player copied to updates\kept' ((Get-Content -Raw -LiteralPath (Join-Path $installed 'updates\kept\1.0.0\README.txt')) -ceq 'my notes' -and $state2['README.txt'] -eq (Sha 'TwinPort 2.0.0'))
 $userKept = $true; foreach ($name in $user.Keys) { if ($name -notin 'README.txt' -and $state2[$name] -ne $state1[$name]) { $userKept = $false } }
 Check 'player settings untouched, payload folder with their files kept' $userKept
+Check 'inventory.json is never taken for a player change' (!(Test-Path -LiteralPath (Join-Path $installed 'updates\kept\1.0.0\inventory.json')) -and $notes -notmatch 'inventory\.json')
 $left = @(Get-ChildItem -LiteralPath (Join-Path $installed 'updates') -Name | Where-Object { $_ -notin 'last.json', 'check.json', 'engine', 'kept', 'apply.log' })
 Check 'only the last change is kept in updates\' ($left.Count -eq 1 -and $left[0] -like 'txn-*' -and !(Test-Path -LiteralPath (Join-Path $installed "updates\$($left[0])\staging")))
 Check 'check names the previous version' ((Run '-Check', '-Current', '2.0.0', '-Api', $api) -eq 0 -and $out -match 'previous=1\.0\.0')
