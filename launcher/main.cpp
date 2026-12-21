@@ -25,6 +25,7 @@
 
 #define VERSION_TEXT L"1.0.0-launcher1"
 static const int W = 676, H = 470;
+static const int TW = 640, TH = 360;  // TV mode (--tv): its own layout, scaled to the whole screen
 
 // ---------------------------------------------------------------- colors and fonts
 static const COLORREF C_FACE = RGB(192, 192, 192), C_LIGHT = RGB(223, 223, 223), C_WHITE = RGB(255, 255, 255),
@@ -79,7 +80,7 @@ static bool g_coop = true, g_mods = false, g_busy = false, g_statusLoaded = fals
 static bool g_gameRunning = false, g_launcherRunning = false, g_playRequested = false;
 // Direct Play: Play starts the game with vodka-launcher.exe --play (VODKA's saved settings, no VODKA window).
 // g_direct is the player's choice (launcher-play.txt, off by default); --play on the command line always plays directly.
-static bool g_direct = false, g_directRun = false, g_argPlay = false, g_argTv = false, g_exitAfterGame = false, g_autoPlayed = false;
+static bool g_direct = false, g_directRun = false, g_argPlay = false, g_tv = false, g_exitAfterGame = false, g_autoPlayed = false;
 // Co-op view, kept in twinport-second-view.cfg (read by the plugin at start): 0 shared camera,
 // 1 split top and bottom, 2 split side by side, 3 Remote (player 2's view on another PC).
 static int g_view = 0;
@@ -295,15 +296,17 @@ static unsigned g_tick = 0;
 static unsigned Rand() { g_seed = g_seed * 1664525u + 1013904223u; return g_seed >> 8; }
 
 static void InitRain() {
-    // Heads start anywhere in the sky, so the rain is already falling on the first frame.
-    for (int x = BANNER.left + 4; x < BANNER.right - 4; x += 7)
+    // Heads start anywhere in the sky, so the rain is already falling on the first frame. x is from the scene's left
+    // edge, as wide as the TV screen: the classic banner clips what it has no room for.
+    for (int x = 4; x < TW - 4; x += 7)
         g_drops.push_back({x, (int)(Rand() % 80) - 20, 5 + (int)(Rand() % 8), 1 + (int)(Rand() % 3)});
 }
+static int g_rainRows = 14;  // rows of rain above the horizon: 14 in the banner, more on the TV screen
 static void StepRain() {
     g_tick++;
     for (auto &d : g_drops) {
         d.head += d.speed;
-        if (d.head / 4 - d.len > 14) { d.head = -(int)(Rand() % 40); d.len = 5 + Rand() % 8; d.speed = 1 + Rand() % 3; }
+        if (d.head / 4 - d.len > g_rainRows) { d.head = -(int)(Rand() % 40); d.len = 5 + Rand() % 8; d.speed = 1 + Rand() % 3; }
     }
 }
 // A 3x5 glyph that stays in its cell and only changes now and then, like the film's code.
@@ -312,23 +315,24 @@ static unsigned CellGlyph(int x, int row, unsigned epoch) {
     h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
     return (h & 0x7FFF) | 0x12;
 }
-static void DrawBanner(HDC dc) {
-    const int L = BANNER.left, T = BANNER.top, R = BANNER.right, B = BANNER.bottom, horizon = T + 84;
+// Rain above the horizon, perspective grid below, inside b.
+static void DrawScene(HDC dc, RECT b, int horizon) {
+    const int L = b.left, T = b.top, R = b.right, B = b.bottom;
     Fill(dc, L, T, R, B, C_BLACK);
     HRGN clip = CreateRectRgn(L, T, R, horizon);
     SelectClipRgn(dc, clip);
     for (auto &d : g_drops)
         for (int i = 0; i < d.len; i++) {
-            int row = d.head / 4 - i, y = T + row * 6;
+            int row = d.head / 4 - i, x = L + d.x, y = T + row * 6;
             if (row < 0 || y >= horizon) continue;
             int level = 200 - i * 170 / d.len;
             COLORREF c = i == 0 ? RGB(180, 255, 180) : RGB(0, std::max(40, level), 0);
             unsigned bits = CellGlyph(d.x, row, i == 0 ? g_tick : (g_tick + d.x) / 40);
             for (int k = 0; k < 15; k++)
-                if (bits & (1u << k)) Fill(dc, d.x + k % 3, y + k / 3, d.x + k % 3 + 1, y + k / 3 + 1, c);
+                if (bits & (1u << k)) Fill(dc, x + k % 3, y + k / 3, x + k % 3 + 1, y + k / 3 + 1, c);
         }
     DeleteObject(clip);
-    clip = CreateRectRgn(L, horizon, R, B);  // perspective grid, kept inside the banner
+    clip = CreateRectRgn(L, horizon, R, B);  // perspective grid, kept inside the scene
     SelectClipRgn(dc, clip);
     const int cx = (L + R) / 2;
     for (int i = 0; i < 9; i++) {
@@ -347,17 +351,23 @@ static void DrawBanner(HDC dc) {
     SelectClipRgn(dc, nullptr);
     DeleteObject(clip);
     Fill(dc, L, horizon, R, horizon + 1, RGB(0, 200, 0));
-    // title
+}
+// TWINPORT between its bolts, LOCAL CO-OP under it; y is the top of the big letters.
+static void DrawTitle(HDC dc, int cx, int y) {
     const int block = 4, adv = 5 * block + 5, word = 8 * adv - 5;
-    BlockText(dc, L"TWINPORT", cx - word / 2, T + 27, block, adv, RGB(96, 255, 96), RGB(0, 90, 0));
+    BlockText(dc, L"TWINPORT", cx - word / 2, y, block, adv, RGB(96, 255, 96), RGB(0, 90, 0));
     const bool flash = g_tick % 100 < 3;  // a short flash about every 9 s
-    Bolt(dc, cx - word / 2 - 32, T + 26, false, flash);
-    Bolt(dc, cx + word / 2 + 14, T + 26, true, flash);
+    Bolt(dc, cx - word / 2 - 32, y - 1, false, flash);
+    Bolt(dc, cx + word / 2 + 14, y - 1, true, flash);
     const int adv2 = 18, word2 = 11 * adv2 - 8;
-    int x2 = cx - word2 / 2, y2 = T + 64;
+    int x2 = cx - word2 / 2, y2 = y + 37;
     Fill(dc, x2 - 40, y2 + 6, x2 - 10, y2 + 8, RGB(160, 255, 160));
     Fill(dc, x2 + word2 + 10, y2 + 6, x2 + word2 + 40, y2 + 8, RGB(160, 255, 160));
     BlockText(dc, L"LOCAL CO-OP", x2, y2, 2, adv2, RGB(200, 255, 200), CLR_INVALID);
+}
+static void DrawBanner(HDC dc) {
+    DrawScene(dc, BANNER, BANNER.top + 84);
+    DrawTitle(dc, (BANNER.left + BANNER.right) / 2, BANNER.top + 27);
 }
 
 // ---------------------------------------------------------------- main window painting
@@ -572,6 +582,207 @@ template <class F> static void Present(HWND hwnd, int w, int h, F paint) {
     HGDIOBJ old = SelectObject(mem, bmp);
     paint(mem);
     StretchBlt(wdc, 0, 0, w * g_scale, h * g_scale, mem, 0, 0, w, h, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(hwnd, &ps);
+}
+
+// ---------------------------------------------------------------- TV mode (--tv): a screen of its own for the couch
+// Big rows read from across the room, one controller drives everything (A, B, D-pad or stick, START), the same
+// rain and Windows 95 look as the classic window. Logical 640x360, scaled by a whole number to fill the screen.
+enum { TV_PLAY, TV_MODE, TV_MODS, TV_LAUNCH, TV_QUIT, TV_ROWS };
+static int g_tvRow = TV_PLAY;
+static std::wstring g_tvTitle, g_tvMessage;  // a failure, shown over the menu until A or B
+
+static const int TV_VALUE = 186;  // where a setting's value starts in its row
+static RECT TvRowRect(int r) {
+    if (r == TV_PLAY) return RECT{130, 104, 510, 136};
+    int y = 142 + (r - 1) * 24;
+    return RECT{130, y, 510, y + 22};
+}
+static bool TvEnabled(int r) {
+    switch (r) {
+    case TV_PLAY: return Enabled(ID_PLAY);
+    case TV_MODE: return Enabled(ID_SOLO);
+    case TV_MODS: return Enabled(ID_MODS_CHECK) && !g_busy;
+    case TV_LAUNCH: return !g_busy;
+    }
+    return true;
+}
+static std::wstring TvLabel(int r) {
+    switch (r) {
+    case TV_MODE: return T("launcher.mode", "Mode");
+    case TV_MODS: return T("launcher.external_mods", "Load external mods");
+    case TV_LAUNCH: return T("launcher.tv.launch", "Launch");
+    }
+    return L"";
+}
+static std::wstring TvValue(int r) {
+    switch (r) {
+    case TV_MODE: return ModeName(Mode());
+    case TV_MODS: return g_mods && g_coop ? T("launcher.tv.on", "On") : T("launcher.tv.off", "Off");
+    case TV_LAUNCH: return g_direct ? T("launcher.tv.direct", "Game directly") : T("launcher.tv.vodka", "VODKA launcher");
+    }
+    return L"";
+}
+static void Arrow(HDC dc, int x, int cy, int h, bool left, COLORREF c) {  // a solid triangle h pixels wide
+    for (int i = 0; i < h; i++) {
+        int px = left ? x + i : x + h - 1 - i;
+        Fill(dc, px, cy - i, px + 1, cy + i + 1, c);
+    }
+}
+static void Disc(HDC dc, int x, int y, int d, COLORREF c, const wchar_t *letter) {  // a controller face button
+    HBRUSH b = CreateSolidBrush(c);
+    HGDIOBJ ob = SelectObject(dc, b), op = SelectObject(dc, GetStockObject(BLACK_PEN));
+    Ellipse(dc, x, y, x + d, y + d);
+    SelectObject(dc, ob); SelectObject(dc, op);
+    DeleteObject(b);
+    Text(dc, letter, RECT{x, y, x + d, y + d}, fUiBold, C_WHITE, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+// One hint of the bottom bar: its button, then its word. Returns where the next one starts.
+static int TvHint(HDC dc, int x, int kind, const std::wstring &word) {
+    const int y = 343;
+    if (kind == 0) { Disc(dc, x, y, 15, RGB(16, 150, 16), L"A"); x += 19; }
+    else if (kind == 1) { Disc(dc, x, y, 15, RGB(200, 24, 24), L"B"); x += 19; }
+    else if (kind == 2) { Arrow(dc, x, y + 7, 7, true, C_BLACK); Arrow(dc, x + 10, y + 7, 7, false, C_BLACK); x += 21; }
+    else { RECT r{x, y + 1, x + 40, y + 14}; Fill(dc, r.left, r.top, r.right, r.bottom, C_SHADOW); Text(dc, L"START", r, fSmall, C_WHITE, DT_CENTER | DT_VCENTER | DT_SINGLELINE); x += 44; }
+    SIZE s; SelectObject(dc, fUi); GetTextExtentPoint32W(dc, word.c_str(), (int)word.size(), &s);
+    Text(dc, word, RECT{x, 340, x + s.cx + 2, 360}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+    return x + s.cx + 16;
+}
+// The last lines of a text, as many as fit, for the message box.
+static std::vector<std::wstring> LastLines(const std::wstring &text, size_t n) {
+    std::vector<std::wstring> all;
+    size_t a = 0;
+    while (a <= text.size()) {
+        size_t b = text.find(L'\n', a);
+        if (b == std::wstring::npos) b = text.size();
+        std::wstring line = text.substr(a, b - a);
+        while (!line.empty() && (line.back() == L'\r' || line.back() == L' ')) line.pop_back();
+        if (!line.empty() && line != L"----") all.push_back(line);
+        a = b + 1;
+    }
+    if (all.size() > n) all.erase(all.begin(), all.end() - n);
+    return all;
+}
+static void PaintTv(HDC dc) {
+    DrawScene(dc, RECT{0, 0, TW, TH}, 250);
+    DrawTitle(dc, TW / 2, 12);
+    // the menu, a Windows 95 window over the rain
+    RECT panel{110, 76, 530, 290};
+    Fill(dc, panel.left, panel.top, panel.right, panel.bottom, C_FACE);
+    Raised(dc, panel);
+    Fill(dc, panel.left + 3, panel.top + 3, panel.right - 3, panel.top + 21, C_NAVY);
+    Art(dc, ART_COMPUTER, 16, panel.left + 6, panel.top + 4, 1);
+    Text(dc, L"TWINPORT TV", RECT{panel.left + 26, panel.top + 3, panel.right - 6, panel.top + 21}, fTitle, C_WHITE, DT_VCENTER | DT_SINGLELINE);
+    for (int r = 0; r < TV_ROWS; r++) {
+        RECT rc = TvRowRect(r);
+        const bool focus = g_tvRow == r && g_tvMessage.empty(), en = TvEnabled(r);
+        if (r == TV_PLAY || r == TV_QUIT) {  // buttons
+            if (focus) { Frame(dc, Inset(rc, -2), C_BLACK, C_BLACK); }
+            Fill(dc, rc.left, rc.top, rc.right, rc.bottom, focus ? C_NAVY : C_FACE);
+            Raised(dc, rc);
+            const std::wstring label = r == TV_PLAY ? T("launcher.play", "Play") : T("launcher.exit", "Exit");
+            HFONT f = r == TV_PLAY ? fButton : fUiBold;
+            SIZE s; SelectObject(dc, f); GetTextExtentPoint32W(dc, label.c_str(), (int)label.size(), &s);
+            int art = r == TV_PLAY ? 22 : 0, x = (rc.left + rc.right - s.cx - art) / 2;
+            if (art) Art(dc, ART_PLAY, 16, x, (rc.top + rc.bottom) / 2 - 8, 1, !en);
+            RECT t{x + art, rc.top, rc.right, rc.bottom};
+            if (en) Text(dc, label, t, f, focus ? C_WHITE : C_BLACK, DT_VCENTER | DT_SINGLELINE);
+            else GrayText(dc, label, t, f, DT_VCENTER | DT_SINGLELINE);
+            continue;
+        }
+        // a setting: its name, then its value between the arrows that change it
+        if (focus) Fill(dc, rc.left, rc.top, rc.right, rc.bottom, C_NAVY);
+        const COLORREF ink = !en ? C_SHADOW : focus ? C_WHITE : C_BLACK;
+        Text(dc, TvLabel(r), RECT{rc.left + 6, rc.top, rc.left + TV_VALUE - 6, rc.bottom}, fUiBold, ink, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        RECT v{rc.left + TV_VALUE, rc.top + 2, rc.right - 4, rc.bottom - 2};
+        Sunken(dc, v);
+        Fill(dc, v.left + 2, v.top + 2, v.right - 2, v.bottom - 2, en ? C_WHITE : C_FACE);
+        const int cy = (v.top + v.bottom) / 2;
+        Arrow(dc, v.left + 5, cy, 5, true, en ? C_BLACK : C_SHADOW);
+        Arrow(dc, v.right - 10, cy, 5, false, en ? C_BLACK : C_SHADOW);
+        RECT t{v.left + 14, v.top, v.right - 14, v.bottom};
+        if (en) Text(dc, TvValue(r), t, fUi, C_BLACK, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        else GrayText(dc, TvValue(r), t, fUi, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    EtchedLine(dc, panel.left + 10, panel.right - 10, 262);
+    COLORREF sc; std::wstring st = StatusText(sc);
+    Text(dc, st, RECT{panel.left + 12, 266, panel.left + 200, 286}, fUiBold, sc, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    Text(dc, RuntimeText(), RECT{panel.left + 200, 266, panel.right - 12, 286}, fUi, C_BLACK, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    // the last console line, as in the classic window's terminal
+    Sunken(dc, RECT{18, 294, TW - 18, 314});
+    Fill(dc, 20, 296, TW - 20, 312, C_BLACK);
+    if (!g_console.empty())
+        Text(dc, g_console.back().text, RECT{26, 296, TW - 26, 312}, fTerm, g_console.back().color, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    for (int p = 0; p < PLAYERS; p++) {  // P1 to P4 and their controllers
+        RECT r{18 + p * 152, 318, 18 + p * 152 + 148, 336};
+        Fill(dc, r.left, r.top, r.right, r.bottom, C_FACE);
+        Raised(dc, r);
+        Text(dc, L"P" + std::to_wstring(p + 1), RECT{r.left + 5, r.top, r.left + 25, r.bottom}, fUiBold, C_BLACK, DT_VCENTER | DT_SINGLELINE);
+        Text(dc, PlayerText(p), RECT{r.left + 26, r.top, r.right - 4, r.bottom}, fUi, C_BLACK, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+    // the taskbar: what each button does, and the build
+    Fill(dc, 0, 340, TW, TH, C_FACE);
+    Fill(dc, 0, 340, TW, 341, C_LIGHT);
+    Fill(dc, 0, 341, TW, 342, C_WHITE);
+    int x = 8;
+    if (g_tvMessage.empty()) {
+        x = TvHint(dc, x, 0, T("launcher.tv.select", "Select"));
+        x = TvHint(dc, x, 1, T("launcher.tv.back", "Back"));
+        x = TvHint(dc, x, 2, T("launcher.tv.change", "Change"));
+        TvHint(dc, x, 3, T("launcher.play", "Play"));
+    } else TvHint(dc, x, 0, T("launcher.tv.close", "Close"));
+    Sunken(dc, RECT{TW - 128, 343, TW - 6, 358});
+    Text(dc, VERSION_TEXT, RECT{TW - 124, 343, TW - 8, 358}, fSmall, C_BLACK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (g_tvMessage.empty()) return;
+    // a failure: the end of what the script said, in a message box over the menu
+    RECT box{70, 60, 570, 306};
+    Fill(dc, box.left, box.top, box.right, box.bottom, C_FACE);
+    Raised(dc, box);
+    Fill(dc, box.left + 3, box.top + 3, box.right - 3, box.top + 21, C_NAVY);
+    Text(dc, g_tvTitle, RECT{box.left + 8, box.top + 3, box.right - 8, box.top + 21}, fUiBold, C_WHITE, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    Sunken(dc, RECT{box.left + 10, box.top + 28, box.right - 10, box.bottom - 40});
+    Fill(dc, box.left + 12, box.top + 30, box.right - 12, box.bottom - 42, C_BLACK);
+    int y = box.top + 34;
+    SelectObject(dc, fTerm);
+    for (const auto &line : LastLines(g_tvMessage, 8)) {  // wrapped, read from across the room; what does not fit is cut
+        RECT r{box.left + 18, y, box.right - 18, y};
+        DrawTextW(dc, line.c_str(), (int)line.size(), &r, DT_WORDBREAK | DT_CALCRECT);
+        r.bottom = std::min(r.bottom, (LONG)box.bottom - 44);
+        r.right = box.right - 18;
+        Text(dc, line, r, fTerm, line.compare(0, 4, L"[!!]") ? C_TERM : C_TERM_ERR, DT_WORDBREAK);
+        y = r.bottom;
+        if (y >= box.bottom - 44) break;
+    }
+    RECT ok{TW / 2 - 50, box.bottom - 32, TW / 2 + 50, box.bottom - 10};
+    Frame(dc, Inset(ok, -1), C_BLACK, C_BLACK);
+    Raised(dc, ok);
+    Disc(dc, ok.left + 8, ok.top + 4, 14, RGB(16, 150, 16), L"A");
+    Text(dc, L"OK", RECT{ok.left + 24, ok.top, ok.right, ok.bottom}, fUiBold, C_BLACK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+// The TV screen fills the window: whole-number scale, centred, black around it.
+static void TvLayout(HWND h, int &s, int &x, int &y) {
+    RECT c; GetClientRect(h, &c);
+    s = std::max(1, (int)std::min(c.right / TW, c.bottom / TH));
+    x = (c.right - TW * s) / 2;
+    y = (c.bottom - TH * s) / 2;
+}
+static void PresentTv(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC wdc = BeginPaint(hwnd, &ps);
+    int s, x, y;
+    TvLayout(hwnd, s, x, y);
+    RECT c; GetClientRect(hwnd, &c);
+    HDC mem = CreateCompatibleDC(wdc);
+    HBITMAP bmp = CreateCompatibleBitmap(wdc, TW, TH);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    PaintTv(mem);
+    ExcludeClipRect(wdc, x, y, x + TW * s, y + TH * s);
+    FillRect(wdc, &c, (HBRUSH)GetStockObject(BLACK_BRUSH));
+    SelectClipRgn(wdc, nullptr);
+    StretchBlt(wdc, x, y, TW * s, TH * s, mem, 0, 0, TW, TH, SRCCOPY);
     SelectObject(mem, old);
     DeleteObject(bmp);
     DeleteDC(mem);
@@ -1063,7 +1274,8 @@ static void OnScriptDone(int task, DWORD code) {
         if (code == 0 && task == TASK_UNINSTALL) Log(L"[OK] " + T("launcher.log.restored", "Solo restored: this folder can be removed"));
         if (code != 0) Log(L"[!!] " + TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), C_TERM_ERR);
         if (code != 0 && task == TASK_PLAY) { g_directRun = g_exitAfterGame = false; ShowMain(); }
-        if (code != 0) ShowText(TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), g_output + L"\n----\n" + Messages());
+        if (code != 0 && g_tv) { g_tvTitle = TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}); g_tvMessage = g_output.empty() ? Messages() : g_output; }
+        else if (code != 0) ShowText(TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), g_output + L"\n----\n" + Messages());
         Refresh();
     }
     InvalidateRect(g_main, nullptr, FALSE);
@@ -1352,7 +1564,7 @@ static void HoldPads(bool hold) {
 static bool UsingSdl() { return g_sdl.on || g_sdlHeld; }
 // The slots as the game will give them: SDL's, or XInput's when VODKA has no SDL3.dll (0.9.2's way).
 static bool ScanPads(bool emptySlotsToo) {
-    if (g_sdl.on) return SdlScan(g_ctl != nullptr);
+    if (g_sdl.on) return SdlScan(g_ctl != nullptr || g_tv);  // open: read in the Game Controllers window and on the TV screen
     if (g_sdlHeld) return HeldScan();
     return XInputScan(emptySlotsToo);
 }
@@ -2143,6 +2355,7 @@ static void PollProcesses() {
         Log(game ? L"[OK] " + TF("launcher.log.game_started", "Game started ({0})", {which}) : L"[OK] " + T("launcher.log.game_closed", "Game closed"));
         if (!game) g_playRequested = g_directRun = false;
         if (!game && g_exitAfterGame) { PostMessageW(g_main, WM_COMMAND, CMD_EXIT, 0); return; }  // --play: Steam sees the end of the game
+        if (!game && g_tv) ShowMain();  // back to the TV menu
         if (game && g_coop && g_view == 3) StartRemoteHost();
         if (!game) StopRemoteHost();
         if (!game) {  // the split direction may have been changed in the game's menu
@@ -2291,6 +2504,90 @@ static void MoveFocus(int dir) {
     InvalidateRect(g_main, nullptr, FALSE);
 }
 
+// ---------------------------------------------------------------- TV mode input: keyboard, mouse and controllers
+enum { TK_UP, TK_DOWN, TK_LEFT, TK_RIGHT, TK_OK, TK_BACK, TK_START };
+static void TvChange(int r, int dir) {
+    if (!TvEnabled(r)) return;
+    if (r == TV_MODE) { int n = HasRemote() ? 5 : 4; SetMode((Mode() + dir + n) % n); }
+    if (r == TV_MODS) g_mods = !g_mods;
+    if (r == TV_LAUNCH) SavePlayChoice(!g_direct);
+}
+static void TvKey(int key) {
+    if (!g_tvMessage.empty()) {  // the message box takes A and B only
+        if (key == TK_OK || key == TK_BACK) g_tvMessage.clear();
+    } else if (key == TK_UP || key == TK_DOWN) {
+        for (int k = 0; k < TV_ROWS; k++) {  // the next row that can be used, round the list
+            g_tvRow = (g_tvRow + (key == TK_DOWN ? 1 : TV_ROWS - 1)) % TV_ROWS;
+            if (TvEnabled(g_tvRow)) break;
+        }
+    } else if (key == TK_LEFT || key == TK_RIGHT) {
+        if (g_tvRow != TV_PLAY && g_tvRow != TV_QUIT) TvChange(g_tvRow, key == TK_RIGHT ? 1 : -1);
+    } else if (key == TK_OK) {
+        if (g_tvRow == TV_PLAY) Command(CMD_PLAY);
+        else if (g_tvRow == TV_QUIT) Command(CMD_EXIT);
+        else TvChange(g_tvRow, 1);
+    } else if (key == TK_BACK) g_tvRow = TV_QUIT;  // B never quits by itself: it goes to Exit, A confirms
+    else if (key == TK_START) Command(CMD_PLAY);
+    if (g_main) InvalidateRect(g_main, nullptr, FALSE);
+}
+static POINT TvPoint(HWND h, LPARAM l) {
+    int s, x, y;
+    TvLayout(h, s, x, y);
+    return POINT{(GET_X_LPARAM(l) - x) / s, (GET_Y_LPARAM(l) - y) / s};
+}
+static int TvRowAt(POINT p) {
+    for (int r = 0; r < TV_ROWS; r++) { RECT rc = TvRowRect(r); if (PtInRect(&rc, p)) return r; }
+    return -1;
+}
+static void TvClick(POINT p) {
+    if (!g_tvMessage.empty()) { TvKey(TK_OK); return; }
+    int r = TvRowAt(p);
+    if (r < 0 || !TvEnabled(r)) return;
+    g_tvRow = r;
+    if (r == TV_PLAY || r == TV_QUIT) TvKey(TK_OK);
+    else TvKey(p.x < (TvRowRect(r).left + TV_VALUE + TvRowRect(r).right) / 2 ? TK_LEFT : TK_RIGHT);  // left half of the value: back
+}
+// Every 33 ms: all the controllers together drive the menu, through SDL (the pads PollPads opened in TV mode) or
+// XInput. Only while TwinPort is in front and the game is closed; a button already held when that starts (the A
+// that launched TwinPort from Big Picture) counts only once released.
+static void TvPadTick() {
+    static WORD prev = 0;
+    static bool active = false;
+    static int heldDir = -1;
+    static ULONGLONG nextRepeat = 0;
+    const bool now = GetForegroundWindow() == g_main && !g_gameRunning;
+    WORD buttons = 0;
+    int lx = 0, ly = 0;
+    auto add = [&](const XINPUT_GAMEPAD &g) {
+        buttons |= g.wButtons;
+        if (std::abs((int)g.sThumbLX) > std::abs(lx)) lx = g.sThumbLX;
+        if (std::abs((int)g.sThumbLY) > std::abs(ly)) ly = g.sThumbLY;
+    };
+    if (now && g_sdl.on) {
+        g_sdl.UpdateGamepads();
+        for (auto &p : g_info) if (p.gp) add(SdlState(p.gp));
+    } else if (now && g_xinput)
+        for (DWORD u = 0; u < XUSER_MAX_COUNT; u++) { XINPUT_STATE st{}; if (g_xinput(u, &st) == ERROR_SUCCESS) add(st.Gamepad); }
+    const int dead = 16000;
+    if (lx < -dead) buttons |= XINPUT_GAMEPAD_DPAD_LEFT;
+    if (lx > dead) buttons |= XINPUT_GAMEPAD_DPAD_RIGHT;
+    if (ly > dead) buttons |= XINPUT_GAMEPAD_DPAD_UP;
+    if (ly < -dead) buttons |= XINPUT_GAMEPAD_DPAD_DOWN;
+    if (!now || !active) { active = now; prev = buttons; heldDir = -1; return; }
+    const WORD pressed = buttons & ~prev;
+    prev = buttons;
+    if (pressed & XINPUT_GAMEPAD_A) TvKey(TK_OK);
+    if (pressed & XINPUT_GAMEPAD_B) TvKey(TK_BACK);
+    if (pressed & XINPUT_GAMEPAD_START) TvKey(TK_START);
+    static const struct { WORD bit; int key; } DIRS[] = {{XINPUT_GAMEPAD_DPAD_UP, TK_UP}, {XINPUT_GAMEPAD_DPAD_DOWN, TK_DOWN},
+                                                         {XINPUT_GAMEPAD_DPAD_LEFT, TK_LEFT}, {XINPUT_GAMEPAD_DPAD_RIGHT, TK_RIGHT}};
+    int dir = -1;
+    for (const auto &d : DIRS) if (buttons & d.bit) { dir = d.key; break; }
+    const ULONGLONG t = GetTickCount64();
+    if (dir != heldDir) { heldDir = dir; if (dir >= 0) { TvKey(dir); nextRepeat = t + 400; } }  // first step at once
+    else if (dir >= 0 && t >= nextRepeat) { TvKey(dir); nextRepeat = t + 120; }  // then a step every 120 ms while held
+}
+
 // ---------------------------------------------------------------- main window procedure
 static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -2302,28 +2599,40 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetTimer(h, 3, 500, nullptr);  // controllers
         SetTimer(h, 4, 1500, nullptr); // game and launcher processes
         ReadMode();
-        g_direct = ReadSmall(PlayFile()).compare(0, 6, "direct") == 0;
+        {  // with no choice saved yet, the TV screen plays directly: VODKA's launcher needs a mouse
+            std::string play = ReadSmall(PlayFile());
+            g_direct = play.empty() ? g_tv : play.compare(0, 6, "direct") == 0;
+        }
+        if (g_tv) { g_rainRows = 41; SetTimer(h, 5, 33, nullptr); }  // TV: rain down to the horizon, controller menu
         PollPads();
         PollProcesses();
         Refresh();
         return 0;
     case WM_TIMER:
         if (IsIconic(h) && w != 4) return 0;  // the game is still watched while minimized (--play ends with it)
-        if (w == 1) { StepRain(); RECT r{BANNER.left * g_scale, BANNER.top * g_scale, BANNER.right * g_scale, BANNER.bottom * g_scale}; InvalidateRect(h, &r, FALSE); }
-        if (w == 2) { g_cursorOn = !g_cursorOn; RECT c = CtlRect(ID_CONSOLE); RECT r{c.left * g_scale, c.top * g_scale, c.right * g_scale, c.bottom * g_scale}; InvalidateRect(h, &r, FALSE); }
+        if (w == 1 && g_tv) { StepRain(); InvalidateRect(h, nullptr, FALSE); }
+        else if (w == 1) { StepRain(); RECT r{BANNER.left * g_scale, BANNER.top * g_scale, BANNER.right * g_scale, BANNER.bottom * g_scale}; InvalidateRect(h, &r, FALSE); }
+        if (w == 2 && !g_tv) { g_cursorOn = !g_cursorOn; RECT c = CtlRect(ID_CONSOLE); RECT r{c.left * g_scale, c.top * g_scale, c.right * g_scale, c.bottom * g_scale}; InvalidateRect(h, &r, FALSE); }
         if (w == 3) PollPads();
         if (w == 4) PollProcesses();
+        if (w == 5) TvPadTick();
         return 0;
-    case WM_PAINT: Present(h, W, H, PaintMain); return 0;
+    case WM_PAINT: if (g_tv) PresentTv(h); else Present(h, W, H, PaintMain); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_NCHITTEST: {
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         ScreenToClient(h, &p);
+        if (g_tv) return HTCLIENT;
         p.x /= g_scale; p.y /= g_scale;
         if (p.y >= 3 && p.y < 29 && p.x < 580) return HTCAPTION;
         return HTCLIENT;
     }
     case WM_MOUSEMOVE: {
+        if (g_tv) {
+            int r = TvRowAt(TvPoint(h, l));
+            if (r >= 0 && r != g_tvRow && TvEnabled(r) && g_tvMessage.empty()) { g_tvRow = r; InvalidateRect(h, nullptr, FALSE); }
+            return 0;
+        }
         POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
         int hot = HitTest(p);
         if (hot != g_hot) { g_hot = hot; InvalidateRect(h, nullptr, FALSE); }
@@ -2333,6 +2642,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_MOUSELEAVE: g_hot = 0; InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_LBUTTONDOWN: {
+        if (g_tv) return 0;
         POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
         int id = HitTest(p);
         if (id >= ID_MENU0 && id <= ID_MENU3) { OpenMenu(id - ID_MENU0); return 0; }
@@ -2345,6 +2655,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_LBUTTONUP: {
+        if (g_tv) { TvClick(TvPoint(h, l)); return 0; }
         if (GetCapture() == h) ReleaseCapture();
         POINT p{GET_X_LPARAM(l) / g_scale, GET_Y_LPARAM(l) / g_scale};
         int id = HitTest(p), was = g_pressed;
@@ -2360,6 +2671,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_SYSKEYDOWN:
+        if (g_tv) break;
         if (int i = MenuForKey((wchar_t)w); i >= 0) {
             OpenMenu(i);
             MovePopupSel(1);
@@ -2367,6 +2679,17 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         break;
     case WM_KEYDOWN:
+        if (g_tv) {
+            switch (w) {
+            case VK_UP: TvKey(TK_UP); break;
+            case VK_DOWN: TvKey(TK_DOWN); break;
+            case VK_LEFT: TvKey(TK_LEFT); break;
+            case VK_RIGHT: TvKey(TK_RIGHT); break;
+            case VK_RETURN: case VK_SPACE: TvKey(TK_OK); break;
+            case VK_ESCAPE: case VK_BACK: TvKey(TK_BACK); break;
+            }
+            return 0;
+        }
         if (g_popup) {
             if (w == VK_ESCAPE) ClosePopup();
             else if (w == VK_DOWN) MovePopupSel(1);
@@ -2421,11 +2744,11 @@ static void ReadArguments() {
     if (wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &n)) {
         for (int i = 1; i < n; i++) {
             if (!_wcsicmp(argv[i], L"--play")) g_argPlay = true;
-            if (!_wcsicmp(argv[i], L"--tv")) g_argTv = true;
+            if (!_wcsicmp(argv[i], L"--tv")) g_tv = true;
         }
         LocalFree(argv);
     }
-    g_exitAfterGame = g_argPlay && !g_argTv;  // --tv --play comes back to the TV menu after the game
+    g_exitAfterGame = g_argPlay && !g_tv;  // --tv --play comes back to the TV menu after the game
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
@@ -2437,7 +2760,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g_pkg = exe;
     g_pkg.resize(g_pkg.find_last_of(L'\\'));
     ReadArguments();
-    if (g_argPlay || g_argTv)
+    if (g_argPlay || g_tv)
         if (HWND other = OtherInstance()) {
             DWORD pid = 0;
             GetWindowThreadProcessId(other, &pid);
@@ -2473,9 +2796,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     RegisterClassExW(&wc);
 
     RECT work; SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int w = W * g_scale, h = H * g_scale;
+    int w = W * g_scale, h = H * g_scale, x = (work.left + work.right - w) / 2, y = (work.top + work.bottom - h) / 2;
+    if (g_tv) {  // the whole primary screen, taskbar included, as a game menu
+        MONITORINFO mi{sizeof mi};
+        GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
+        x = mi.rcMonitor.left; y = mi.rcMonitor.top; w = mi.rcMonitor.right - x; h = mi.rcMonitor.bottom - y;
+    }
     HWND hwnd = CreateWindowExW(0, L"VodkaCoopLauncher", L"TWINPORT Local Co-op Launcher", WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
-                                (work.left + work.right - w) / 2, (work.top + work.bottom - h) / 2, w, h, nullptr, nullptr, inst, nullptr);
+                                x, y, w, h, nullptr, nullptr, inst, nullptr);
     DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
     DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof corner);
     ShowWindow(hwnd, g_exitAfterGame ? SW_SHOWMINNOACTIVE : show);  // --play: in the taskbar, shown only on an error
