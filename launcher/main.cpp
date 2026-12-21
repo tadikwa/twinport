@@ -23,7 +23,7 @@
 #include "art.h"
 #include "../plugin/twinport_i18n.h"
 
-#define VERSION_TEXT L"0.9.2"
+#define VERSION_TEXT L"1.0.0-pads1"
 static const int W = 676, H = 470;
 
 // ---------------------------------------------------------------- colors and fonts
@@ -889,11 +889,15 @@ static LRESULT CALLBACK TextProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(h, m, w, l);
 }
-static void ShowText(const std::wstring &title, const std::wstring &body) {
+static std::wstring ShareableText(const std::wstring &body) {
     std::wstring text = L"TwinPort " VERSION_TEXT L", VODKA " + (St(L"version").empty() ? std::wstring(L"?") : St(L"version")) + L", " + ModeName(Mode()) + L"\n\n" + body;
     wchar_t home[MAX_PATH];  // the text is made to be shared: without the name of the Windows account
     if (DWORD n = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH); n && n < MAX_PATH)
         for (size_t at; (at = text.find(home)) != std::wstring::npos;) text.replace(at, n, L"%USERPROFILE%");
+    return text;
+}
+static void ShowText(const std::wstring &title, const std::wstring &body) {
+    std::wstring text = ShareableText(body);
     std::wstring lines;
     for (wchar_t c : text) { if (c == L'\n') lines += L'\r'; lines += c; }
     if (!g_textWnd) {
@@ -1000,9 +1004,13 @@ static void OnScriptLine(std::wstring line) {
     if (line.rfind(L"ERROR: ", 0) == 0) Log(L"[!!] " + line.substr(7), C_TERM_ERR);
     else Log(L"  " + line, C_TERM_DIM);
 }
+static std::wstring PadList();
 static void LogPads(int n) {
-    if (n) Log(L"[OK] " + PadCount(n));
-    else Log(L"[!!] " + T("launcher.pads.none", "No controller detected: see Tools, Controller diagnostic."), C_TERM_WARN);
+    if (n) {
+        Log(L"[OK] " + PadCount(n));
+        std::wstring list = PadList();
+        for (size_t a = 0, b; (b = list.find(L'\n', a)) != std::wstring::npos; a = b + 1) Log(L"     " + list.substr(a, b - a), C_TERM_DIM);
+    } else Log(L"[!!] " + T("launcher.pads.none", "No controller detected: see Tools, Controller diagnostic."), C_TERM_WARN);
 }
 static void ReportStatus() {
     if (St(L"vodkaDir").empty()) {
@@ -1019,6 +1027,8 @@ static void ReportStatus() {
     else Log(L"[!!] " + T("launcher.log.no_runner", "No co-op runner for this VODKA"), C_TERM_WARN);
     if (St(L"nativeModsDisabled") == L"yes") Log(L"[!!] " + T("launcher.log.mods_disabled", "Mods are disabled in the VODKA launcher"), C_TERM_WARN);
 }
+static ULONGLONG g_holdPadsUntil;  // after Play, SDL waits this long for the game before taking the pads again
+static void HoldPads(bool hold);
 static void OnScriptDone(int task, DWORD code) {
     g_busy = false;
     g_task = 0;
@@ -1029,7 +1039,7 @@ static void OnScriptDone(int task, DWORD code) {
         if (!g_playRequested && !g_error) ReportStatus();  // keep the "click Play in VODKA" hint, or the error, in view
     } else {
         g_error = code != 0;
-        if (code == 0 && task == TASK_PLAY) { g_playRequested = true; Log(L"[OK] " + T("launcher.log.opened", "VODKA launcher opened: click Play")); Log(L"[..] " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join")); Log(L"[..] " + T("launcher.log.menu", "In game, F8 or RB + D-Pad Right opens the TwinPort menu")); }
+        if (code == 0 && task == TASK_PLAY) { g_playRequested = true; g_holdPadsUntil = GetTickCount64() + 10000; HoldPads(true); Log(L"[OK] " + T("launcher.log.opened", "VODKA launcher opened: click Play")); Log(L"[..] " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join")); Log(L"[..] " + T("launcher.log.menu", "In game, F8 or RB + D-Pad Right opens the TwinPort menu")); }
         if (code == 0 && task == TASK_VERIFY) Log(L"[OK] " + T("launcher.log.verified", "Co-op files verified"));
         if (code == 0 && task == TASK_UNINSTALL) Log(L"[OK] " + T("launcher.log.restored", "Solo restored: this folder can be removed"));
         if (code != 0) Log(L"[!!] " + TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), C_TERM_ERR);
@@ -1047,9 +1057,12 @@ static void OnScriptDone(int task, DWORD code) {
 typedef DWORD(WINAPI *XInputGetStateFn)(DWORD, XINPUT_STATE *);
 typedef DWORD(WINAPI *XInputSetStateFn)(DWORD, XINPUT_VIBRATION *);
 typedef DWORD(WINAPI *XInputBatteryFn)(DWORD, BYTE, XINPUT_BATTERY_INFORMATION *);
+struct XInputCapsEx { XINPUT_CAPABILITIES caps; WORD vid, pid, version, unk1; DWORD unk2; };  // xinput1_4 ordinal 108, as SDL reads it
+typedef DWORD(WINAPI *XInputCapsExFn)(DWORD, DWORD, DWORD, XInputCapsEx *);
 static XInputGetStateFn g_xinput;
 static XInputSetStateFn g_xinputSet;
 static XInputBatteryFn g_xinputBattery;
+static XInputCapsExFn g_xinputCapsEx;
 static XINPUT_STATE g_ps[4];
 static bool g_conn[4], g_resp[4], g_prevA[4];
 static BYTE g_kind[4];
@@ -1068,10 +1081,11 @@ static bool LoadXInput() {
     g_xinput = (XInputGetStateFn)GetProcAddress(m, "XInputGetState");
     g_xinputSet = (XInputSetStateFn)GetProcAddress(m, "XInputSetState");
     g_xinputBattery = (XInputBatteryFn)GetProcAddress(m, "XInputGetBatteryInformation");
+    g_xinputCapsEx = (XInputCapsExFn)GetProcAddress(m, (LPCSTR)108);
     return g_xinput != nullptr;
 }
 // Returns true when a pad appeared, vanished or answered for the first time. Empty slots are slow to query.
-static bool ScanPads(bool emptySlotsToo) {
+static bool XInputScan(bool emptySlotsToo) {
     bool changed = false;
     for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) {
         if (!emptySlotsToo && !g_conn[i]) continue;
@@ -1093,6 +1107,12 @@ static bool ScanPads(bool emptySlotsToo) {
 }
 // Every controller Windows knows, Xbox or not: XInput alone hides the others, so a pad the game cannot use looked unplugged.
 struct HidPad { std::wstring name; DWORD vid, pid; bool xinput; };
+// Steam Input's virtual Xbox 360 pad: SDL, so the game, leaves it out and reads the real controller behind it.
+static bool IsSteamVirtual(DWORD vid, DWORD pid) { return vid == 0x28DE && pid == 0x11FF; }
+static bool XInputIsSteamVirtual(DWORD user) {
+    XInputCapsEx c{};
+    return g_xinputCapsEx && g_xinputCapsEx(1, user, 0, &c) == ERROR_SUCCESS && IsSteamVirtual(c.vid, c.pid);
+}
 static bool IsPlayStation(const HidPad &p) {  // the models VODKA reads by itself (DualShock 4, DualSense)
     return !p.xinput && p.vid == 0x054C && (p.pid == 0x05C4 || p.pid == 0x09CC || p.pid == 0x0BA0 || p.pid == 0x0CE6 || p.pid == 0x0DF2);
 }
@@ -1121,7 +1141,213 @@ static std::vector<HidPad> HidPads(bool names) {
     }
     return pads;
 }
+static const wchar_t *PlayStationName(DWORD pid) {
+    return pid == 0x0CE6 ? L"DualSense" : pid == 0x0DF2 ? L"DualSense Edge" : pid == 0x0BA0 ? L"DualShock 4 (USB adapter)" : L"DualShock 4";
+}
+
+// ---------------------------------------------------------------- controllers through SDL3, as the co-op runner reads them
+// The runner reads the host pads through VODKA's SDL3.dll with these hints, each new pad in the first free slot in the
+// order SDL lists them (from 0 at its start), PlayStation pads left to its own HID reader. Reading them the same way
+// here gives the game's slots and the real names, Switch Pro and 8BitDo included. Without SDL3.dll, XInput as in 0.9.2.
+// SDL is let go from Play until the game has closed: two processes must not drive one HIDAPI pad (Switch Pro).
+struct SdlGuid { BYTE data[16]; };
+static struct {
+    HMODULE dll;
+    bool on, broken;
+    bool(__cdecl *SetHint)(const char *, const char *);
+    void(__cdecl *SetMainReady)();
+    bool(__cdecl *Init)(unsigned);
+    void(__cdecl *Quit)();
+    void(__cdecl *SetJoystickEventsEnabled)(bool);
+    void(__cdecl *SetGamepadEventsEnabled)(bool);
+    void(__cdecl *UpdateGamepads)();
+    unsigned *(__cdecl *GetGamepads)(int *);
+    void(__cdecl *Free)(void *);
+    const char *(__cdecl *NameForID)(unsigned);
+    const char *(__cdecl *PathForID)(unsigned);
+    WORD(__cdecl *VendorForID)(unsigned);
+    WORD(__cdecl *ProductForID)(unsigned);
+    int(__cdecl *TypeForID)(unsigned);
+    SdlGuid(__cdecl *GuidForID)(unsigned);
+    void *(__cdecl *Open)(unsigned);
+    void(__cdecl *Close)(void *);
+    bool(__cdecl *Button)(void *, int);
+    short(__cdecl *Axis)(void *, int);
+    bool(__cdecl *Rumble)(void *, WORD, WORD, unsigned);
+    int(__cdecl *Label)(int, int);
+    int(__cdecl *Version)();
+} g_sdl;
+// A slot's pad as SDL lists it. Kept as it was at Play while the game has SDL (g_sdlHeld).
+struct PadInfo { unsigned id; void *gp; std::wstring name; WORD vid, pid; int type; char driver; bool xinput; };
+static PadInfo g_info[4];
+static bool g_sdlHeld;            // the game has the pads: g_info is the list of before Play
+static int g_xslot[4] = {-1, -1, -1, -1};  // while held: the XInput user index of each Xbox slot
+static int g_beyond;              // pads past the 4 slots, which the game leaves out
+
+static bool SdlLoad() {
+    if (g_sdl.dll) return true;
+    std::wstring dir = St(L"vodkaDir");
+    if (g_sdl.broken || dir.empty()) return false;  // no folder yet: the status comes a moment after the start
+    g_sdl.broken = true;  // until every function is found
+    HMODULE m = LoadLibraryExW((dir + L"\\SDL3.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!m) return false;
+    struct { void *fn; const char *name; } fns[] = {
+        {&g_sdl.SetHint, "SDL_SetHint"}, {&g_sdl.SetMainReady, "SDL_SetMainReady"}, {&g_sdl.Init, "SDL_Init"}, {&g_sdl.Quit, "SDL_Quit"},
+        {&g_sdl.SetJoystickEventsEnabled, "SDL_SetJoystickEventsEnabled"}, {&g_sdl.SetGamepadEventsEnabled, "SDL_SetGamepadEventsEnabled"},
+        {&g_sdl.UpdateGamepads, "SDL_UpdateGamepads"}, {&g_sdl.GetGamepads, "SDL_GetGamepads"}, {&g_sdl.Free, "SDL_free"},
+        {&g_sdl.NameForID, "SDL_GetGamepadNameForID"}, {&g_sdl.PathForID, "SDL_GetGamepadPathForID"}, {&g_sdl.VendorForID, "SDL_GetGamepadVendorForID"},
+        {&g_sdl.ProductForID, "SDL_GetGamepadProductForID"}, {&g_sdl.TypeForID, "SDL_GetGamepadTypeForID"}, {&g_sdl.GuidForID, "SDL_GetGamepadGUIDForID"},
+        {&g_sdl.Open, "SDL_OpenGamepad"}, {&g_sdl.Close, "SDL_CloseGamepad"}, {&g_sdl.Button, "SDL_GetGamepadButton"}, {&g_sdl.Axis, "SDL_GetGamepadAxis"},
+        {&g_sdl.Rumble, "SDL_RumbleGamepad"}, {&g_sdl.Label, "SDL_GetGamepadButtonLabelForType"}, {&g_sdl.Version, "SDL_GetVersion"}};
+    for (auto &f : fns)
+        if (!(*(FARPROC *)f.fn = GetProcAddress(m, f.name))) { FreeLibrary(m); return false; }
+    g_sdl.dll = m;
+    g_sdl.broken = false;
+    return true;
+}
+static bool SdlStart() {
+    if (g_sdl.on) return true;
+    if (!SdlLoad()) return false;
+    g_sdl.SetMainReady();  // SDL_Init refuses a process whose entry point is not SDL's without it
+    g_sdl.SetHint("SDL_TIMER_RESOLUTION", "0");
+    g_sdl.SetHint("SDL_NO_SIGNAL_HANDLERS", "1");
+    g_sdl.SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+    // VODKA's "PlayStation input": auto and native leave Sony pads to the runner's HID reader, sdl gives them to SDL.
+    const bool psToHid = St(L"dsInput") != L"sdl";
+    g_sdl.SetHint("SDL_JOYSTICK_HIDAPI_PS4", psToHid ? "0" : nullptr);
+    g_sdl.SetHint("SDL_JOYSTICK_HIDAPI_PS5", psToHid ? "0" : nullptr);
+    g_sdl.SetHint("SDL_GAMECONTROLLER_IGNORE_DEVICES", psToHid ? "0x054C/0x05C4,0x054C/0x09CC,0x054C/0x0BA0,0x054C/0x0CE6,0x054C/0x0DF2" : nullptr);
+    // The mappings switch-mode.ps1 gives the game (SDL_GameControllerDB), unless the player set a file of their own.
+    std::wstring db = g_pkg + L"\\payload\\" + St(L"version") + L"\\gamecontrollerdb.txt";
+    if (!GetEnvironmentVariableW(L"SDL_GAMECONTROLLERCONFIG_FILE", nullptr, 0) && GetFileAttributesW(db.c_str()) != INVALID_FILE_ATTRIBUTES)
+        g_sdl.SetHint("SDL_GAMECONTROLLERCONFIG_FILE", Utf8(db).c_str());
+    if (!g_sdl.Init(0x2000)) { g_sdl.Quit(); g_sdl.broken = true; return false; }  // SDL_INIT_GAMEPAD; XInput from now on
+    g_sdl.SetJoystickEventsEnabled(false);  // nothing reads SDL's events: the state is read from the pads, as the runner does
+    g_sdl.SetGamepadEventsEnabled(false);
+    for (auto &p : g_info) p = PadInfo{};
+    g_sdl.on = true;
+    g_sdlHeld = false;
+    return true;
+}
+static void SdlStop() {
+    if (!g_sdl.on) return;
+    for (auto &p : g_info) if (p.gp) { g_sdl.Close(p.gp); p.gp = nullptr; }
+    g_sdl.Quit();
+    g_sdl.on = false;
+}
+// SDL's pad as XInput's, with the runner's button table (sdl.rs): by position, south = A, touchpad click = Back.
+static XINPUT_GAMEPAD SdlState(void *gp) {
+    static const struct { int button; WORD bit; } MAP[] = {
+        {0, XINPUT_GAMEPAD_A}, {1, XINPUT_GAMEPAD_B}, {2, XINPUT_GAMEPAD_X}, {3, XINPUT_GAMEPAD_Y}, {4, XINPUT_GAMEPAD_BACK},
+        {6, XINPUT_GAMEPAD_START}, {7, XINPUT_GAMEPAD_LEFT_THUMB}, {8, XINPUT_GAMEPAD_RIGHT_THUMB}, {9, XINPUT_GAMEPAD_LEFT_SHOULDER},
+        {10, XINPUT_GAMEPAD_RIGHT_SHOULDER}, {11, XINPUT_GAMEPAD_DPAD_UP}, {12, XINPUT_GAMEPAD_DPAD_DOWN}, {13, XINPUT_GAMEPAD_DPAD_LEFT},
+        {14, XINPUT_GAMEPAD_DPAD_RIGHT}, {20, XINPUT_GAMEPAD_BACK}};
+    XINPUT_GAMEPAD g{};
+    for (const auto &m : MAP) if (g_sdl.Button(gp, m.button)) g.wButtons |= m.bit;
+    auto up = [](short v) { return (SHORT)(v == -32768 ? 32767 : -v); };  // SDL's y grows downwards
+    auto trigger = [](short v) { return (BYTE)(std::max<int>(v, 0) * 255 / 32767); };
+    g.sThumbLX = g_sdl.Axis(gp, 0);
+    g.sThumbLY = up(g_sdl.Axis(gp, 1));
+    g.sThumbRX = g_sdl.Axis(gp, 2);
+    g.sThumbRY = up(g_sdl.Axis(gp, 3));
+    g.bLeftTrigger = trigger(g_sdl.Axis(gp, 4));
+    g.bRightTrigger = trigger(g_sdl.Axis(gp, 5));
+    return g;
+}
+// The slots the runner gives at its start: SDL's list in order, from 0. The pads are opened (read, rumble) only
+// while the Game Controllers window is open. Returns true when a pad came, went or answered for the first time.
+static bool SdlScan(bool open) {
+    g_sdl.UpdateGamepads();
+    int n = 0;
+    unsigned *ids = g_sdl.GetGamepads(&n);
+    if (!ids) n = 0;
+    PadInfo next[4]{};
+    for (int i = 0; i < n && i < 4; i++) {
+        PadInfo &p = next[i];
+        p.id = ids[i];
+        for (auto &q : g_info) if (q.id == p.id && q.gp) { p.gp = q.gp; q.gp = nullptr; }
+        const char *name = g_sdl.NameForID(p.id), *path = g_sdl.PathForID(p.id);
+        p.name = Widen(name ? name : "");
+        p.vid = g_sdl.VendorForID(p.id);
+        p.pid = g_sdl.ProductForID(p.id);
+        p.type = g_sdl.TypeForID(p.id);
+        p.driver = (char)g_sdl.GuidForID(p.id).data[14];  // 'h' HIDAPI, 'x' XInput, 'r' Raw Input, 'w' WGI, 0 DirectInput
+        // An Xbox pad (or Steam's virtual one) also answers through XInput: its Raw Input path carries IG_.
+        p.xinput = p.driver == 'x' || (path && (strstr(path, "IG_") || strstr(path, "ig_") || !_strnicmp(path, "XInput", 6)));
+    }
+    g_beyond = std::max(n - 4, 0);
+    if (ids) g_sdl.Free(ids);
+    for (auto &q : g_info) if (q.gp) g_sdl.Close(q.gp);  // the pads that went
+    bool changed = false;
+    for (int i = 0; i < 4; i++) {
+        PadInfo &p = next[i];
+        if (open && p.id && !p.gp) p.gp = g_sdl.Open(p.id);
+        if (!open && p.gp) { g_sdl.Close(p.gp); p.gp = nullptr; }
+        bool c = p.id != 0;
+        if (c != g_conn[i] || p.id != g_info[i].id) { changed = true; g_resp[i] = false; g_ps[i] = XINPUT_STATE{}; }
+        g_kind[i] = BATTERY_TYPE_UNKNOWN;
+        if (p.gp) {
+            XINPUT_GAMEPAD g = SdlState(p.gp);
+            if (memcmp(&g, &g_ps[i].Gamepad, sizeof g)) {
+                g_ps[i].dwPacketNumber++;
+                if (!g_resp[i] && g_ps[i].dwPacketNumber > 1) { changed = true; g_resp[i] = true; }  // the first read is not an answer
+                g_ps[i].Gamepad = g;
+            }
+        } else g_ps[i] = XINPUT_STATE{};
+        g_conn[i] = c;
+        g_info[i] = std::move(p);
+    }
+    return changed;
+}
+// While the game has SDL: the pads seen before Play stay listed; the Xbox ones still answer through XInput, which
+// SDL lists in XInput's order (checked with virtual pads), so the n-th XInput pad is the n-th Xbox slot. Steam's
+// virtual pad has an XInput user but no SDL slot: skipped, or every Xbox slot after it would read its neighbour.
+// shortcut: a pad plugged or unplugged during the game shows here only after it; the live file says what the game uses.
+static bool HeldScan() {
+    bool changed = false;
+    int k = 0;
+    for (DWORD x = 0; x < XUSER_MAX_COUNT; x++) {
+        XINPUT_STATE s{};
+        if (g_xinput(x, &s) != ERROR_SUCCESS || XInputIsSteamVirtual(x)) continue;
+        while (k < 4 && !(g_info[k].id && g_info[k].xinput)) k++;
+        if (k == 4) break;
+        if (g_xslot[k] == (int)x && s.dwPacketNumber != g_ps[k].dwPacketNumber && !g_resp[k]) { changed = true; g_resp[k] = true; }
+        g_xslot[k] = (int)x;
+        g_ps[k] = s;
+        k++;
+    }
+    return changed;
+}
+static void HoldPads(bool hold) {
+    if (hold == g_sdlHeld || (hold && !g_sdl.on)) return;
+    if (hold) {
+        SdlStop();
+        g_sdlHeld = true;
+        for (int i = 0; i < 4; i++) { g_xslot[i] = -1; g_resp[i] = false; g_ps[i] = XINPUT_STATE{}; }
+    } else {
+        g_sdlHeld = false;
+        SdlStart();
+    }
+}
+static bool UsingSdl() { return g_sdl.on || g_sdlHeld; }
+// The slots as the game will give them: SDL's, or XInput's when VODKA has no SDL3.dll (0.9.2's way).
+static bool ScanPads(bool emptySlotsToo) {
+    if (g_sdl.on) return SdlScan(g_ctl != nullptr);
+    if (g_sdlHeld) return HeldScan();
+    return XInputScan(emptySlotsToo);
+}
 static int g_psPads = 0;
+static std::vector<std::wstring> g_psNames;
+// The real name of the pad in a slot, when known: SDL's, or the model of a PlayStation pad the runner reads by HID.
+static bool Here(int slot);
+static std::wstring PadName(int slot) {
+    if (slot < 0 || slot >= 4) return L"";
+    if (g_conn[slot]) return UsingSdl() ? g_info[slot].name : L"";
+    if (!Here(slot)) return L"";
+    size_t k = 0;  // PlayStation pads fill the free slots in order
+    for (int i = 0; i < slot; i++) k += !g_conn[i];
+    return k < g_psNames.size() ? g_psNames[k] : L"";
+}
 // Connected for the game: PlayStation pads, which XInput does not see, take the free slots in order, as in the runner.
 static bool Here(int slot) {
     int left = g_psPads;
@@ -1304,6 +1530,10 @@ static std::wstring DeviceName(int v) {
     if (v >= 2) return TF("launcher.pad_n", "Pad {0}", {std::to_wstring(v - 1)});
     return v == 1 ? T("device.keyboard", "Keyboard") : v == 0 ? T("launcher.device.none", "None") : T("launcher.device.auto", "Auto");
 }
+static std::wstring NamedPad(int slot) {  // "Pad 2 - Pro Controller"
+    std::wstring name = PadName(slot);
+    return DeviceName(slot + 2) + (name.empty() ? L"" : L" - " + name);
+}
 static std::wstring PlayerText(int p) {
     if (!g_xinput) return T("launcher.xinput_missing", "XInput unavailable");
     int v = g_pref[p], s = Slot(p);
@@ -1316,8 +1546,19 @@ static std::wstring PlayerText(int p) {
     if (p > 0 && g_live[p] == 0 && s >= 0 && Here(s)) return t + T("launcher.player.press_start", ", START to join");
     return t + TF("launcher.player.game_uses", ", game: {0}", {DeviceName(g_live[p])});
 }
+static std::wstring PadList() {  // one line per slot whose pad has a known name
+    std::wstring s;
+    for (int i = 0; i < XUSER_MAX_COUNT; i++)
+        if (Here(i) && !PadName(i).empty()) s += TF("launcher.pad_n", "Pad {0}", {std::to_wstring(i + 1)}) + L": " + PadName(i) + L"\n";
+    return s;
+}
 static void PollPads() {
     if (!LoadXInput()) return;
+    // From Play until a few seconds after the game, the game's SDL has the pads.
+    if (g_gameRunning) g_holdPadsUntil = GetTickCount64() + 10000;
+    bool hold = g_gameRunning || (g_playRequested && g_launcherRunning) || GetTickCount64() < g_holdPadsUntil;
+    HoldPads(hold);
+    if (!hold && !g_sdl.on) SdlStart();
     int before[8] = {g_pref[0], g_pref[1], g_pref[2], g_pref[3], g_live[0], g_live[1], g_live[2], g_live[3]};
     bool changed = ScanPads(true);
     ReadPrefs();
@@ -1327,13 +1568,22 @@ static void PollPads() {
     int n = 0;
     for (bool c : g_conn) n += c;
     int ps = 0;
-    for (const auto &pad : HidPads(false)) ps += IsPlayStation(pad);
+    std::vector<std::wstring> psNames;
+    // With VODKA's PlayStation input on SDL, SDL lists Sony pads itself: none is added.
+    if (!(UsingSdl() && St(L"dsInput") == L"sdl"))
+        for (const auto &pad : HidPads(false))
+            if (IsPlayStation(pad)) { ps++; psNames.push_back(PlayStationName(pad.pid)); }
     changed = changed || ps != g_psPads;
     g_psPads = ps;
+    g_psNames = psNames;
     n = std::min(n + ps, PLAYERS);
-    if (n != g_pads) {
+    static std::wstring listed;
+    std::wstring list = PadList();
+    if (n != g_pads || list != listed) {
         bool first = g_pads < 0;
         g_pads = n;
+        listed = list;
+        changed = true;
         if (!first || g_statusLoaded) LogPads(n);
     }
     if (changed) { InvalidateRect(g_main, nullptr, FALSE); if (g_ctl) InvalidateRect(g_ctl, nullptr, FALSE); }
@@ -1389,10 +1639,15 @@ static void DrawPad(HDC dc, int x, int y, int slot) {
     PadButton(dc, RECT{cx - 19, cy - 6, cx - 6, cy + 7}, L"", on(XINPUT_GAMEPAD_DPAD_LEFT), C_NAVY);
     PadButton(dc, RECT{cx + 7, cy - 6, cx + 20, cy + 7}, L"", on(XINPUT_GAMEPAD_DPAD_RIGHT), C_NAVY);
     int ax = x + 216, ay = y + 70;
-    PadButton(dc, RECT{ax - 7, ay - 22, ax + 8, ay - 7}, L"Y", on(XINPUT_GAMEPAD_Y), RGB(176, 144, 0));
-    PadButton(dc, RECT{ax - 7, ay + 8, ax + 8, ay + 23}, L"A", on(XINPUT_GAMEPAD_A), RGB(0, 144, 0));
-    PadButton(dc, RECT{ax - 22, ay - 7, ax - 7, ay + 8}, L"X", on(XINPUT_GAMEPAD_X), RGB(0, 0, 192));
-    PadButton(dc, RECT{ax + 8, ay - 7, ax + 23, ay + 8}, L"B", on(XINPUT_GAMEPAD_B), RGB(192, 0, 0));
+    // The face buttons by position (south, east, west, north), labelled as on the pad: a Switch Pro has B at the bottom.
+    static const wchar_t *LABEL[] = {L"?", L"A", L"B", L"X", L"Y", L"x", L"o", L"#", L"^"};  // SDL_GamepadButtonLabel; PlayStation shapes
+    const wchar_t *face[4] = {L"A", L"B", L"X", L"Y"};
+    if (live && g_sdl.Label && UsingSdl() && g_info[slot].id)
+        for (int b = 0; b < 4; b++) { int l = g_sdl.Label(g_info[slot].type, b); if (l > 0 && l < 9) face[b] = LABEL[l]; }
+    PadButton(dc, RECT{ax - 7, ay - 22, ax + 8, ay - 7}, face[3], on(XINPUT_GAMEPAD_Y), RGB(176, 144, 0));
+    PadButton(dc, RECT{ax - 7, ay + 8, ax + 8, ay + 23}, face[0], on(XINPUT_GAMEPAD_A), RGB(0, 144, 0));
+    PadButton(dc, RECT{ax - 22, ay - 7, ax - 7, ay + 8}, face[2], on(XINPUT_GAMEPAD_X), RGB(0, 0, 192));
+    PadButton(dc, RECT{ax + 8, ay - 7, ax + 23, ay + 8}, face[1], on(XINPUT_GAMEPAD_B), RGB(192, 0, 0));
     PadButton(dc, RECT{x + 101, y + 58, x + 131, y + 71}, L"Back", on(XINPUT_GAMEPAD_BACK), C_NAVY);
     PadButton(dc, RECT{x + 135, y + 58, x + 165, y + 71}, L"Start", on(XINPUT_GAMEPAD_START), C_NAVY);
     std::wstring label = live ? DeviceName(slot + 2) : T("launcher.pads.not_connected", "Not connected");
@@ -1413,7 +1668,7 @@ static void PaintControllers(HDC dc) {
         Etched(dc, box);
         int s = Slot(p);
         std::wstring title = L" " + TF("launcher.pads.box", "Player {0}: {1}", {std::to_wstring(p + 1),
-                             g_pref[p] == 0 || g_pref[p] == 1 ? DeviceName(g_pref[p]) : s < 0 ? T("launcher.pads.waiting", "waiting") : DeviceName(s + 2)}) +
+                             g_pref[p] == 0 || g_pref[p] == 1 ? DeviceName(g_pref[p]) : s < 0 ? T("launcher.pads.waiting", "waiting") : NamedPad(s)}) +
                              (g_pref[p] == -1 ? T("launcher.pads.auto_suffix", " (auto)") : std::wstring{}) + L" ";
         SIZE sz; SelectObject(dc, fUi); GetTextExtentPoint32W(dc, title.c_str(), (int)title.size(), &sz);
         Fill(dc, box.left + 8, box.top - 7, box.left + 8 + sz.cx, box.top + 7, C_FACE);
@@ -1437,8 +1692,8 @@ static void PaintControllers(HDC dc) {
             if (g_liveValid && g_live[p] == i + 2) game += game.empty() ? TF("launcher.pads.player", "Player {0}", {n}) : L", " + n;
         }
         std::wstring cells[6] = {TF("launcher.pad_n", "Pad {0}", {std::to_wstring(i + 1)}), Here(i) ? T("launcher.pads.detected", "Detected") : L"-",
-                                 !Here(i) ? L"" : !g_conn[i] ? T("launcher.pads.by_game", "Read by the game") : g_resp[i] ? T("launcher.pads.responding", "Responding") : T("launcher.pads.press", "Press a button"),
-                                 g_conn[i] ? kind : Here(i) ? L"PlayStation" : L"", who, g_liveValid ? game : L""};
+                                 !Here(i) ? L"" : !g_conn[i] || (g_sdlHeld && g_xslot[i] < 0) ? T("launcher.pads.by_game", "Read by the game") : g_resp[i] ? T("launcher.pads.responding", "Responding") : T("launcher.pads.press", "Press a button"),
+                                 !PadName(i).empty() ? PadName(i) : g_conn[i] ? kind : Here(i) ? L"PlayStation" : L"", who, g_liveValid ? game : L""};
         for (int k = 0; k < 6; k++) Text(dc, cells[k], RECT{COL[k], y, k < 5 ? COL[k + 1] - 4 : 588, y + 14}, fUi, Here(i) || k == 0 ? C_BLACK : C_SHADOW, DT_SINGLELINE | DT_END_ELLIPSIS);
     }
     std::wstring msg = g_ctlMsg;
@@ -1448,9 +1703,16 @@ static void PaintControllers(HDC dc) {
     for (int i = 0; i < BTN_COUNT; i++) SmallButton(dc, CtlButton(i), CtlButtonText(i), g_ctlPressed == i && g_ctlHot == i, i == BTN_CLOSE);
 }
 static void Vibrate(int slot, bool on) {
-    if (slot < 0 || !g_xinputSet) return;
-    XINPUT_VIBRATION v{(WORD)(on ? 40000 : 0), (WORD)(on ? 40000 : 0)};
-    g_xinputSet((DWORD)slot, &v);
+    if (slot < 0 || slot >= 4) return;
+    WORD speed = on ? 40000 : 0;
+    if (g_sdl.on) {  // SDL's rumble, as the runner sends it: Switch Pro, 8BitDo and the others too
+        if (g_info[slot].gp) g_sdl.Rumble(g_info[slot].gp, speed, speed, on ? 1000 : 0);
+        return;
+    }
+    int x = g_sdlHeld ? g_xslot[slot] : slot;  // while the game has SDL, only the Xbox pads, through XInput
+    if (x < 0 || !g_xinputSet) return;
+    XINPUT_VIBRATION v{speed, speed};
+    g_xinputSet((DWORD)x, &v);
 }
 // One player at a time, half a second each, so every player can tell which controller is theirs.
 static void VibrationStep() {
@@ -1458,7 +1720,7 @@ static void VibrationStep() {
     if (g_vibStep == PLAYERS) { g_vibStep = -1; KillTimer(g_ctl, 2); g_ctlMsg = T("launcher.vib.done", "Vibration test done."); return; }
     int s = Slot(g_vibStep);
     const std::wstring n = std::to_wstring(g_vibStep + 1);
-    if (s >= 0 && g_conn[s]) { Vibrate(s, true); g_ctlMsg = TF("launcher.vib.on", "Vibrating Player {0} ({1})...", {n, DeviceName(s + 2)}); }
+    if (s >= 0 && g_conn[s]) { Vibrate(s, true); g_ctlMsg = TF("launcher.vib.on", "Vibrating Player {0} ({1})...", {n, NamedPad(s)}); }
     else g_ctlMsg = TF("launcher.vib.none", "Player {0} has no controller.", {n});
     g_vibStep++;
 }
@@ -1483,7 +1745,7 @@ static void ControllerAction(int i) {
         g_assignFor = i;
         g_assignStart = GetTickCount();
         for (int k = 0; k < XUSER_MAX_COUNT; k++) g_prevA[k] = g_conn[k] && (g_ps[k].Gamepad.wButtons & XINPUT_GAMEPAD_A);
-        g_ctlMsg = TF("launcher.pads.press_a", "Press A on the controller for Player {0} (Esc cancels).", {std::to_wstring(i + 1)});
+        g_ctlMsg = TF("launcher.pads.press_south", "Press the bottom face button (A on Xbox, Cross on PlayStation, B on Nintendo) on the controller for Player {0} (Esc cancels).", {std::to_wstring(i + 1)});
     } else if (i == BTN_VIBRATE) {
         if (g_vibStep < 0) { g_vibStep = 0; VibrationStep(); SetTimer(g_ctl, 2, 500, nullptr); }
     } else if (i == BTN_REFRESH) {
@@ -1515,14 +1777,14 @@ static void ControllersTick() {
                 for (int q = 0; q < PLAYERS; q++) if (q != p && g_pref[q] == k + 2) other = q;
                 if (other < 0) {
                     g_pref[p] = k + 2;
-                    Assigned(TF("launcher.pads.assigned", "Player {0} = {1}.", {std::to_wstring(p + 1), DeviceName(k + 2)}));
+                    Assigned(TF("launcher.pads.assigned", "Player {0} = {1}.", {std::to_wstring(p + 1), NamedPad(k)}));
                 } else {
                     // Never two players on one controller: the player who had it takes the other's old one.
                     int old = Effective(p);
                     g_pref[p] = k + 2;
                     g_pref[other] = old == k + 2 ? -1 : old;
                     Assigned(TF("launcher.pads.swapped", "Swapped: Player {0} = {1}, Player {2} = {3}.",
-                                {std::to_wstring(p + 1), DeviceName(k + 2), std::to_wstring(other + 1), DeviceName(g_pref[other])}));
+                                {std::to_wstring(p + 1), NamedPad(k), std::to_wstring(other + 1), g_pref[other] >= 2 ? NamedPad(g_pref[other] - 2) : DeviceName(g_pref[other])}));
                 }
             }
             g_prevA[k] = a;
@@ -1565,6 +1827,7 @@ static LRESULT CALLBACK ControllersProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return DefWindowProcW(h, m, w, l);
 }
+static bool WriteSmall(const std::wstring &path, const char *text);
 // What Windows, this launcher and the game each see, and what to do about a controller that is missing.
 static void ShowPadReport() {
     PollPads();
@@ -1574,18 +1837,42 @@ static void ShowPadReport() {
     for (const auto &p : pads) {
         wchar_t id[16];
         swprintf_s(id, L"%04X:%04X", p.vid, p.pid);
-        bool sony = IsPlayStation(p);
-        (p.xinput ? xinput : sony ? ps : other) = true;
+        bool sony = IsPlayStation(p), steam = IsSteamVirtual(p.vid, p.pid);
+        if (!steam) (p.xinput ? xinput : sony ? ps : other) = true;
         s += L"  " + (p.name.empty() ? L"?" : p.name) + L" (" + id + L"): " +
-             (p.xinput ? T("launcher.diag.xinput", "Xbox (XInput), works in co-op")
+             (steam && UsingSdl() ? T("launcher.diag.steam", "Steam Input virtual controller: left out by the game, which reads the real controller directly")
+              : p.xinput ? T("launcher.diag.xinput", "Xbox (XInput), works in co-op")
               : sony   ? T("launcher.diag.ps", "PlayStation, read by the game, works in co-op")
                        : T("launcher.diag.other", "other controller: read in co-op through SDL (Switch Pro, 8BitDo...)")) + L"\n";
     }
     if (pads.empty()) s += L"  " + T("launcher.device.none", "None") + L"\n";
-    s += L"\nXInput:\n";
-    for (int i = 0; i < XUSER_MAX_COUNT; i++)
-        s += L"  " + DeviceName(i + 2) + L": " + (!g_conn[i] ? L"-" : T("launcher.pads.detected", "Detected") + L", " +
-             (g_resp[i] ? T("launcher.pads.responding", "Responding") : T("launcher.pads.press", "Press a button"))) + L"\n";
+    // The slots as the game will give them, with what reads each pad: no path, no serial number.
+    static const wchar_t *TYPES[] = {L"unknown", L"standard", L"Xbox 360", L"Xbox One", L"PS3", L"PS4", L"PS5", L"Switch Pro", L"Joy-Con L", L"Joy-Con R", L"Joy-Con pair"};
+    wchar_t head[160];
+    if (UsingSdl()) {
+        int v = g_sdl.Version();
+        swprintf_s(head, L"\nTwinPort (SDL %d.%d.%d, mappings %s, PlayStation input %s):\n", v / 1000000, v / 1000 % 1000, v % 1000,
+                   GetFileAttributesW((g_pkg + L"\\payload\\" + St(L"version") + L"\\gamecontrollerdb.txt").c_str()) != INVALID_FILE_ATTRIBUTES ? L"TwinPort" : L"SDL only",
+                   St(L"dsInput").empty() ? L"auto" : St(L"dsInput").c_str());
+    } else swprintf_s(head, L"\nTwinPort (XInput: %s):\n", g_sdl.broken ? L"SDL3.dll refused" : L"no SDL3.dll");
+    s += head;
+    for (int i = 0; i < XUSER_MAX_COUNT; i++) {
+        s += L"  " + TF("launcher.pad_n", "Pad {0}", {std::to_wstring(i + 1)}) + L": ";
+        if (g_conn[i] && UsingSdl()) {
+            const PadInfo &p = g_info[i];
+            wchar_t line[160];
+            const char d = p.driver;
+            swprintf_s(line, L" (%04X:%04X), %s, %s%s, SDL", p.vid, p.pid, p.type >= 0 && p.type < 11 ? TYPES[p.type] : L"type ?",
+                       d == 'h' ? L"HIDAPI" : d == 'x' ? L"XInput" : d == 'r' ? L"Raw Input" : d == 'w' ? L"WGI" : d == 'v' ? L"virtual" : d == 0 ? L"DirectInput" : L"?",
+                       p.xinput && d != 'x' ? L" + XInput" : L"");
+            s += (p.name.empty() ? L"?" : p.name) + line;
+        } else if (g_conn[i]) s += L"XInput";
+        else if (Here(i)) s += (PadName(i).empty() ? L"PlayStation" : PadName(i)) + L", HID";
+        else s += L"-";
+        if (Here(i) && g_resp[i]) s += L", " + T("launcher.pads.responding", "Responding");
+        s += L"\n";
+    }
+    if (g_beyond) s += L"  +" + std::to_wstring(g_beyond) + L" (5th and more: not used)\n";
     s += L"\nTwinPort:\n";
     for (int p = 0; p < PLAYERS; p++) s += L"  " + TF("launcher.pads.player", "Player {0}", {std::to_wstring(p + 1)}) + L": " + PlayerText(p) + L"\n";
     s += L"\n";
@@ -1595,6 +1882,9 @@ static void ShowPadReport() {
     if (ps && xinput) s += L"- " + T("launcher.diag.tip_mixed", "Next to an Xbox controller, a PlayStation controller is taken into account after a first press on any button.") + L"\n";
     s += L"- " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join") + L"\n";
     if (!g_liveValid) s += L"- " + T("launcher.diag.tip_live", "Open this diagnostic again while the game runs: it also shows the controller each player really uses.") + L"\n";
+    // Saved for Discord or an issue: the same text as the window, under the package folder.
+    if (WriteSmall(g_pkg + L"\\controller-diagnostic.txt", Utf8(ShareableText(s)).c_str()))
+        Log(L"[OK] " + T("launcher.diag.saved", "Controller diagnostic saved: controller-diagnostic.txt in the TwinPort folder"));
     ShowText(T("launcher.diag.title", "Controller diagnostic"), s);
 }
 static void ShowControllers() {
@@ -1888,6 +2178,8 @@ static void Command(int cmd) {
         if (g_coop && g_pads >= 0 && g_pads < 2)
             Log(L"[!!] " + TF("launcher.log.one_pad", "{0} controller: players 2 to 4 can join later (Parsec too)", {std::to_wstring(g_pads)}), C_TERM_WARN);
         g_task = TASK_PLAY;
+        g_holdPadsUntil = GetTickCount64() + 60000;  // SDL lets the pads go before the game can open them
+        HoldPads(true);
         RunScript(TASK_PLAY, L"switch-mode.ps1",
                   (g_coop ? std::wstring(L"-Mode Coop -ExternalMods ") + (g_mods ? L"On" : L"Off") : std::wstring(L"-Mode Solo")) + VodkaArg());
         break;
@@ -2055,7 +2347,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_DONE: OnScriptDone((int)w, (DWORD)l); return 0;
     case WM_APP_POPUP_CLOSED: ClosePopup(); return 0;
     case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) ClosePopup(); return 0;
-    case WM_DESTROY: ClosePopup(); StopRemoteHost(); PostQuitMessage(0); return 0;
+    case WM_DESTROY: ClosePopup(); StopRemoteHost(); SdlStop(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }

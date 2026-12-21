@@ -52,6 +52,8 @@ if ($RemoteExe) { $files['remote/TwinPortClient.exe'] = $RemoteExe }
 # The unmodified NativeDB table of ScriptHook VI (CC BY 4.0, see THIRD_PARTY_NOTICES.md).
 Assert-Digest $NativeTable '4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7'
 $files['shvi/natives/1794606036.json'] = $NativeTable
+# SDL_GameControllerDB (zlib), filtered by tools/make-gamecontrollerdb.py: the co-op game's SDL reads it, nothing is downloaded.
+$files['gamecontrollerdb.txt'] = "$PSScriptRoot\gamecontrollerdb.txt"
 $hashes = [ordered]@{}
 foreach ($file in $files.GetEnumerator()) {
     $target = Join-Path $payload $file.Key

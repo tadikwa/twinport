@@ -77,6 +77,9 @@ Invoke-WithInstallLock $target {
             Assert-VodkaGameClosed $cores
         }
         if ($sdl -and !$env:LARP_SDL_PATH) { $env:LARP_SDL_PATH = $reference }
+        # Controller mappings shipped with TwinPort (SDL_GameControllerDB): SDL reads them at its start. A file set by the player wins.
+        $mappings = Join-Path (Split-Path -Parent $core) 'gamecontrollerdb.txt'
+        if ($sdl -and !$env:SDL_GAMECONTROLLERCONFIG_FILE -and (Test-Path -LiteralPath $mappings -PathType Leaf)) { $env:SDL_GAMECONTROLLERCONFIG_FILE = $mappings }
         try {
             Start-Process -FilePath $launcher -WorkingDirectory $reference
         } catch {

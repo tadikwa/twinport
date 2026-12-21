@@ -38,6 +38,8 @@ if (Test-Path -LiteralPath $config -PathType Leaf) {
     Out-Key mode $(if ([IO.Path]::GetFileName($core) -eq 'vodka-coop.exe') { 'Coop' }
                    elseif ($core -eq (Join-Path $reference 'vodka.exe')) { 'Solo' } else { 'Other' })
     if ($settings.launch.disableNativeMods) { Out-Key nativeModsDisabled yes }
+    # PlayStation pads: auto/native = the runner's HID reader, sdl = SDL (TwinPort's launcher counts them the same way).
+    if ($settings.launch.dsInput) { Out-Key dsInput $settings.launch.dsInput }
 } else {
     Write-Output 'ERROR: open the VODKA launcher once and choose your game folder.'
 }
