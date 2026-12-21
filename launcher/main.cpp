@@ -112,7 +112,7 @@ enum {
     CMD_PLAY_DIRECT, CMD_PLAY_VODKA, CMD_PLAY_NOW,  // appended: tools/showcase posts the numbers above
     CMD_UPDATE, CMD_ROLLBACK,
 };
-enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED, WM_APP_UPDATE };
+enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED, WM_APP_UPDATE, WM_APP_PLAYING };
 enum { TASK_STATUS = 1, TASK_PLAY, TASK_VERIFY, TASK_UNINSTALL, TASK_UPDATE, TASK_ROLLBACK, TASK_RECOVER };
 static std::wstring g_update, g_previous;  // from app\update.ps1 -Check: a newer GitHub release, the version a rollback gives
 static bool g_relaunch;                    // after an update or a rollback: start the new TwinPort.exe on exit
@@ -2463,6 +2463,7 @@ static void Command(int cmd) {
     switch (cmd) {
     case CMD_PLAY:
     case CMD_PLAY_NOW:  // TwinPort.exe --play, here or forwarded by a second TwinPort: always direct
+        if (cmd == CMD_PLAY_NOW && g_busy && g_task == TASK_STATUS) { g_argPlay = true; g_autoPlayed = false; return; }  // played when the check ends
         if (!Enabled(ID_PLAY)) return;
         g_directRun = cmd == CMD_PLAY_NOW || g_direct;
         Log(L"> " + ModeName(Mode()));
@@ -2785,6 +2786,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_DONE: OnScriptDone((int)w, (DWORD)l); return 0;
     case WM_APP_UPDATE: { auto *s = (std::string *)l; OnUpdateChecked(*s); delete s; return 0; }
     case WM_APP_POPUP_CLOSED: ClosePopup(); return 0;
+    case WM_APP_PLAYING: return (g_busy && g_task == TASK_PLAY) || g_playRequested || g_gameRunning;  // asked by a second TwinPort --play
     case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) ClosePopup(); return 0;
     case WM_DESTROY: ClosePopup(); StopRemoteHost(); SdlStop(); PostQuitMessage(0); return 0;
     }
@@ -2812,6 +2814,18 @@ static HWND OtherInstance() {
     }, (LPARAM)&f);
     return f.found;
 }
+// --play sent to an open TwinPort: this process (the one Steam started) lives until that game ends, so Steam follows it.
+static bool OtherPlaying(HWND other) {
+    DWORD_PTR r = 0;
+    if (!SendMessageTimeoutW(other, WM_APP_PLAYING, 0, 0, SMTO_ABORTIFHUNG, 3000, &r)) return IsWindow(other) != FALSE;  // busy, not gone
+    return r != 0;
+}
+static void WaitForForwardedPlay(HWND other) {
+    SendMessageTimeoutW(other, WM_COMMAND, CMD_PLAY_NOW, 0, SMTO_ABORTIFHUNG, 5000, nullptr);
+    bool playing = false;  // a folder check still running there starts the game when it ends: give it 15 s
+    for (int i = 0; i < 30 && !(playing = OtherPlaying(other)) && IsWindow(other); i++) Sleep(500);
+    while (playing && IsWindow(other)) { Sleep(1000); playing = OtherPlaying(other); }
+}
 static void ReadArguments() {
     int n = 0;
     if (wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &n)) {
@@ -2838,7 +2852,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             DWORD pid = 0;
             GetWindowThreadProcessId(other, &pid);
             AllowSetForegroundWindow(pid);
-            if (g_argPlay) PostMessageW(other, WM_COMMAND, CMD_PLAY_NOW, 0);
+            if (g_argPlay) WaitForForwardedPlay(other);
             else { if (IsIconic(other)) ShowWindow(other, SW_RESTORE); SetForegroundWindow(other); }
             return 0;
         }
