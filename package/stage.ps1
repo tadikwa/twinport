@@ -96,4 +96,11 @@ if ($hashes.Count -eq $files.Count + 1) { throw 'Verified VODKA archive did not 
 $hashes | ConvertTo-Json | Set-Content -LiteralPath "$payload\hashes.json" -Encoding ASCII
 # The plugin finds the package root by this file: keep it even with one version.
 @{ $vodkaHash = $VodkaVersion } | ConvertTo-Json | Set-Content -LiteralPath $versionsPath -Encoding ASCII
+# Every shipped file with its SHA-256: app\update.ps1 removes a file a later version no longer ships only while it is
+# still this one, so a file the player changed is never deleted. Written last, after every other file.
+$inventory = [ordered]@{}
+foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -File -Force | Sort-Object { $_.FullName.ToUpperInvariant() }) {
+    $inventory[$file.FullName.Substring($root.TrimEnd('\').Length + 1).Replace('\', '/')] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+}
+$inventory | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'inventory.json') -Encoding ASCII
 Write-Output "Staged VODKA $VodkaVersion ($($hashes.Count) verified payload paths) at $root"

@@ -115,7 +115,8 @@ enum {
 enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED, WM_APP_UPDATE, WM_APP_PLAYING };
 enum { TASK_STATUS = 1, TASK_PLAY, TASK_VERIFY, TASK_UNINSTALL, TASK_UPDATE, TASK_ROLLBACK, TASK_RECOVER };
 static std::wstring g_update, g_previous;  // from app\update.ps1 -Check: a newer GitHub release, the version a rollback gives
-static bool g_relaunch;                    // after an update or a rollback: start the new TwinPort.exe on exit
+static bool g_relaunch;                    // after an update or a rollback is prepared: app\update.ps1 -Apply on exit
+static bool g_recoverFailed;               // an interrupted update could not be finished or undone: no Play until it is
 
 struct Ctl { int id; RECT rc; };
 static const Ctl CTLS[] = {
@@ -170,7 +171,7 @@ static bool Enabled(int id) {
     // The plugin reads the view when the game starts: the mode changes only while the game is closed.
     if (id >= ID_SOLO && id <= ID_SPLIT_SIDE) return !g_busy && !g_gameRunning;
     if (id == ID_MODS_CHECK) return g_coop;
-    if (id == ID_PLAY) return g_statusLoaded && !g_gameRunning && St(L"vodkaDir").size() &&
+    if (id == ID_PLAY) return g_statusLoaded && !g_gameRunning && !g_recoverFailed && St(L"vodkaDir").size() &&
                               (!g_coop || St(L"coopReady") == L"yes");
     if (id == ID_MODS) return St(L"modsDir").size() > 0;
     return true;
@@ -1177,7 +1178,7 @@ static void PostLine(const std::string &bytes) {
 // The command line of one package script, its output in UTF-8.
 static std::wstring ScriptCommand(const std::wstring &script, const std::wstring &args) {
     std::wstring command = L"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
-                           L"try { & " + Quote(g_pkg + L"\\app\\" + script) + L" " + args +
+                           L"try { & " + Quote(g_pkg + (script.find(L'\\') == std::wstring::npos ? L"\\app\\" : L"\\") + script) + L" " + args +
                            L" 2>&1 | ForEach-Object { \"$_\" } } catch { 'ERROR: ' + $_.Exception.Message; exit 1 }";
     std::wstring cmdline = L"\"" + PowerShell() + L"\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" +
                            [&] { std::wstring e; for (wchar_t c : command) { if (c == L'"') e += L"\\\""; else e += c; } return e; }() + L"\"";
@@ -1315,6 +1316,7 @@ static void OnScriptDone(int task, DWORD code) {
         if (code == 0 && task == TASK_VERIFY) Log(L"[OK] " + T("launcher.log.verified", "Co-op files verified"));
         if (code == 0 && task == TASK_UNINSTALL) Log(L"[OK] " + T("launcher.log.restored", "Solo restored: this folder can be removed"));
         if (code == 0 && (task == TASK_UPDATE || task == TASK_ROLLBACK)) { g_relaunch = true; DestroyWindow(g_main); return; }
+        if (task == TASK_RECOVER) g_recoverFailed = code != 0;
         if (code != 0 && task == TASK_RECOVER) g_autoPlayed = true;  // a half-installed TwinPort does not start the game by itself
         if (code != 0) Log(L"[!!] " + TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), C_TERM_ERR);
         if (code != 0 && task == TASK_PLAY) { g_directRun = g_exitAfterGame = false; ShowMain(); }
@@ -2525,7 +2527,7 @@ static void Command(int cmd) {
                         L"TwinPort", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
         Log(L"> " + TF("launcher.rollback.menu", "Go back to TwinPort {0}...", {g_previous}));
         g_task = TASK_ROLLBACK;
-        RunScript(TASK_ROLLBACK, L"update.ps1", L"-Rollback");
+        RunScript(TASK_ROLLBACK, L"update.ps1", L"-Rollback -Current " + Quote(VERSION_TEXT));
         break;
     case CMD_README: OpenPath(g_pkg + L"\\README.txt"); break;
     case CMD_ABOUT: ShowAbout(); break;
@@ -2672,11 +2674,19 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (g_tv) { g_rainRows = 41; SetTimer(h, 5, 33, nullptr); }  // TV: rain down to the horizon, controller menu
         PollPads();
         PollProcesses();
+        {  // why the last update, made while TwinPort was closed, did not happen
+            std::wstring applyLog = g_pkg + L"\\updates\\apply.log";
+            std::string why = ReadSmall(applyLog);
+            for (char &c : why) if (c == '\r' || c == '\n') c = ' ';
+            if (!why.empty()) { Log(L"[!!] " + Widen(why), C_TERM_ERR); DeleteFileW(applyLog.c_str()); }
+        }
         if (GetFileAttributesW((g_pkg + L"\\updates\\transaction.json").c_str()) != INVALID_FILE_ATTRIBUTES) {
             // an update was cut (crash, power cut): put the previous version back before anything else
-            Log(L"> " + T("launcher.update.recover", "Undo the interrupted update"));
+            Log(L"> " + T("launcher.update.recover", "Finish or undo the interrupted update"));
             g_task = TASK_RECOVER;
-            RunScript(TASK_RECOVER, L"update.ps1", L"-Recover");  // OnScriptDone refreshes after it
+            // run by the copy of update.ps1 that started the change: app\ may hold a mix of two versions
+            bool engine = GetFileAttributesW((g_pkg + L"\\updates\\engine\\update.ps1").c_str()) != INVALID_FILE_ATTRIBUTES;
+            RunScript(TASK_RECOVER, engine ? L"updates\\engine\\update.ps1" : L"update.ps1", L"-Recover");  // OnScriptDone refreshes after it
         } else Refresh();
         CheckUpdate();
         return 0;
@@ -2904,6 +2914,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if (g_relaunch) ShellExecuteW(nullptr, L"open", (g_pkg + L"\\TwinPort.exe").c_str(), g_tv ? L"--tv" : nullptr, g_pkg.c_str(), SW_SHOWNORMAL);
+    if (g_relaunch) {  // the prepared change is made once this TwinPort.exe has closed, then TwinPort starts again
+        std::wstring cmdline = ScriptCommand(L"updates\\engine\\update.ps1", L"-Apply -WaitPid " + std::to_wstring(GetCurrentProcessId()) + (g_tv ? L" -Then '--tv'" : L""));
+        STARTUPINFOW si{sizeof si};
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, g_pkg.c_str(), &si, &pi)) { CloseHandle(pi.hProcess); CloseHandle(pi.hThread); }
+    }
     return 0;
 }

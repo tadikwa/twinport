@@ -1,6 +1,8 @@
-# Off-game test of package\update.ps1: a fake installed TwinPort, fake GitHub answers and ZIPs (good, tampered,
-# malicious), an install, a rollback, a failure in the middle and a cut process followed by -Recover.
+# Off-game test of package\update.ps1: a fake installed TwinPort 1.0.0, fake GitHub answers and ZIPs (good,
+# tampered, malicious), prepare + apply, rollbacks, failures, and a process cut at every point of a change
+# followed by recovery through updates\engine, as TwinPort.exe does at start.
 # Usage: pwsh -NoProfile -File tools/test-update.ps1 [-Shell powershell.exe]
+# Needs no running VODKA or TwinPort (update.ps1 refuses to change TwinPort while they run).
 param([string]$Shell = 'pwsh.exe', [string]$Work = (Join-Path ([IO.Path]::GetTempPath()) 'twinport-update-test'))
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -10,25 +12,31 @@ function Check($Name, $Ok) {
     if ($Ok) { Write-Output "ok   $Name" } else { Write-Output "FAIL $Name"; Write-Output ("     " + ($script:out -replace "\s+", " ").Trim()); $script:failed++ }
 }
 function Sha($Text) { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).Replace('-', '') }
+function New-Files { New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::Ordinal) }  # [ordered] ignores case
 
-# A TwinPort package as name -> text, "TwinPort/" prefix included.
-function New-Package($Version, $Exe, $Payload, $Extra = @{}) {
-    $files = [ordered]@{
-        'TwinPort/TwinPort.exe' = $Exe
-        'TwinPort/README.txt' = "TwinPort $Version"
-        'TwinPort/versions.json' = '{"x":"0.8.1"}'
-        'TwinPort/lang/en.ini' = "[launcher]`nversion=$Version"
-        'TwinPort/licenses/rust/crate-1.0/LICENSE' = 'MIT'
-        'TwinPort/payload/runtimes.json' = '{}'
-    }
+# A TwinPort package as name -> text, "TwinPort/" prefix included, inventory.json last.
+function New-Package($Version, $Exe, $PayloadVersion, $Payload, $Extra = @{}, $Tail = '') {
+    $files = New-Files
+    $files['TwinPort/TwinPort.exe'] = $Exe
+    $files['TwinPort/README.txt'] = "TwinPort $Version"
+    $files['TwinPort/versions.json'] = (@{ ('AB' * 32) = $PayloadVersion } | ConvertTo-Json)
+    $files['TwinPort/lang/en.ini'] = "[launcher]`nversion=$Version"
+    $files['TwinPort/licenses/rust/crate-1.0/LICENSE'] = 'MIT'
+    $files['TwinPort/payload/runtimes.json'] = '{}'
     foreach ($script in 'common.ps1', 'status.ps1', 'switch-mode.ps1', 'update.ps1') {
-        $files["TwinPort/app/$script"] = Get-Content -Raw -LiteralPath (Join-Path $package $script)
+        $files["TwinPort/app/$script"] = (Get-Content -Raw -LiteralPath (Join-Path $package $script)) + $Tail
     }
     $hashes = [ordered]@{ 'shader-replace/a.bin' = ('0' * 64) }  # fetched from VODKA, never shipped
-    foreach ($name in $Payload.Keys) { $files["TwinPort/payload/$Payload_ver/$name"] = $Payload[$name]; $hashes[$name] = Sha $Payload[$name] }
-    $files["TwinPort/payload/$Payload_ver/hashes.json"] = $hashes | ConvertTo-Json
+    foreach ($name in $Payload.Keys) { $files["TwinPort/payload/$PayloadVersion/$name"] = $Payload[$name]; $hashes[$name] = Sha $Payload[$name] }
+    $files["TwinPort/payload/$PayloadVersion/hashes.json"] = $hashes | ConvertTo-Json
     foreach ($name in $Extra.Keys) { $files[$name] = $Extra[$name] }
+    Set-Inventory $files
     $files
+}
+function Set-Inventory($Files) {
+    $inventory = New-Files
+    foreach ($name in @($Files.Keys)) { if ($name.StartsWith('TwinPort/') -and $name -cne 'TwinPort/inventory.json') { $inventory[$name.Substring(9)] = Sha $Files[$name] } }
+    $Files['TwinPort/inventory.json'] = $inventory | ConvertTo-Json
 }
 function Write-Zip($Path, $Files) {
     if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path }
@@ -40,13 +48,19 @@ function Write-Zip($Path, $Files) {
         }
     } finally { $zip.Dispose() }
 }
-function Write-Api($Version, $Zip, [string]$Url, [string]$Digest) {
+function Write-Api($Version, $Zip, [string]$Url, [string]$Digest, [long]$Size) {
     $name = Split-Path -Leaf $Zip
     if (!$Url) { $Url = "https://github.com/tadikwa/twinport/releases/download/v$Version/$name" }
     if (!$Digest) { $Digest = 'sha256:' + (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant() }
+    if (!$Size) { $Size = (Get-Item -LiteralPath $Zip).Length }
     @{ tag_name = "v$Version"; draft = $false; prerelease = $false
-       assets = @(@{ name = $name; browser_download_url = $Url; digest = $Digest; size = (Get-Item -LiteralPath $Zip).Length }) } |
+       assets = @(@{ name = $name; browser_download_url = $Url; digest = $Digest; size = $Size }) } |
         ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $api
+}
+function Publish($Version, $Files) {
+    $zip = Join-Path $mirror "TwinPort-$Version-win64.zip"
+    Write-Zip $zip $Files
+    Write-Api $Version $zip
 }
 # The installed folder as path -> SHA-256, updates\ left out.
 function Get-State {
@@ -62,19 +76,38 @@ function Same($A, $B) {
     foreach ($key in $A.Keys) { if ($B[$key] -ne $A[$key]) { return $false } }
     $true
 }
-function Run([string[]]$Arguments) {
-    $script:out = & $Shell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $installed 'app\update.ps1') @Arguments 2>&1 | Out-String
+# After a cut: TwinPort can start and recover, and every file is whole, from 1.0.0 or from 2.0.0.
+function Test-Whole {
+    foreach ($needed in 'TwinPort.exe', 'app\update.ps1', 'app\common.ps1') { if (!(Test-Path -LiteralPath (Join-Path $installed $needed))) { return $false } }
+    $now = Get-State
+    foreach ($key in @($now.Keys) + @($state1.Keys) + @($state2.Keys)) { if (@($state1[$key], $state2[$key]) -notcontains $now[$key]) { return $false } }
+    $true
+}
+function Run([string[]]$Arguments, [switch]$Engine) {
+    $script = if ($Engine) { Join-Path $installed 'updates\engine\update.ps1' } else { Join-Path $installed 'app\update.ps1' }
+    $script:out = & $Shell -NoProfile -ExecutionPolicy Bypass -File $script @Arguments 2>&1 | Out-String
     $LASTEXITCODE
 }
+function Prepare($Current = '1.0.0') { $code = Run '-Install', '-Current', $Current, '-Api', $api, '-Mirror', $mirror; $script:prepared = $out; $code }
+function Apply { Run '-Apply' -Engine }
+function Recover { Run '-Recover' -Engine:(Test-Path -LiteralPath (Join-Path $installed 'updates\engine\update.ps1')) }
+function Back($Current, $Expect) { ((Run '-Rollback', '-Current', $Current) -eq 0) -and ((Apply) -eq 0) -and (Same $Expect (Get-State)) }
+function Cut($Label, [scriptblock]$Action) {
+    $env:TWINPORT_TEST_CUT = $Label
+    try { & $Action } finally { Remove-Item Env:TWINPORT_TEST_CUT }
+}
+$env:TWINPORT_TEST_IGNORE_RUNNING = '1'  # a game played meanwhile (another test copy) does not matter here
+$journal = { Test-Path -LiteralPath (Join-Path $installed 'updates\transaction.json') }
 
 if (Test-Path -LiteralPath $Work) { Remove-Item -LiteralPath $Work -Recurse -Force }
 $mirror = (New-Item -ItemType Directory -Path (Join-Path $Work 'mirror')).FullName
 $installed = (New-Item -ItemType Directory -Path (Join-Path $Work 'TwinPort')).FullName
+$elsewhere = (New-Item -ItemType Directory -Path (Join-Path $Work 'elsewhere')).FullName
 $api = Join-Path $Work 'latest.json'
 
-# Version 1.0.0 installed, with the player's settings around it.
-$Payload_ver = '0.8.1'
-$v1 = New-Package '1.0.0' 'exe one' ([ordered]@{ 'vodka-coop.exe' = 'runner one'; 'shvi/plugins/story_probe.asi' = 'plugin one' })
+# Version 1.0.0 installed, with the player's settings around it and two shipped files the player changed.
+$v1 = New-Package '1.0.0' 'exe one' '0.8.1' ([ordered]@{ 'vodka-coop.exe' = 'runner one'; 'shvi/plugins/story_probe.asi' = 'plugin one' }) `
+    @{ 'TwinPort/licenses/old/LICENSE' = 'old'; 'TwinPort/lang/it.ini' = '[launcher]' }
 foreach ($name in $v1.Keys) {
     $path = Join-Path $installed $name.Substring(9)
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
@@ -82,7 +115,8 @@ foreach ($name in $v1.Keys) {
 }
 $user = @{ 'language.txt' = 'fr'; 'launcher-mode.txt' = 'coop'; 'launcher-play.txt' = 'direct'; 'coop-input.cfg' = 'p2=pad'
            'local-settings.json' = '{"vodka":"D:\\Games"}'; 'remote-host\pair.json' = '{}'
-           'payload\0.8.1\coop-external-mods.txt' = 'D:\Games\mods'; 'payload\0.8.1\shvi\shvi.log' = 'log' }
+           'payload\0.8.1\coop-external-mods.txt' = 'D:\Games\mods'; 'payload\0.8.1\shvi\shvi.log' = 'log'
+           'README.txt' = 'my notes'; 'lang\it.ini' = '[launcher] mine' }
 foreach ($name in $user.Keys) {
     $path = Join-Path $installed $name
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
@@ -90,14 +124,13 @@ foreach ($name in $user.Keys) {
 }
 $state1 = Get-State
 
-# Version 2.0.0: a new TwinPort.exe, a new payload folder and a new language.
-$Payload_ver = '0.8.2'
-$v2 = New-Package '2.0.0' 'exe two' ([ordered]@{ 'vodka-coop.exe' = 'runner two'; 'shvi/plugins/story_probe.asi' = 'plugin two' }) @{ 'TwinPort/lang/fr.ini' = '[launcher]' }
-$zip2 = Join-Path $mirror 'TwinPort-2.0.0-win64.zip'
-Write-Zip $zip2 $v2
+# Version 2.0.0: new TwinPort.exe and scripts, a new payload folder, a new language; the old payload,
+# licenses/old and lang/it.ini are no longer shipped.
+$v2 = New-Package '2.0.0' 'exe two' '0.8.2' ([ordered]@{ 'vodka-coop.exe' = 'runner two'; 'shvi/plugins/story_probe.asi' = 'plugin two' }) `
+    @{ 'TwinPort/lang/fr.ini' = '[launcher]' } "`n# 2.0.0"
+Publish '2.0.0' $v2
 
 # Check
-Write-Api '2.0.0' $zip2
 Check 'check finds 2.0.0' ((Run '-Check', '-Force', '-Current', '1.0.0', '-Api', $api) -eq 0 -and $out -match 'update=2\.0\.0')
 Check 'check: none when up to date' ((Run '-Check', '-Current', '2.0.0', '-Api', $api) -eq 0 -and $out -match 'update=none')
 Check 'check: 2.0.0-rc2 < 2.0.0' ((Run '-Check', '-Force', '-Current', '2.0.0-rc2', '-Api', $api) -eq 0 -and $out -match 'update=2\.0\.0')
@@ -105,9 +138,20 @@ Check 'check: unknown offline' ((Run '-Check', '-Force', '-Current', '1.0.0', '-
 [IO.File]::WriteAllText((Join-Path $installed 'update-check.txt'), 'off')
 Check 'check: off asks nobody' ((Run '-Check', '-Force', '-Current', '1.0.0', '-Api', $api) -eq 0 -and $out -match 'update=off')
 Remove-Item -LiteralPath (Join-Path $installed 'update-check.txt')
-Remove-Item -LiteralPath (Join-Path $installed 'updates') -Recurse -Force
+if (Test-Path -LiteralPath (Join-Path $installed 'updates')) { Remove-Item -LiteralPath (Join-Path $installed 'updates') -Recurse -Force }
+Check 'apply: nothing prepared' ((Run '-Apply') -ne 0 -and $out -match 'Nothing prepared')
+Check 'recover: nothing to do' ((Run '-Recover') -eq 0 -and $out -match 'Nothing to recover')
 
-# Refusals: nothing may change.
+# Refusals while preparing: nothing may change, nothing is left in updates\.
+function Test-Refused($Name, $Pattern) {
+    $code = Prepare
+    $left = @(Get-ChildItem -LiteralPath (Join-Path $installed 'updates') -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'check.json', 'engine', 'trash' })
+    Check "refused: $Name" ($code -ne 0 -and (!$Pattern -or $out -match $Pattern) -and (Same $state1 (Get-State)) -and !$left.Count -and
+                           !(Test-Path -LiteralPath (Join-Path $Work 'evil.txt')) -and !(Test-Path 'C:\evil.txt'))
+}
+Check 'refused: unofficial API without a mirror' ((Run '-Install', '-Current', '1.0.0', '-Api', $api) -ne 0 -and $out -match 'official' -and (Same $state1 (Get-State)))
+Check 'refused: no installed version' ((Run '-Install', '-Api', $api, '-Mirror', $mirror) -ne 0 -and (Same $state1 (Get-State)))
+$zip2 = Join-Path $mirror 'TwinPort-2.0.0-win64.zip'
 $cases = [ordered]@{
     'download not from the TwinPort releases' = @{ Url = 'https://example.com/TwinPort-2.0.0-win64.zip' }
     'SHA-256 different from GitHub''s' = @{ Digest = 'sha256:' + ('ab' * 32) }
@@ -115,8 +159,10 @@ $cases = [ordered]@{
 }
 foreach ($case in $cases.Keys) {
     Write-Api '2.0.0' $zip2 @($cases[$case].Url)[0] @($cases[$case].Digest)[0]
-    Check "refused: $case" ((Run '-Install', '-Current', '1.0.0', '-Api', $api, '-Mirror', $mirror) -ne 0 -and (Same $state1 (Get-State)))
+    Test-Refused $case
 }
+Write-Api '2.0.0' $zip2 -Size ((Get-Item -LiteralPath $zip2).Length - 10)
+Test-Refused 'download larger than announced' 'larger than GitHub'
 $evil = [ordered]@{
     '..\ (zip slip)' = @{ 'TwinPort/../evil.txt' = 'x' }
     'absolute path' = @{ 'C:/evil.txt' = 'x' }
@@ -129,54 +175,153 @@ $evil = [ordered]@{
     'external mods choice' = @{ 'TwinPort/payload/0.8.2/coop-external-mods.txt' = 'C:\evil' }
     'shader replacement' = @{ 'TwinPort/payload/0.8.2/shader-replace/a.bin' = 'x' }
     'case-insensitive duplicate' = @{ 'TwinPort/lang/EN.ini' = 'x' }
+    'a file and a folder on one path' = @{ 'TwinPort/licenses/rust/crate-1.0/LICENSE/x' = 'x' }
     'payload file outside hashes.json' = @{ 'TwinPort/payload/0.8.2/extra.dll' = 'x' }
     'payload different from hashes.json' = @{ 'TwinPort/payload/0.8.2/vodka-coop.exe' = 'tampered' }
+    'bad hashes.json path' = @{ 'TwinPort/payload/0.8.2/hashes.json' = (@{ '../evil.txt' = ('0' * 64) } | ConvertTo-Json) }
+    'bad versions.json' = @{ 'TwinPort/versions.json' = '{"x":"0.8.2"}' }
+    'versions.json naming a missing payload' = @{ 'TwinPort/versions.json' = (@{ ('AB' * 32) = '0.9.9' } | ConvertTo-Json) }
 }
 foreach ($case in $evil.Keys) {
-    $files = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::Ordinal)  # [ordered] ignores case
+    $files = New-Files
     foreach ($name in $v2.Keys) { $files[$name] = $v2[$name] }
     foreach ($name in $evil[$case].Keys) { $files[$name] = $evil[$case][$name] }
-    Write-Zip $zip2 $files
-    Write-Api '2.0.0' $zip2
-    $code = Run '-Install', '-Current', '1.0.0', '-Api', $api, '-Mirror', $mirror
-    Check "refused: $case" ($code -ne 0 -and (Same $state1 (Get-State)) -and !(Test-Path -LiteralPath (Join-Path $Work 'evil.txt')) -and !(Test-Path 'C:\evil.txt'))
+    Set-Inventory $files  # each case is refused for its own reason, not for its inventory
+    Publish '2.0.0' $files
+    Test-Refused $case
 }
-Write-Zip $zip2 $v2
-Write-Api '2.0.0' $zip2
+$files = New-Files
+foreach ($name in $v2.Keys) { $files[$name] = $v2[$name] }
+$files['TwinPort/lang/en.ini'] = 'tampered'
+Publish '2.0.0' $files
+Test-Refused 'file different from inventory.json' 'inventory'
+$files['TwinPort/lang/en.ini'] = $v2['TwinPort/lang/en.ini']
+$files.Remove('TwinPort/inventory.json')
+Publish '2.0.0' $files
+Test-Refused 'no inventory.json in the update' 'inventory'
+Publish '2.0.0' $v2
 
-# A file that cannot be replaced halfway: everything is put back.
-$lockedPath = Join-Path $installed 'payload\0.8.1\vodka-coop.exe'
-$v2files = @{}; foreach ($name in $v2.Keys) { $v2files[$name] = $v2[$name] }
-$v2files['TwinPort/payload/0.8.1/vodka-coop.exe'] = 'runner one'  # 2.0.0 also ships the old payload this time
-$v2files['TwinPort/payload/0.8.1/hashes.json'] = (@{ 'vodka-coop.exe' = (Sha 'runner one') } | ConvertTo-Json)
-Write-Zip $zip2 $v2files
-Write-Api '2.0.0' $zip2
-$lock = [IO.File]::Open($lockedPath, 'Open', 'Read', 'Read')
-try { $code = Run '-Install', '-Current', '1.0.0', '-Api', $api, '-Mirror', $mirror } finally { $lock.Dispose() }
-Check 'failure halfway: 1.0.0 put back whole' ($code -ne 0 -and $out -match 'unchanged' -and (Same $state1 (Get-State)) -and !(Test-Path (Join-Path $installed 'updates\transaction.json')))
+# Unsafe places in the installed TwinPort.
+$folder = New-Item -ItemType Directory -Path (Join-Path $installed 'lang\fr.ini')
+Test-Refused 'a folder where 2.0.0 puts a file'
+Remove-Item -LiteralPath $folder.FullName
+if (Test-Path -LiteralPath (Join-Path $installed 'updates')) { Remove-Item -LiteralPath (Join-Path $installed 'updates') -Recurse -Force }
+$link = New-Item -ItemType Junction -Path (Join-Path $installed 'updates') -Target $elsewhere
+Check 'refused: updates\ is a junction' ((Prepare) -ne 0 -and (Same $state1 (Get-State)) -and !@(Get-ChildItem -LiteralPath $elsewhere -Force).Count)
+[IO.Directory]::Delete($link.FullName)
+$link = New-Item -ItemType Junction -Path (Join-Path $installed 'payload\0.8.2') -Target $elsewhere
+Test-Refused 'payload folder is a junction'
+Check 'nothing written through the junction' (!@(Get-ChildItem -LiteralPath $elsewhere -Force).Count)
+[IO.Directory]::Delete($link.FullName)
 
-# A cut process (power cut) halfway: the journal stays, -Recover puts 1.0.0 back.
-$env:TWINPORT_TEST_CUT_AFTER = '4'
-try { $code = Run '-Install', '-Current', '1.0.0', '-Api', $api, '-Mirror', $mirror } finally { Remove-Item Env:TWINPORT_TEST_CUT_AFTER }
-Check 'cut halfway leaves a journal' ($code -eq 70 -and (Test-Path (Join-Path $installed 'updates\transaction.json')) -and !(Same $state1 (Get-State)))
-Check 'install refused until recovered' ((Run '-Install', '-Current', '1.0.0', '-Api', $api, '-Mirror', $mirror) -ne 0)
-Check 'recover puts 1.0.0 back' ((Run '-Recover') -eq 0 -and (Same $state1 (Get-State)) -and !(Test-Path (Join-Path $installed 'updates\transaction.json')))
+# Never older, even forced.
+$old = New-Package '0.9.0' 'exe old' '0.8.1' ([ordered]@{ 'vodka-coop.exe' = 'runner old' })
+Publish '0.9.0' $old
+Check 'never older, even with -Force' ((Run '-Install', '-Force', '-Current', '1.0.0', '-Api', $api, '-Mirror', $mirror) -eq 0 -and $out -match 'up to date' -and !(& $journal) -and (Same $state1 (Get-State)))
+Publish '2.0.0' $v2
+
+# Prepare changes nothing in TwinPort; recovery then simply drops the prepared change.
+Check 'prepare 2.0.0' ((Prepare) -eq 0 -and $out -match '2\.0\.0 is ready')
+Check 'prepare changes nothing' ((Same $state1 (Get-State)) -and (& $journal) -and (Test-Path -LiteralPath (Join-Path $installed 'updates\engine\update.ps1')))
+Check 'a second prepare waits for the first' ((Prepare) -ne 0 -and $out -match 'finished first')
+Check 'recover drops a prepared change' ((Recover) -eq 0 -and (Same $state1 (Get-State)) -and !(& $journal))
+
+# A file in use halfway: everything is put back, apply.log says why.
+$lock = [IO.File]::Open((Join-Path $installed 'payload\0.8.1\vodka-coop.exe'), 'Open', 'Read', 'Read')
+try { [void](Prepare); $code = Apply } finally { $lock.Dispose() }
+Check 'file in use halfway: 1.0.0 put back whole' ($code -ne 0 -and $out -match 'unchanged' -and (Same $state1 (Get-State)) -and !(& $journal) -and
+                                                  (Test-Path -LiteralPath (Join-Path $installed 'updates\apply.log')))
 
 # The real install.
-Write-Zip $zip2 $v2
-Write-Api '2.0.0' $zip2
-$code = Run '-Install', '-Current', '1.0.0', '-Api', $api, '-Mirror', $mirror
+$code = Prepare
+$notes = $prepared
+$code = $code + (Apply)
 $state2 = Get-State
 Check 'install 2.0.0' ($code -eq 0 -and $out -match '2\.0\.0 is installed')
-Check 'new files in place' ($state2['TwinPort.exe'] -eq (Sha 'exe two') -and $state2['payload\0.8.2\vodka-coop.exe'] -eq (Sha 'runner two') -and $state2.ContainsKey('lang\fr.ini'))
-$userKept = $true; foreach ($name in $user.Keys) { if ($state2[$name] -ne $state1[$name]) { $userKept = $false } }
-Check 'player settings untouched' $userKept
-Check 'no staging, ZIP or journal left' (@(Get-ChildItem -LiteralPath (Join-Path $installed 'updates') -Name | Where-Object { $_ -notin 'last.json', 'backup-1.0.0', 'check.json', 'trash' }).Count -eq 0)
+Check 'new files in place' ($state2['TwinPort.exe'] -eq (Sha 'exe two') -and $state2['payload\0.8.2\vodka-coop.exe'] -eq (Sha 'runner two') -and
+                            $state2.ContainsKey('lang\fr.ini') -and $state2['app\update.ps1'] -eq (Sha $v2['TwinPort/app/update.ps1']))
+Check 'unchanged obsolete files removed' (!$state2.ContainsKey('licenses\old\LICENSE') -and !$state2.ContainsKey('payload\0.8.1\vodka-coop.exe') -and
+                                          !(Test-Path -LiteralPath (Join-Path $installed 'payload\0.8.1\shvi\plugins')) -and !(Test-Path -LiteralPath (Join-Path $installed 'licenses\old')))
+Check 'obsolete file changed by the player kept' ($state2['lang\it.ini'] -eq (Sha '[launcher] mine') -and $notes -match 'Kept, changed by you: lang/it\.ini')
+Check 'replaced file changed by the player copied to updates\kept' ((Get-Content -Raw -LiteralPath (Join-Path $installed 'updates\kept\1.0.0\README.txt')) -ceq 'my notes' -and $state2['README.txt'] -eq (Sha 'TwinPort 2.0.0'))
+$userKept = $true; foreach ($name in $user.Keys) { if ($name -notin 'README.txt' -and $state2[$name] -ne $state1[$name]) { $userKept = $false } }
+Check 'player settings untouched, payload folder with their files kept' $userKept
+$left = @(Get-ChildItem -LiteralPath (Join-Path $installed 'updates') -Name | Where-Object { $_ -notin 'last.json', 'check.json', 'engine', 'kept', 'apply.log' })
+Check 'only the last change is kept in updates\' ($left.Count -eq 1 -and $left[0] -like 'txn-*' -and !(Test-Path -LiteralPath (Join-Path $installed "updates\$($left[0])\staging")))
 Check 'check names the previous version' ((Run '-Check', '-Current', '2.0.0', '-Api', $api) -eq 0 -and $out -match 'previous=1\.0\.0')
+Check 'check: no previous for another version' ((Run '-Check', '-Current', '1.0.0', '-Api', $api) -eq 0 -and $out -notmatch 'previous=')
 
-# Rollback: 1.0.0 back exactly, the files 2.0.0 added gone.
-Check 'rollback to 1.0.0' ((Run '-Rollback') -eq 0 -and (Same $state1 (Get-State)))
-Check 'rollback of the rollback gives 2.0.0' ((Run '-Rollback') -eq 0 -and (Same $state2 (Get-State)))
+# Rollback: 1.0.0 back exactly, the files 2.0.0 added gone; refused for a version it does not belong to.
+Check 'rollback refused without -Current' ((Run '-Rollback') -ne 0 -and (Same $state2 (Get-State)))
+Check 'rollback refused for another version' ((Run '-Rollback', '-Current', '1.0.0') -ne 0 -and $out -match 'belongs to' -and (Same $state2 (Get-State)))
+Check 'rollback to 1.0.0' (Back '2.0.0' $state1)
+Check 'rollback of the rollback gives 2.0.0' (Back '1.0.0' $state2)
+Check 'and back to 1.0.0' (Back '2.0.0' $state1)
+
+# A cut (power cut, crash) at every point of a change: TwinPort stays whole, recovery gives 1.0.0 before the
+# commit and 2.0.0 after it.
+Cut 'before-journal' { $script:code = Prepare }
+Check 'cut before the journal: nothing to undo' ($code -eq 70 -and !(& $journal) -and (Same $state1 (Get-State)) -and (Recover) -eq 0)
+[void](Prepare)
+$count = @((Get-Content -Raw -LiteralPath (Join-Path $installed 'updates\transaction.json') | ConvertFrom-Json).Files).Count
+Check 'a leftover change folder is cleared' (@(Get-ChildItem -LiteralPath (Join-Path $installed 'updates') -Directory -Filter 'txn-*').Count -eq 2)
+[void](Recover)
+$labels = @(0..($count - 1) | ForEach-Object { "step$_" }) + 'before-commit', 'after-commit', 'cleanup'
+foreach ($label in $labels) {
+    [void](Prepare)
+    Cut $label { $script:code = Apply }
+    $whole = Test-Whole
+    $expect = if ($label -in 'after-commit', 'cleanup') { $state2 } else { $state1 }
+    $recovered = (Recover) -eq 0 -and (Same $expect (Get-State)) -and !(& $journal)
+    Check "cut at $label`: whole, recovered" ($code -eq 70 -and $whole -and $recovered)
+    if ($label -in 'after-commit', 'cleanup') { Check '  rollback after it' (Back '2.0.0' $state1) }
+}
+
+# A cut during recovery itself, then recovery again.
+[void](Prepare)
+Cut 'step3' { [void](Apply) }
+Cut 'undo1' { $script:code = Recover }
+Check 'cut while undoing: whole, recovered next time' ($code -eq 70 -and (Test-Whole) -and (& $journal) -and (Recover) -eq 0 -and (Same $state1 (Get-State)))
+
+# Recovery that cannot prove the old files: the journal stays (Play blocked), and a later start finishes it.
+$journalPath = Join-Path $installed 'updates\transaction.json'
+[void](Prepare)
+Cut 'step2' { [void](Apply) }
+$text = [IO.File]::ReadAllBytes($journalPath)
+[IO.File]::WriteAllBytes($journalPath, $text[0..[int]($text.Length / 2)])
+Check 'truncated journal: refused, journal kept' ((Recover) -ne 0 -and (& $journal) -and (Test-Whole))
+[IO.File]::WriteAllBytes($journalPath, $text)
+Check '  recovered once the journal is whole' ((Recover) -eq 0 -and (Same $state1 (Get-State)))
+
+[void](Prepare)
+Cut 'step2' { [void](Apply) }
+$record = Get-Content -Raw -LiteralPath $journalPath | ConvertFrom-Json
+$backup = Join-Path $installed "updates\txn-$($record.Id)\backup\TwinPort.exe"
+Move-Item -LiteralPath $backup -Destination (Join-Path $Work 'saved.exe')
+Check 'missing backup: refused, journal kept' ((Recover) -ne 0 -and $out -match 'Play stays blocked' -and (& $journal) -and (Test-Whole))
+Move-Item -LiteralPath (Join-Path $Work 'saved.exe') -Destination $backup
+Check '  recovered once the backup is back' ((Recover) -eq 0 -and (Same $state1 (Get-State)))
+
+[void](Prepare)
+Cut 'step2' { [void](Apply) }
+$lock = [IO.File]::Open((Join-Path $installed 'TwinPort.exe'), 'Open', 'Read', 'Read')
+try { $code = Recover } finally { $lock.Dispose() }
+Check 'file in use during recovery: refused, journal kept' ($code -ne 0 -and (& $journal) -and (Test-Whole))
+Check '  recovered once it is free' ((Recover) -eq 0 -and (Same $state1 (Get-State)))
+
+[void](Prepare)
+Cut 'step2' { [void](Apply) }
+[IO.File]::WriteAllText($journalPath, ((Get-Content -Raw -LiteralPath $journalPath) -replace '"app/', '"../'))
+Check 'journal naming a path outside TwinPort: refused' ((Recover) -ne 0 -and (Test-Whole) -and !(Test-Path -LiteralPath (Join-Path $Work 'app')))
+[IO.File]::WriteAllText($journalPath, ((Get-Content -Raw -LiteralPath $journalPath) -replace '"\.\./', '"app/'))
+Check '  recovered once the journal is right' ((Recover) -eq 0 -and (Same $state1 (Get-State)))
+
+# A TwinPort without inventory.json: the update installs, nothing is removed as obsolete.
+Remove-Item -LiteralPath (Join-Path $installed 'inventory.json')
+$code = (Prepare) + (Apply)
+$state = Get-State
+Check 'no inventory: installed, obsolete files left' ($code -eq 0 -and $prepared -match 'no inventory\.json' -and $state['TwinPort.exe'] -eq (Sha 'exe two') -and
+                                                      $state.ContainsKey('licenses\old\LICENSE') -and $state.ContainsKey('payload\0.8.1\vodka-coop.exe'))
 
 Remove-Item -LiteralPath $Work -Recurse -Force
 if ($failed) { Write-Output "$failed check(s) failed"; exit 1 }

@@ -34,6 +34,20 @@ def check(path):
             for name in sorted(set(expected) - shipped):
                 if not name.startswith(FETCHED):
                     errors.append(f"{prefix}{name}: in hashes.json but not shipped")
+        # inventory.json: what app\update.ps1 may remove later as obsolete; it must list exactly what ships.
+        root = "TwinPort/"
+        if root + "inventory.json" not in names:
+            errors.append("no TwinPort/inventory.json")
+        else:
+            inventory = json.loads(archive.read(root + "inventory.json").decode("ascii"))
+            shipped = {n[len(root):] for n in names if n.startswith(root)} - {"inventory.json"}
+            for name in sorted(shipped | set(inventory)):
+                if name not in inventory:
+                    errors.append(f"{root}{name}: shipped but not in inventory.json")
+                elif name not in shipped:
+                    errors.append(f"{root}{name}: in inventory.json but not shipped")
+                elif hashlib.sha256(archive.read(root + name)).hexdigest().upper() != inventory[name].upper():
+                    errors.append(f"{root}{name}: different from inventory.json")
     return errors
 
 
