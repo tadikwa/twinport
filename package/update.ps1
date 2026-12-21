@@ -149,6 +149,8 @@ function Remove-Aside($Path) {
 function Clear-Trash { Remove-Item -LiteralPath (Join-Path $updates 'trash') -Recurse -Force -ErrorAction SilentlyContinue }
 # tools/test-update.ps1 stops the process at a named point, as a power cut would.
 function Test-Cut($Label) { if ($env:TWINPORT_TEST_CUT -and $env:TWINPORT_TEST_CUT -ceq $Label) { [Environment]::Exit(70) } }
+# tools/test-update.ps1 makes a cleanup step fail, as a locked file would.
+function Test-Fail($Label) { if ($env:TWINPORT_TEST_FAIL -and $env:TWINPORT_TEST_FAIL -ceq $Label) { throw "Test failure at $Label" } }
 # Folders left empty by a removal (an old payload version) go, never one with a player's file in it.
 function Remove-EmptyParents($Path) {
     for ($p = Split-Path -Parent $Path; $p.Length -gt $target.Length; $p = Split-Path -Parent $p) {
@@ -387,12 +389,22 @@ function Save-Prepared($Id, $From, $To, $PreviousId) {
 }
 
 # --- apply, finish, undo
+# The commit is the move of txn-<id>\last.json to updates\last.json: the record is under one of the two names, never both.
+# An unreadable updates\last.json (locked a moment) is decided by the name the record left.
+function Test-Committed($Record) {
+    try { $last = Read-Record $lastFile } catch { return !(Test-Path -LiteralPath (Join-Path (Get-TransactionDir $Record.Id) 'last.json')) }
+    [bool]($last -and $last.Id -ceq $Record.Id)
+}
+# After the commit. Nothing here may undo the change or block Play: what cannot be removed now goes at the next update.
 function Complete-Transaction($Record) {
-    Remove-Aside (Join-Path (Get-TransactionDir $Record.Id) 'staging')
-    if ($Record.PreviousId) { Remove-Aside (Get-TransactionDir $Record.PreviousId) }
+    Remove-Item -LiteralPath $journal -Force -ErrorAction SilentlyContinue
     Test-Cut 'cleanup'
-    Remove-Item -LiteralPath $journal -Force
+    $left = 0
+    foreach ($path in @((Join-Path (Get-TransactionDir $Record.Id) 'staging')) + @($Record.PreviousId | Where-Object { $_ } | ForEach-Object { Get-TransactionDir $_ })) {
+        try { Test-Fail 'cleanup'; Remove-Aside $path } catch { $left++ }
+    }
     Clear-Trash
+    if ($left -or (Test-Path -LiteralPath $journal)) { 'Some files of the finished update could not be removed yet: TwinPort removes them later.' }
 }
 # Puts each file of the record back as it was, by hash; removes only what the change created. Repeatable.
 function Undo-Transaction($Record) {
@@ -419,8 +431,10 @@ function Undo-Transaction($Record) {
         } catch { $problems += "$($step.Path): $($_.Exception.Message)" }
     }
     if ($problems) { throw "TwinPort could not be put back as it was: Play stays blocked. Close what uses these files, then restart TwinPort.`n$($problems -join "`n")" }
-    Remove-Aside $dir
-    Remove-Item -LiteralPath $journal -Force
+    # Every file is back. The change's folder goes only once the journal is gone, so a later recovery still finds it.
+    Remove-Item -LiteralPath $journal -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $journal) { return }
+    try { Test-Fail 'undo-cleanup'; Remove-Aside $dir } catch { }
     Clear-Trash
 }
 function Invoke-Apply($Record) {
@@ -449,13 +463,11 @@ function Invoke-Apply($Record) {
     Test-Cut 'before-commit'
     Move-Atomic (Join-Path $dir 'last.json') $lastFile -Replace  # the commit
     Test-Cut 'after-commit'
-    Complete-Transaction $Record
 }
 # After a cut: finished if the commit was reached, undone otherwise.
 function Resolve-Journal {
     $record = Read-Record $journal
-    $last = Read-Last
-    if ($last -and $last.Id -ceq $record.Id) { Complete-Transaction $record; "TwinPort $($record.To) is installed." }
+    if (Test-Committed $record) { Complete-Transaction $record; "TwinPort $($record.To) is installed." }
     else { Undo-Transaction $record; "The interrupted change was undone: TwinPort $($record.From) is back." }
 }
 
@@ -502,14 +514,13 @@ try {
         if ($Apply) {
             $record = Read-Record $journal
             if (!$record) { throw 'Nothing prepared.' }
-            $last = Read-Last
-            if ($last -and $last.Id -ceq $record.Id) { Resolve-Journal; return }
+            if (Test-Committed $record) { Resolve-Journal; return }
             try { Invoke-Apply $record }
-            catch {
+            catch {  # before the commit only: a committed change is never undone
                 $why = $_.Exception.Message
-                Undo-Transaction $record
-                throw "TwinPort $($record.From) is unchanged: $why"
+                if (!(Test-Committed $record)) { Undo-Transaction $record; throw "TwinPort $($record.From) is unchanged: $why" }
             }
+            Complete-Transaction $record
             "TwinPort $($record.To) is installed."
             return
         }
@@ -517,9 +528,11 @@ try {
         Assert-Closed
         [void](New-Folder $updates)
         $last = Read-Last
-        # Folders of changes that never reached their journal: only the last committed one is kept.
+        # Folders of changes that never reached their journal, or left by a cleanup that failed: only the backup of
+        # the last committed one is kept.
         foreach ($old in Get-ChildItem -LiteralPath $updates -Directory -Filter 'txn-*') {
             if (!$last -or $old.Name -cne "txn-$($last.Id)") { Remove-Aside $old.FullName }
+            else { Remove-Aside (Join-Path $old.FullName 'staging') }
         }
         Clear-Trash
         $script:Steps = New-Object Collections.Generic.List[object]

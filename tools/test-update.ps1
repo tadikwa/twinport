@@ -317,6 +317,57 @@ Check 'journal naming a path outside TwinPort: refused' ((Recover) -ne 0 -and (T
 [IO.File]::WriteAllText($journalPath, ((Get-Content -Raw -LiteralPath $journalPath) -replace '"\.\./', '"app/'))
 Check '  recovered once the journal is right' ((Recover) -eq 0 -and (Same $state1 (Get-State)))
 
+# After the commit, a failed cleanup never undoes the change and never blocks Play; an unreadable last.json never
+# turns a committed change into an undo, nor an unfinished one into a finish.
+function Fail($Label, [scriptblock]$Action) {
+    $env:TWINPORT_TEST_FAIL = $Label
+    try { & $Action } finally { Remove-Item Env:TWINPORT_TEST_FAIL }
+}
+$lastPath = Join-Path $installed 'updates\last.json'
+function Get-LastId { (Get-Content -Raw -LiteralPath $lastPath | ConvertFrom-Json).Id }
+function Locked([scriptblock]$Action) {
+    $lock = [IO.File]::Open($lastPath, 'Open', 'Read', 'None')
+    try { & $Action } finally { $lock.Dispose() }
+}
+
+[void](Prepare)
+Fail 'cleanup' { $script:code = Apply }
+$staging = Join-Path $installed "updates\txn-$(Get-LastId)\staging"
+Check 'cleanup fails after the commit: installed, not undone, Play free' ($code -eq 0 -and (Same $state2 (Get-State)) -and !(& $journal) -and
+                                                                         $out -match 'removes them later' -and (Test-Path -LiteralPath $staging))
+Check '  rollback after it' (Back '2.0.0' $state1)
+Check '  the leftover is gone after that change' (!(Test-Path -LiteralPath $staging))
+
+[void](Prepare)
+Cut 'after-commit' { [void](Apply) }
+Fail 'cleanup' { $script:code = Recover }
+Check 'cut after the commit, cleanup fails at the restart: installed, Play free' ($code -eq 0 -and (Same $state2 (Get-State)) -and !(& $journal))
+Check '  rollback after it' (Back '2.0.0' $state1)
+
+[void](Prepare)
+Cut 'step2' { [void](Apply) }
+$undone = Join-Path $installed "updates\txn-$((Get-Content -Raw -LiteralPath $journalPath | ConvertFrom-Json).Id)"
+Fail 'undo-cleanup' { $script:code = Recover }
+Check 'cleanup fails after an undo: 1.0.0 back, Play free' ($code -eq 0 -and (Same $state1 (Get-State)) -and !(& $journal) -and (Test-Path -LiteralPath $undone))
+[void](Prepare)
+Check '  the leftover is gone at the next change' (!(Test-Path -LiteralPath $undone))
+
+Cut 'after-commit' { [void](Apply) }
+Locked { $script:code = Recover }
+Check 'last.json unreadable at the restart after the commit: finished, not undone' ($code -eq 0 -and (Same $state2 (Get-State)) -and !(& $journal))
+Check '  rollback after it' (Back '2.0.0' $state1)
+
+[void](Prepare)
+Cut 'step2' { [void](Apply) }
+Locked { $script:code = Recover }
+Check 'last.json unreadable at the restart before the commit: undone' ($code -eq 0 -and (Same $state1 (Get-State)) -and !(& $journal))
+
+[void](Prepare)
+Cut 'cleanup' { $script:code = Apply }
+$code2 = Recover
+Check 'cut during the cleanup, restart: installed, nothing to recover' ($code -eq 70 -and $code2 -eq 0 -and (Same $state2 (Get-State)) -and !(& $journal))
+Check '  rollback after it' (Back '2.0.0' $state1)
+
 # A TwinPort without inventory.json: the update installs, nothing is removed as obsolete.
 Remove-Item -LiteralPath (Join-Path $installed 'inventory.json')
 $code = (Prepare) + (Apply)
