@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.2
+
+A fix release, still on **VODKA 0.8.1**. The plugin, TwinPort.exe and the mode script change. `vodka-coop.exe` (build ID `0.9.1+vodka.0.8.1`), `shvi_core.dll` and the NativeDB table are those of 0.9.1, the Remote client that of 0.9.0.
+
+Fixed
+
+- **Players 2 to 4 no longer stop every half second while running or sprinting.** Their walk target sat 4.5 m ahead and was renewed every 450 ms: a running character braked to arrive before each renewal. The target now lies further ahead the faster they go. On the test bench, the median sprint speed of player 2 went from 1.9 to 6.5 m/s; walking is unchanged.
+- **Nintendo Switch Pro and 8BitDo controllers in co-op.** The co-op game sits in `TwinPort\payload` and did not find VODKA's `SDL3.dll`, so it read Xbox-style (XInput) controllers only. TwinPort now points it to the `SDL3.dll` of your VODKA folder, as the original VODKA does. If the VODKA launcher is already open when you click Play in a co-op mode, TwinPort closes it and starts it again so the game gets that setting; if it does not close, TwinPort asks you to close it.
+
+Known limitations
+
+- **Player 2's camera can still turn on its own** in split screen: reported, not reproduced on the test bench, not fixed.
+- **Moving after joining inside a building** can still go wrong: reported, not reproduced on the test bench, not fixed. TwinPort now writes the building and room of each joining player in its log (`shvi.log`) to help.
+- Switch Pro, 8BitDo and other physical controllers: tested with virtual controllers only.
+- A VODKA launcher you open yourself, not through TwinPort's Play, gives the co-op game XInput controllers only.
+- Remote Play between two PCs: not tested again.
+- Those of 0.9.1 otherwise.
+
 ## 0.9.1
 
 A fix release, still on **VODKA 0.8.1**. `vodka-coop.exe` (build ID `0.9.1+vodka.0.8.1`), `shvi_core.dll` and TwinPort.exe change. The plugin, the Remote client and the NativeDB table are those of 0.9.0.
