@@ -12,6 +12,7 @@ From VODKA 0.9.0
 
 Fixed
 
+- The first Play could do nothing: VODKA refuses it while it checks the NVIDIA driver settings, just after its window opens. TwinPort now runs the new core once before opening VODKA, so that this check stays short, and if Play is still refused it waits for the end of the check and sends Play again, one time only and never while a game runs.
 - The shared camera no longer drifts by itself: the small push that keeps the game's idle camera away is now taken back at once.
 - Split screen: player 2's view keeps its direction when it stops and comes back (player 2 downed, player 1 not in control), instead of starting again from player 1's.
 - A player 2 to 4 who pushes the stick for more than a second without moving gets a fresh walk. The TwinPort log says so ("walk restarted").
@@ -20,7 +21,7 @@ Fixed
 Known limitations
 
 - Ray Reconstruction keeps one image history for both views in split screen, as in RC 2.
-- Right after VODKA's window opens, Play can answer that the installation is already in use while VODKA checks the NVIDIA driver settings: wait two seconds and click Play again, or use Direct Play.
+- VODKA 0.9.0's Rain Fix, on by default, resumes the game on a fixed view: player 1 touches a stick to take control, then the other players press START.
 - VODKA's launcher log can say that this custom `vodka.exe` has no matching stamp for `shader-replace`. The two do come from the same VODKA release: the line can be ignored.
 - Those of RC 2 otherwise.
 

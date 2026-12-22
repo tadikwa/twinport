@@ -87,6 +87,7 @@ Invoke-WithInstallLock $target {
         if ($sdl -and !$env:SDL_GAMECONTROLLERCONFIG_FILE -and (Test-Path -LiteralPath $mappings -PathType Leaf)) { $env:SDL_GAMECONTROLLERCONFIG_FILE = $mappings }
         $start = @{ FilePath = $launcher; WorkingDirectory = [WildcardPattern]::Escape($reference) }
         if ($Direct) { $start.ArgumentList = '--play' }
+        Invoke-VodkaCoreOnce $core
         try {
             Start-Process @start
         } catch {

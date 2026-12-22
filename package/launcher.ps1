@@ -79,6 +79,16 @@ function Get-VodkaLauncher($Executable, $ConfigPath) {
         }
 }
 
+# VODKA's window starts with a run of the core (its NVIDIA check) under the installation lock, and refuses Play meanwhile
+# without trying again. The antivirus scans a core it has never seen at its first start, which made that check long:
+# have the scan happen here, before the window opens. --help changes nothing.
+function Invoke-VodkaCoreOnce($Core) {
+    try {
+        $run = Start-Process -FilePath $Core -ArgumentList '--help' -WindowStyle Hidden -PassThru
+        if (!$run.WaitForExit(60000)) { $run.Kill() }
+    } catch { Write-Output "First run of the core skipped: $($_.Exception.Message)" }
+}
+
 function Close-VodkaLauncher($Executable, $ConfigPath) {
     foreach ($launcher in Get-VodkaLauncher $Executable $ConfigPath) {
         if (!$launcher.CloseMainWindow() -or !$launcher.WaitForExit(6000)) {

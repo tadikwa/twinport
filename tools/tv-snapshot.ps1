@@ -10,7 +10,7 @@ Remove-Item -Recurse -Force $Out -ErrorAction SilentlyContinue
 [void][IO.Directory]::CreateDirectory($pkg)
 Copy-Item -Recurse (Join-Path $repo 'lang') $pkg
 Set-Content (Join-Path $pkg 'language.txt') $Language -NoNewline
-cmd /c "call `"$($vcvars.FullName)`" >nul && cl /nologo /std:c++17 /O2 /MT /W4 /EHsc /DUNICODE /D_UNICODE `"$repo\tools\tv-snapshot.cpp`" /Fo`"$Out\\`" /Fe`"$Out\tv-snapshot.exe`" /link /SUBSYSTEM:CONSOLE user32.lib gdi32.lib shell32.lib ole32.lib dwmapi.lib iphlpapi.lib hid.lib"
+cmd /c "call `"$($vcvars.FullName)`" >nul && cl /nologo /std:c++17 /O2 /MT /W4 /EHsc /DUNICODE /D_UNICODE `"$repo\tools\tv-snapshot.cpp`" /Fo`"$Out\\`" /Fe`"$Out\tv-snapshot.exe`" /link /SUBSYSTEM:CONSOLE user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib dwmapi.lib iphlpapi.lib hid.lib"
 if ($LASTEXITCODE) { throw "build failed ($LASTEXITCODE)" }
 & "$Out\tv-snapshot.exe" $pkg $Out
 if ($LASTEXITCODE) { throw "TV checks failed ($LASTEXITCODE)" }

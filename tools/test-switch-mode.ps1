@@ -33,6 +33,7 @@ class P { static void Main(string[] a) {
     function Run([switch]$Direct) {
         Remove-Item $argsFile -ErrorAction SilentlyContinue
         $out = & (Join-Path $pkg 'app\switch-mode.ps1') -Mode Solo -Vodka $vodka -Direct:$Direct
+        Start-Sleep -Milliseconds 500  # a process just created has no Path yet
         for ($i = 0; $i -lt 100; $i++) {  # every fake started by the script has written and ended (10 s at most)
             if (!(Get-Process vodka-launcher -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$vodka\*" -and $_.Id -ne $keep })) { break }
             Start-Sleep -Milliseconds 100
@@ -45,6 +46,12 @@ class P { static void Main(string[] a) {
     $r = Run
     Check 'classic starts vodka-launcher without argument' ($r.Args -eq "[]`n")
     Check 'classic says Click Play in VODKA' ($r.Out -match 'Click Play in VODKA')
+    # The core runs once, to its end, before VODKA's window opens. (Above, a core that cannot run did not stop Play.)
+    Check 'a core that cannot run is said' ($r.Out -match 'First run of the core skipped')
+    Copy-Item (Join-Path $vodka 'vodka-launcher.exe') $solo -Force
+    $r = Run
+    Check 'the core runs once before the launcher' ($r.Args -eq "[--help]`n[]`n")
+    Set-Content $solo 'not a game'
     # A VODKA launcher already open with the same core: Direct still sends --play (VODKA forwards it), classic stops there.
     Remove-Item $argsFile -ErrorAction SilentlyContinue
     $open = Start-Process (Join-Path $vodka 'vodka-launcher.exe') '--stay' -PassThru

@@ -12,6 +12,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <tlhelp32.h>
+#include <uiautomation.h>
 #include <xinput.h>
 #include <cstdio>
 #include <cstdlib>
@@ -112,7 +113,7 @@ enum {
     CMD_PLAY_DIRECT, CMD_PLAY_VODKA, CMD_PLAY_NOW,  // appended: tools/showcase posts the numbers above
     CMD_UPDATE, CMD_ROLLBACK,
 };
-enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED, WM_APP_UPDATE, WM_APP_PLAYING };
+enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED, WM_APP_UPDATE, WM_APP_PLAYING, WM_APP_RETRIED };
 enum { TASK_STATUS = 1, TASK_PLAY, TASK_VERIFY, TASK_UNINSTALL, TASK_UPDATE, TASK_ROLLBACK, TASK_RECOVER };
 static std::wstring g_update, g_previous;  // from app\update.ps1 -Check: a newer GitHub release, the version a rollback gives
 static bool g_restart;                     // after a recovery: this TwinPort.exe may be the version just taken back
@@ -1298,6 +1299,7 @@ static void ReportStatus() {
 }
 static ULONGLONG g_holdPadsUntil;  // after Play, SDL waits this long for the game before taking the pads again
 static void HoldPads(bool hold);
+static void RetryRefusedPlay();
 static void OnScriptDone(int task, DWORD code) {
     g_busy = false;
     g_task = 0;
@@ -1314,6 +1316,7 @@ static void OnScriptDone(int task, DWORD code) {
     } else {
         g_error = code != 0;
         if (code == 0 && task == TASK_PLAY) { g_playRequested = true; g_holdPadsUntil = GetTickCount64() + 10000; HoldPads(true); Log(L"[OK] " + (g_directRun ? T("launcher.log.direct", "Direct Play: the game is starting, no click in VODKA") : T("launcher.log.opened", "VODKA launcher opened: click Play"))); Log(L"[..] " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join")); Log(L"[..] " + T("launcher.log.menu", "In game, F8 or RB + D-Pad Right opens the TwinPort menu")); }
+        if (code == 0 && task == TASK_PLAY && !g_directRun) std::thread(RetryRefusedPlay).detach();
         if (code == 0 && task == TASK_VERIFY) Log(L"[OK] " + T("launcher.log.verified", "Co-op files verified"));
         if (code == 0 && task == TASK_UNINSTALL) Log(L"[OK] " + T("launcher.log.restored", "Solo restored: this folder can be removed"));
         bool pending = GetFileAttributesW((g_pkg + L"\\updates\\transaction.json").c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -2373,16 +2376,65 @@ static void CopyInvitation() {
 }
 
 // A visible window of the VODKA launcher bigger than its 6x6 single-instance helper: it shows only once its page loaded.
-static bool LauncherWindowShown(DWORD pid) {
-    struct Find { DWORD pid; bool shown; } f{pid, false};
+static HWND LauncherWindow(DWORD pid) {
+    struct Find { DWORD pid; HWND window; } f{pid, nullptr};
     EnumWindows([](HWND w, LPARAM l) -> BOOL {
         auto *f = (Find *)l;
         DWORD p = 0; RECT r{};
         GetWindowThreadProcessId(w, &p);
-        if (p == f->pid && IsWindowVisible(w) && GetWindowRect(w, &r) && r.right - r.left > 100) f->shown = true;
-        return !f->shown;
+        if (p == f->pid && IsWindowVisible(w) && GetWindowRect(w, &r) && r.right - r.left > 100) f->window = w;
+        return !f->window;
     }, (LPARAM)&f);
-    return f.shown;
+    return f.window;
+}
+// VODKA refuses Play while it runs its NVIDIA check, just after its window opens: nothing starts and the player would have
+// to click again. Its message, shown in English in every language, is the only sign outside VODKA. Once it is seen and no core
+// runs any more, Play is sent one time to that same launcher, which itself runs one game at a time.
+static void RetryRefusedPlay() {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
+    IUIAutomation2 *ui = nullptr;
+    IUIAutomationCondition *busy = nullptr;
+    VARIANT text; text.vt = VT_BSTR; text.bstrVal = SysAllocString(L"This VODKA installation is already in use");
+    if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&ui))))
+        ui->CreatePropertyConditionEx(UIA_NamePropertyId, text, PropertyConditionFlags_MatchSubstring, &busy);
+    bool refused = false;
+    int core = 0, idle = 0;  // polls in a row with and without a core
+    for (ULONGLONG end = GetTickCount64() + 60000; busy && GetTickCount64() < end; Sleep(300)) {
+        DWORD launcher = 0; bool running = false;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        PROCESSENTRY32W e{sizeof e};
+        for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
+            if (!_wcsicmp(e.szExeFile, L"vodka-coop.exe") || !_wcsicmp(e.szExeFile, L"vodka.exe")) running = true;
+            if (!_wcsicmp(e.szExeFile, L"vodka-launcher.exe")) launcher = e.th32ProcessID;
+        }
+        CloseHandle(snap);
+        core = running ? core + 1 : 0;
+        idle = running ? 0 : idle + 1;
+        if (!launcher || core > 30) break;  // VODKA closed, or a core up for 10 s: the game
+        HWND window = LauncherWindow(launcher);
+        if (!refused && window) {
+            IUIAutomationElement *root = nullptr, *hit = nullptr;
+            if (SUCCEEDED(ui->ElementFromHandle(window, &root)) && root) { root->FindFirst(TreeScope_Descendants, busy, &hit); root->Release(); }
+            if (hit) { refused = true; idle = 0; hit->Release(); }
+        }
+        if (!refused || idle < 3) continue;
+        wchar_t exe[MAX_PATH * 4]; DWORD size = ARRAYSIZE(exe);
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, launcher);
+        if (process && QueryFullProcessImageNameW(process, 0, exe, &size)) {
+            std::wstring line = L"\"" + std::wstring(exe) + L"\" --play";
+            STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
+            if (CreateProcessW(exe, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+                CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+                PostMessageW(g_main, WM_APP_RETRIED, 0, 0);
+            }
+        }
+        if (process) CloseHandle(process);
+        break;
+    }
+    if (busy) busy->Release();
+    if (ui) ui->Release();
+    VariantClear(&text);
+    CoUninitialize();
 }
 static void PollProcesses() {
     bool game = false, launcher = false;
@@ -2396,7 +2448,9 @@ static void PollProcesses() {
     }
     CloseHandle(snap);
     // The VODKA launcher starts the core briefly to check it: only a process seen twice in a row is the game.
+    // Not while our own Play script runs either: it starts the core once before VODKA's window.
     static bool seenBefore = false;
+    if (g_busy && g_task == TASK_PLAY && !g_gameRunning) game = false;
     bool seen = game;
     game = game && (seenBefore || g_gameRunning);
     seenBefore = seen;
@@ -2417,7 +2471,7 @@ static void PollProcesses() {
     CheckRemoteHost();
     // After Play, a VODKA launcher whose window never appears (seen once after a WebView2 update) is said, not hidden.
     static int hiddenPolls = 0;
-    if (g_playRequested && !g_directRun && launcher && !game && !LauncherWindowShown(launcherPid)) {
+    if (g_playRequested && !g_directRun && launcher && !game && !LauncherWindow(launcherPid)) {
         if (++hiddenPolls == 14)  // about 20 s
             Log(L"[!!] " + T("launcher.log.launcher_hidden", "The VODKA launcher window did not appear: end vodka-launcher.exe in the Task Manager, then click Play again"), C_TERM_ERR);
     } else hiddenPolls = 0;
@@ -2798,6 +2852,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_DONE: OnScriptDone((int)w, (DWORD)l); return 0;
     case WM_APP_UPDATE: { auto *s = (std::string *)l; OnUpdateChecked(*s); delete s; return 0; }
     case WM_APP_POPUP_CLOSED: ClosePopup(); return 0;
+    case WM_APP_RETRIED: Log(L"[OK] " + T("launcher.log.play_retried", "VODKA was still checking the PC: TwinPort sent Play again")); return 0;
     case WM_APP_PLAYING: return (g_busy && g_task == TASK_PLAY) || g_playRequested || g_gameRunning;  // asked by a second TwinPort --play
     case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) ClosePopup(); return 0;
     case WM_DESTROY: ClosePopup(); StopRemoteHost(); SdlStop(); PostQuitMessage(0); return 0;
