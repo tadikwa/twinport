@@ -40,7 +40,7 @@ $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
 $env:CARGO_TARGET_DIR = 'Z:\rust-release-090'
 $env:VODKA_BUILD_ID = '1.0.0-rc3+vodka.0.9.0'
 # The release read the crates from Cargo's cache: the third remap gives vendor/ the same path in the binary.
-$env:CARGO_ENCODED_RUSTFLAGS = @('--remap-path-prefix=Z:\=/build/vodka-coop/', '--remap-path-prefix=Z:/=/build/vodka-coop/',
+$env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-cpu=x86-64-v3', '--remap-path-prefix=Z:\=/build/vodka-coop/', '--remap-path-prefix=Z:/=/build/vodka-coop/',
   '--remap-path-prefix=Z:\vodka-090\..\vendor=/build/vodka-coop/cargo-home\registry\src\index.crates.io-1949cf8c6b5b557f',
   '-C', 'link-arg=/PDBALTPATH:vodka-coop.pdb') -join [char]31
 Push-Location Z:\vodka-090

@@ -22,6 +22,8 @@ try {
     $env:VODKA_BUILD_ID = $BuildId
     $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
     $env:CARGO_ENCODED_RUSTFLAGS = @(
+        # Same CPU baseline as the official build (its build-release.ps1); VODKA already requires AVX2.
+        '-C', 'target-cpu=x86-64-v3',
         "--remap-path-prefix=$Drive\=/build/vodka-coop/",
         "--remap-path-prefix=$Drive/=/build/vodka-coop/",
         '-C', 'link-arg=/PDBALTPATH:vodka-coop.pdb'

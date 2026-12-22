@@ -8,6 +8,7 @@ From VODKA 0.9.0
 
 - Everything VODKA 0.9.0 changes in its own core comes with it: see [its release notes](https://github.com/skuza-oss/vodka/releases/tag/v0.9.0). Its shaders are prepared again at the first start, which takes longer once.
 - With two views (split screen, Remote), two of its new features stay off because they are made for one view: **Smooth frame pacing**, which would time the two players' pictures as one, and the held **Ray Reconstruction** picture, which could show one player's picture to the other. Both work as in VODKA in the shared camera and in Solo.
+- `vodka-coop.exe` is now compiled for the same processors as VODKA's own `vodka.exe` (x86-64-v3, AVX2, which VODKA already requires). Earlier versions were compiled for any 64-bit processor.
 
 Fixed
 
@@ -20,6 +21,7 @@ Known limitations
 
 - Ray Reconstruction keeps one image history for both views in split screen, as in RC 2.
 - Right after VODKA's window opens, Play can answer that the installation is already in use while VODKA checks the NVIDIA driver settings: wait two seconds and click Play again, or use Direct Play.
+- VODKA's launcher log can say that this custom `vodka.exe` has no matching stamp for `shader-replace`. The two do come from the same VODKA release: the line can be ignored.
 - Those of RC 2 otherwise.
 
 ## 1.0.0 RC 2
