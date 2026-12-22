@@ -146,9 +146,9 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 | | |
 |--|--|
 | 1.0.0 RC 2 from its release ZIP: split screen, four players, shared camera, Solo, driving, Direct Play, TV mode, Remote on one PC | Automated, on VODKA 0.8.1 |
-| 1.0.0 RC 3 on VODKA 0.9.0 | Built, unit and package tests only so far. **Not yet run in game** |
+| 1.0.0 RC 3 on VODKA 0.9.0: the same list, plus a first Play refused by VODKA | Automated. In split screen, same speed as RC 2 (1 to 4 % less), measured at rest and walking, with and without ray tracing, in DLSS Quality and Performance; FSR and XeSS load and keep the same speed. NVIDIA card only |
 | 1.0 launcher: Direct Play, TV mode, Steam Big Picture with `--play` and `--tv` | Automated, with a virtual controller |
-| 1.0 updates | Off-game tests (bad downloads, dangerous paths, a simulated cut at each step, cleanup failures, rollback) and the way from the published RC 1 ZIP to RC 2 and back, with player files kept; not yet from GitHub |
+| 1.0 updates | Off-game tests (bad downloads, dangerous paths, a simulated cut at each step, cleanup failures, rollback) and the way from the published RC 1 ZIP to RC 2 and back, with player files kept; the same way again from GitHub once RC 2 was out, by script. **The update button itself has not been tried** |
 | FSR and XeSS in co-op, RC 2 | Automated, in game: split screen and shared camera, with and without Frame Generation, NVIDIA card only. **Not tested on AMD or Intel** |
 | Split screen speed, RC 2 | Automated: the same game with the change on and off every 10 seconds, at rest and walking, NVIDIA card only |
 | Physical controllers | Played by the author on 0.7.0, 0.8.0 Alpha 1 and the Beta 3 candidate; not yet on 0.9.2 or 1.0 |

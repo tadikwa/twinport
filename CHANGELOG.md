@@ -8,7 +8,7 @@ From VODKA 0.9.0
 
 - Everything VODKA 0.9.0 changes in its own core comes with it: see [its release notes](https://github.com/skuza-oss/vodka/releases/tag/v0.9.0). Its shaders are prepared again at the first start, which takes longer once.
 - With two views (split screen, Remote), two of its new features stay off because they are made for one view: **Smooth frame pacing**, which would time the two players' pictures as one, and the held **Ray Reconstruction** picture, which could show one player's picture to the other. Both work as in VODKA in the shared camera and in Solo.
-- `vodka-coop.exe` is now compiled for the same processors as VODKA's own `vodka.exe` (x86-64-v3, AVX2, which VODKA already requires). Earlier versions were compiled for any 64-bit processor.
+- `vodka-coop.exe` is now compiled for the same processors as VODKA's own `vodka.exe` (x86-64-v3, AVX2, which VODKA already requires). Earlier versions were compiled for any 64-bit processor. No measurable gain in split screen on the test PC, where the graphics card is the limit.
 
 Fixed
 
@@ -18,8 +18,15 @@ Fixed
 - A player 2 to 4 who pushes the stick for more than a second without moving gets a fresh walk. The TwinPort log says so ("walk restarted").
 - Leaving a vehicle entry or breaking free no longer clears at once the tasks of a player who is falling, which can crash the game (found by [FasterMP](https://github.com/traidy2222/FasterMP), see THIRD_PARTY_NOTICES.md).
 
+Speed
+
+- Split screen runs at the speed of RC 2, 1 to 4 % below it, measured with the same scenes and settings on the test PC (RTX 5070 Ti, 4K). VODKA 0.9.0 brings no gain there.
+- Solo and the shared camera can show fewer images per second than on VODKA 0.8.1, but evenly spaced: that is VODKA's new Smooth frame pacing, on by default. It can be turned off in VODKA's settings (F10).
+
 Known limitations
 
+- The first time you meet a new effect or place, the game can freeze for about a second while VODKA 0.9.0 prepares its shaders again. It does not come back the next time.
+- Night scenes are darker than on VODKA 0.8.1, mostly in the shadows (about 10 to 25 % on the test scenes). VODKA alone, without TwinPort, shows the same change.
 - Ray Reconstruction keeps one image history for both views in split screen, as in RC 2.
 - VODKA 0.9.0's Rain Fix, on by default, resumes the game on a fixed view: player 1 touches a stick to take control, then the other players press START.
 - VODKA's launcher log can say that this custom `vodka.exe` has no matching stamp for `shader-replace`. The two do come from the same VODKA release: the line can be ignored.
