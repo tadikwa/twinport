@@ -381,6 +381,18 @@ $code2 = Recover
 Check 'cut during the cleanup, restart: installed, nothing to recover' ($code -eq 70 -and $code2 -eq 0 -and (Same $state2 (Get-State)) -and !(& $journal))
 Check '  rollback after it' (Back '2.0.0' $state1)
 
+# TwinPort.exe that stays open is waited for 30 seconds, then nothing changes; one that closes meanwhile, or is already gone, lets the update go on.
+[void](Prepare)
+$window = Start-Process $Shell -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 300' -WindowStyle Hidden -PassThru
+try { $code = Run '-Apply', '-WaitPid', $window.Id -Engine } finally { $window.Kill() }
+Check 'TwinPort still open: refused, nothing changed' ($code -ne 0 -and $out -match 'did not close' -and (Same $state1 (Get-State)))  # still prepared, for the next try
+$window = Start-Process $Shell -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 5' -WindowStyle Hidden -PassThru
+Check 'TwinPort closes meanwhile: installed' ((Run '-Apply', '-WaitPid', $window.Id -Engine) -eq 0 -and $window.HasExited -and (Same $state2 (Get-State)))
+Check '  rollback after it' (Back '2.0.0' $state1)
+[void](Prepare)
+Check 'TwinPort already gone: installed' ((Run '-Apply', '-WaitPid', $window.Id -Engine) -eq 0 -and (Same $state2 (Get-State)))
+Check '  rollback after it' (Back '2.0.0' $state1)
+
 # Outside a bench install the TWINPORT_TEST_* variables do nothing: a stray variable never cuts or unguards a real update.
 if (@(Get-Process -Name 'vodka-coop', 'vodka', 'vodka-launcher', 'TwinPortClient' -ErrorAction SilentlyContinue).Count) {
     Write-Output 'skip no bench marker: a game or Remote client runs, update.ps1 would rightly refuse'

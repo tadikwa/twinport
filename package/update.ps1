@@ -551,11 +551,12 @@ if ($Check) {
     return
 }
 
+$restart = $false  # only once the previous window is proven closed: never a second one beside it
 try {
     if ($Apply -and $WaitPid) {  # TwinPort.exe cannot be replaced while it runs
-        $closed = $true
-        try { $closed = (Get-Process -Id $WaitPid -ErrorAction Stop).WaitForExit(30000) } catch { }  # already gone
-        if (!$closed) { throw 'TwinPort did not close within 30 seconds: nothing was changed.' }
+        try { $launcher = [Diagnostics.Process]::GetProcessById($WaitPid) } catch [ArgumentException] { $launcher = $null }  # already gone
+        if ($launcher -and !$launcher.WaitForExit(30000)) { throw 'TwinPort did not close within 30 seconds: nothing was changed.' }
+        $restart = $true
     }
     Invoke-WithInstallLock $target {
         Assert-NormalDirectory $target
@@ -651,7 +652,7 @@ try {
     if ($Apply) { try { [IO.File]::WriteAllText((Join-Path $updates 'apply.log'), $_.Exception.Message) } catch { } }
     throw
 } finally {
-    if ($Apply -and $WaitPid) {  # the TwinPort.exe that is there now, new or old: it finishes or reports what is left
+    if ($restart) {  # the TwinPort.exe that is there now, new or old: it finishes or reports what is left
         $exe = Get-Full 'TwinPort.exe'
         $start = @{ FilePath = $exe; WorkingDirectory = $target }
         if ($Then) { $start.ArgumentList = $Then }
