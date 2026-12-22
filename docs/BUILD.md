@@ -1,8 +1,8 @@
-# Building TwinPort 1.0.0 RC 3 from source
+# Building TwinPort 1.0.0 from source
 
-`TwinPort-1.0.0-rc3-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-1.0.0-rc3-win64.zip`:
+`TwinPort-1.0.0-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-1.0.0-win64.zip`:
 
-TwinPort 1.0.0 RC 3 builds the VODKA core from VODKA 0.9.0 with the TwinPort changes (build ID `1.0.0-rc3+vodka.0.9.0`, with the independent views, the per-view auto exposure and the NVENC encoder of TwinPort Remote), the in-game plugin, `shvi_core.dll`, the launcher (TwinPort.exe) and the Remote client. 1.0.0 RC 3 changes the VODKA core, the plugin and the launcher: `shvi_core.dll` in the download is that of 0.9.1 and the Remote client that of 0.9.0, built from the same sources; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
+TwinPort 1.0.0 builds the VODKA core from VODKA 0.9.0 with the TwinPort changes (build ID `1.0.0-rc3+vodka.0.9.0`, with the independent views, the per-view auto exposure and the NVENC encoder of TwinPort Remote), the in-game plugin, `shvi_core.dll`, the launcher (TwinPort.exe) and the Remote client. The core and the plugin are those of the unpublished release candidate 3, kept byte for byte, so the core keeps its build ID; `TwinPort.exe` alone is rebuilt for the final version number. Compared with RC 2, the VODKA core, the plugin and the launcher change: `shvi_core.dll` in the download is that of 0.9.1 and the Remote client that of 0.9.0, built from the same sources; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|

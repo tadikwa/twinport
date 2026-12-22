@@ -1,8 +1,8 @@
-TwinPort 1.0.0 RC 3 - local co-op for GTA VI on VODKA
-=====================================================
+TwinPort 1.0.0 - local co-op for GTA VI on VODKA
+================================================
 
-ALPHA PROJECT: expect rough edges. This version is tested on one PC with
-virtual controllers; the known limits are listed below and in the release.
+First stable version. Its automated tests ran on one PC with virtual
+controllers; the known limits are listed below and in the release.
 
 1. Unzip this TwinPort folder into your VODKA folder (the one with vodka.exe).
 2. Open TwinPort\TwinPort.exe, choose the mode, click Play, then click
@@ -42,7 +42,7 @@ Updates (1.0)
 - From 1.0.0 RC 1, do not use its updater (it has known defects), and
   0.9.2 and older have none: unzip this version over them by hand once.
 
-Works with VODKA 0.9.0 only, with the game build VODKA already runs.
+Works with VODKA 0.9.0 only (not 0.8.1), with the game build VODKA already runs.
 Open the VODKA launcher once before, so it knows your game folder.
 
 The first time, TwinPort copies the shader files from your VODKA folder and
@@ -62,9 +62,10 @@ Split view (beta, two players)
 - Each player has their own HUD: player 1 keeps the game's minimap;
   player 2 gets their own badge, weapon and marker arrows, computed from
   their own camera (a marker is hidden rather than drawn at a wrong place).
-- The two views render one after the other: expect about 17 to 21 images
-  per second in each view, less with ray tracing on. Ray tracing stays as
-  you set it in VODKA.
+- The two views render one after the other: expect about 14 to 17 images
+  per second in each view in 4K with ray tracing on our test PC (RTX 5070
+  Ti), more in light scenes, at a lower resolution or without ray tracing.
+  Ray tracing stays as you set it in VODKA.
 - Each view keeps its own auto exposure (Beta 4): player 1's half now
   hardly changes when player 2 turns toward a brighter or darker place.
 - Characters stay detailed when the players move apart (Beta 5).
@@ -160,9 +161,17 @@ Update from an earlier TwinPort
   external mods" again if you used it. The old 0.7.1 or 0.7.2 folder in
   TwinPort\payload is no longer used and can stay.
 
+VODKA 0.9.0
+- Its Rain Fix option, on by default, resumes your game on a fixed view:
+  player 1 touches a stick to take control, then the others press START.
+- The game can freeze for about a second the first time you meet a new
+  place or effect, while VODKA prepares its shaders again.
+- Fewer but evenly spaced images in Solo or shared camera: that is VODKA's
+  Smooth frame pacing. It can be turned off in VODKA's settings (F10).
+
 Other mods
 - Tick "Load external mods" in TwinPort to load your VODKA mods folder in
-  co-op. Kerosene is not fully verified with TwinPort yet.
+  co-op. Kerosene is not yet checked on VODKA 0.9.0.
 - Use one camera mod at a time.
 
 Language

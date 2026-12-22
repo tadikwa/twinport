@@ -24,7 +24,7 @@
 #include "art.h"
 #include "../plugin/twinport_i18n.h"
 
-#define VERSION_TEXT L"1.0.0-rc3"
+#define VERSION_TEXT L"1.0.0"
 static const int W = 676, H = 470;
 static const int TW = 640, TH = 360;
 static const RECT STATUS_BAR{12, 442, 490, 465};  // the build, or the update link  // TV mode (--tv): its own layout, scaled to the whole screen

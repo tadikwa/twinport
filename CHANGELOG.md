@@ -1,6 +1,18 @@
 # Changelog
 
+## 1.0.0
+
+**First stable version, for VODKA 0.9.0 only.** It is release candidate 3, which was never published, with its final version number: `TwinPort.exe` is rebuilt for that number only and the text file `README.txt` is updated. Every other file of the download is byte for byte the tested candidate. That is why `vodka-coop.exe` still gives `1.0.0-rc3+vodka.0.9.0` as its build ID in the logs.
+
+If you come from 1.0.0 RC 2, everything under **1.0.0 RC 3** below is new to you.
+
+- Update VODKA to 0.9.0 first, then TwinPort: from RC 2 with its own updater, from RC 1, 0.9.2 or older by hand.
+- The Remote client is still that of 0.9.0, byte for byte, and is a separate download of this release.
+- Not verified: Remote Play between two PCs, the update button on a real update, physical controllers, AMD and Intel cards, Kerosene and other mods on VODKA 0.9.0, Parsec.
+
 ## 1.0.0 RC 3
+
+Never published on its own: it became 1.0.0.
 
 Now on **VODKA 0.9.0** (0.8.1 is no longer supported by this version; the game build is the same). Update VODKA first. `vodka-coop.exe` is rebuilt (build ID `1.0.0-rc3+vodka.0.9.0`), as are the plugin and `TwinPort.exe`. `shvi_core.dll` is that of 0.9.1, the NativeDB table and the Remote client those of 0.9.0.
 
