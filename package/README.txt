@@ -1,4 +1,4 @@
-TwinPort 1.0.0 RC 1 - local co-op for GTA VI on VODKA
+TwinPort 1.0.0 RC 2 - local co-op for GTA VI on VODKA
 =====================================================
 
 ALPHA PROJECT: expect rough edges. This version is tested on one PC with
@@ -22,8 +22,8 @@ TwinPort is not code-signed: if Windows SmartScreen warns, click
 "More info" then "Run anyway".
 
 Launch options (1.0)
-- Options > Play: start the game directly (no VODKA launcher window), or
-  open the VODKA launcher as before.
+- Options > Play starts the game directly: no VODKA launcher window.
+  Options > Play opens the VODKA launcher: as before.
 - TwinPort.exe --play starts the game directly with your last settings and
   closes with it: use it for a Steam shortcut (Add a Non-Steam Game, then
   add --play to its launch options). Steam follows the game.
@@ -36,10 +36,11 @@ Updates (1.0)
   the official GitHub release, checks its size and SHA-256, and replaces
   TwinPort's own files only: your settings, saves and mods stay. If the
   update fails, or the PC stops in the middle, TwinPort finishes it or
-  puts the previous version back, at the latest at its next start. Tools > Go back to TwinPort (previous
-  version) undoes the last update.
+  puts the previous version back, at the latest at its next start.
+  Tools > Go back to TwinPort (previous version) undoes the last update.
 - To turn the check off, write off in TwinPort\update-check.txt.
-- 0.9.2 and older have no updater: unzip 1.0 over them by hand once.
+- From 1.0.0 RC 1, do not use its updater (it has known defects), and
+  0.9.2 and older have none: unzip this version over them by hand once.
 
 Works with VODKA 0.8.1 only, with the game build VODKA already runs.
 Open the VODKA launcher once before, so it knows your game folder.
