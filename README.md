@@ -129,7 +129,7 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 - **Speed**: split screen and Remote draw the world twice. See the table above.
 - **Video memory**: about 11.5 GB for the game in split screen on the test PC, in the same scene, plus what Windows uses.
 - **Sound in split screen**: left and right follow player 2's camera, so player 1 can hear sounds from the wrong side. The Remote client plays the same sound as the host.
-- **Picture in split screen**: some scenery flicker can remain, and nearby pedestrians can switch to simplified geometry. Some game prompts show in player 2's half. Frame Generation is off while the screen is split. In top and bottom on a screen wider than 16:9, other players' name tags can sit slightly off.
+- **Picture in split screen**: some scenery flicker can remain, and nearby pedestrians can switch to simplified geometry. Some game prompts show in player 2's half. Frame Generation is off while the screen is split; in shared camera, FSR and XeSS have it, DLSS does not in co-op. In top and bottom on a screen wider than 16:9, other players' name tags can sit slightly off.
 - **Startup**: VODKA sometimes stops a few seconds after Play with `0x80000003`, in Solo too. Click **Play** again.
 - **Controllers**: Switch Pro and 8BitDo are read through SDL only when the game is started by TwinPort's Play, and were tested with virtual controllers only. Older DirectInput pads do not work in Co-op yet. DualShock 4 was tested with virtual pads only; no DualSense was tested. Remote needs an Xbox (XInput) controller.
 - **Shared camera**: while player 1 aims, the view follows player 1 only.
