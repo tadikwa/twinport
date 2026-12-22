@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -44,6 +45,23 @@ inline float ride_yaw(float yaw, float before, float heading, float stickIdle, f
     if (stickIdle > 1.5f && speed > 3.0f) yaw += std::remainder(heading - yaw, kTurn) * (1.0f - std::exp(-2.0f * dt));
     return std::remainder(yaw, kTurn);
 }
+
+// A walking player who does not get anywhere: true once after 1.2 s with the stick pushed and less than 25 cm
+// covered, then every 3.2 s at most. The walk task can be lost inside the title while the stick stays the same.
+struct WalkWatch {
+    float x = 0.0f, y = 0.0f;
+    std::uint64_t since = 0;
+
+    bool stuck(float atX, float atY, bool walking, std::uint64_t now) {
+        if (!walking || !since || std::hypot(atX - x, atY - y) >= 0.25f) {
+            x = atX, y = atY, since = now;
+            return false;
+        }
+        if (now < since + 1200) return false;
+        since = now + 2000;
+        return true;
+    }
+};
 
 inline std::string distance_text(float meters) {
     char text[24];

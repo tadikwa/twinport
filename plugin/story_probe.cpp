@@ -358,6 +358,7 @@ struct CloneSlot {
     float lastTaskHdgRad = -10.0f;
     float lastWalkPace = 0.0f;
     float smoothedWalkPace = 0.0f;
+    coop_tracking::WalkWatch walkWatch;
     int lastDriveAction = -1;
     Ref lastDrivenVehicle{};
     bool driverAiming = false;
@@ -1204,6 +1205,7 @@ struct SecondView {
     bool supported = false;
     bool running = false;
     bool hasPose = false;
+    bool hasYaw = false;  // kept when the view stops: it comes back facing where the player left it
     float yawRad = 0.0f;
     float pitch = 0.22f;
     float stickRight = 0.0f;
@@ -1377,7 +1379,8 @@ struct SecondView {
             return;
         }
         if (!hasPose) {
-            yawRad = hasHeading && std::isfinite(headingDeg) ? wrap_rad(headingDeg * 0.0174532925f) : 0.0f;
+            if (!hasYaw) yawRad = hasHeading && std::isfinite(headingDeg) ? wrap_rad(headingDeg * 0.0174532925f) : 0.0f;
+            hasYaw = true;
             lookAt = Vec3{target.x, target.y, target.z + 0.65f};
             hasPose = true;
         }
@@ -4106,8 +4109,10 @@ void run(void*) {
         has("SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS");
     const bool canBoardAsPassenger = hasInVeh && hasGetSeat && hasClearTask && hasMaxPass &&
         has("SET_PED_INTO_VEHICLE");
-    const auto cancel_vehicle_entry = [hasClearTaskImm](Ref actor) {
-        if (hasClearTaskImm) A::CLEAR_PED_TASKS_IMMEDIATELY(actor, true, true);
+    // A person gone limp gets the gentle call: the title ends ragdolls on its own threads, and ending one from here
+    // at the same moment crashes it (found by FasterMP, traidy2222, mods/sixm/src/limp_guard.rs at 313d983).
+    const auto cancel_vehicle_entry = [hasClearTaskImm, canTellRagdoll = has("IS_PED_RAGDOLL")](Ref actor) {
+        if (hasClearTaskImm && !(canTellRagdoll && A::IS_PED_RAGDOLL(actor))) A::CLEAR_PED_TASKS_IMMEDIATELY(actor, true, true);
         else A::CLEAR_PED_TASKS(actor, true, true);
     };
     const bool hasLookBehind    = has("IS_GAMEPLAY_CAM_LOOKING_BEHIND");
@@ -4529,6 +4534,7 @@ void run(void*) {
     ProtagonistCombatState protCombat{};
     std::uint64_t pendingTeamWeaponSyncAtMs = 0;
     std::uint64_t lastIdleCamPokeMs = 0;
+    bool idleCamPokeBack = false;
     std::optional<AppearanceRequest> appearanceRequest;
     // A story character P2 asked for, kept beside P2 until it stays visible: early in the story the game
     // hides Lucia every tick, so P2 keeps their character instead of becoming invisible.
@@ -6299,9 +6305,12 @@ void run(void*) {
             // Player 1's right stick aims while LT is held: it must not also turn the shared camera, or the aim
             // (taken relative to the camera) keeps turning with it.
             const bool p1StickAiming = protCombat.wasAiming && !protCombat.usingKeyboard;
-            if (hasSetCtrlVal && !p1StickAiming && (cinematicView || (tNow - lastIdleCamPokeMs >= 6000))) {
-                A::SET_CONTROL_VALUE_NEXT_FRAME(0, 0xA987235Fu /* INPUT_LOOK_LR */, 0.35f);
-                A::SET_CONTROL_VALUE_NEXT_FRAME(0, 0xD2047988u /* INPUT_LOOK_UD */, 0.15f);
+            // Each push is taken back on the next tick: always the same way, it slowly turned the camera by itself.
+            if (hasSetCtrlVal && !p1StickAiming && (idleCamPokeBack || cinematicView || (tNow - lastIdleCamPokeMs >= 6000))) {
+                const float side = idleCamPokeBack ? -1.0f : 1.0f;
+                A::SET_CONTROL_VALUE_NEXT_FRAME(0, 0xA987235Fu /* INPUT_LOOK_LR */, side * 0.35f);
+                A::SET_CONTROL_VALUE_NEXT_FRAME(0, 0xD2047988u /* INPUT_LOOK_UD */, side * 0.15f);
+                idleCamPokeBack = !idleCamPokeBack;
                 lastIdleCamPokeMs = tNow;
             }
             const bool wasRendering = coopCam.renderConfirmed;
@@ -6909,7 +6918,7 @@ void run(void*) {
                 const bool breakFreeRequested = c.underCloseAttack && (in.jumpPressed || in.interactPressed);
                 if (breakFreeRequested && (tNow - c.lastBreakFreeMs >= 450)) {
                     c.lastBreakFreeMs = tNow;
-                    if (hasClearTaskImm) A::CLEAR_PED_TASKS_IMMEDIATELY(c.actor, true, true);
+                    if (hasClearTaskImm && !cloneRagdoll) A::CLEAR_PED_TASKS_IMMEDIATELY(c.actor, true, true);
                     else if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, true, true);
                     if (valid(closeAttacker) && A::DOES_ENTITY_EXIST(closeAttacker)) {
                         const Vec3 ap = A::GET_ENTITY_COORDS(closeAttacker, true);
@@ -7475,6 +7484,14 @@ void run(void*) {
                 dy /= length;
                 const float heading = wrap_rad(std::atan2(-dx, dy));
                 if (mode == MoveMode::Anim && hasWalkTask) {
+                    if (c.walkWatch.stuck(cpos.x, cpos.y, c.wasMoving && !c.underCloseAttack, tNow) && hasClearTask) {
+                        A::CLEAR_PED_TASKS(c.actor, false, false);
+                        c.lastTaskHdgRad = -10.0f;  // the task is given again below
+                        char line[128];
+                        std::snprintf(line, sizeof(line), "story_probe: clone %zu pushes but does not move at %.1f,%.1f,%.1f, walk restarted",
+                                      c.slotId + 1, cpos.x, cpos.y, cpos.z);
+                        api->log(line);
+                    }
                     // 4PlayersCoop v2.0.1 (vyksav), adapted for TwinPort on 2026-12-18.
                     const float pace = in.sprint ? 3.0f : in.walk ? 1.0f : 0.25f + inputMag * 1.75f;
                     if (!c.wasMoving) {

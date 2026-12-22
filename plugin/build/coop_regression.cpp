@@ -228,6 +228,12 @@ int main() {
         expect(behind.y > 0.9f && std::fabs(behind.x - 0.5f) < 1e-3f, "a player behind gets an arrow at the bottom");
         expect(right.x > 0.9f && std::fabs(right.y - 0.5f) < 1e-3f, "a player on the right gets an arrow on the right");
         expect(behindLeft.y > 0.9f && behindLeft.x < 0.5f, "behind and left stays bottom left, not mirrored");
+        T::WalkWatch watch;
+        expect(!watch.stuck(0, 0, true, 1000) && !watch.stuck(0.1f, 0, true, 2100), "walk watch waits");
+        expect(watch.stuck(0.1f, 0, true, 2200) && !watch.stuck(0.1f, 0, true, 5300) && watch.stuck(0.1f, 0, true, 5400),
+               "stuck once, then again 3.2 s later");
+        expect(!watch.stuck(1.0f, 0, true, 9000) && !watch.stuck(1.0f, 0, false, 10100) && !watch.stuck(1.0f, 0, true, 10300),
+               "moving or letting go starts over");
         expect(T::distance_text(42.4f) == "42 m" && T::distance_text(1234.0f) == "1.2 km" &&
                T::distance_text(-1.0f) == "0 m", "distance text");
         const Vec3 center{0, 0, 0, 0};
