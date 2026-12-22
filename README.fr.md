@@ -14,7 +14,7 @@
 
 <p align="center"><a href="#jouer-à-distance-remote">Remote</a> · <a href="#modes">Modes</a> · <a href="#fonctionnalités">Fonctionnalités</a> · <a href="#installer">Installer</a> · <a href="#jouer">Jouer</a> · <a href="#limites-connues">Limites connues</a> · <a href="#feuille-de-route">Feuille de route</a> · <a href="#crédits-et-licences">Crédits</a></p>
 
-> **Compatible avec VODKA 0.8.1, sa dernière version.** TwinPort est encore en phase alpha : il suit VODKA de près, par petites versions régulières, et tout n'est pas solide. Prenez toujours la dernière version, celle de cette page. La 1.0.0 RC 2 est une version candidate : elle accélère l'écran partagé et répare le gestionnaire de mises à jour de la RC 1. Ce qui ne marche pas encore est dans les [limites connues](#limites-connues).
+> **Compatible avec VODKA 0.8.1, sa dernière version stable** (ses préversions 0.9.0 ne sont pas encore prises en charge). TwinPort est encore en phase alpha : il suit VODKA de près, par petites versions régulières, et tout n'est pas solide. Prenez toujours la dernière version, celle de cette page. La 1.0.0 RC 2 est une version candidate : elle accélère l'écran partagé, fait fonctionner FSR et XeSS en coopération et répare le gestionnaire de mises à jour de la RC 1. Ce qui ne marche pas encore est dans les [limites connues](#limites-connues).
 
 ## Nouveau dans la 1.0 : jouez à votre façon
 
@@ -144,7 +144,7 @@ Un problème ? Outils > **Messages et erreurs**, **Ouvrir le journal TwinPort** 
 |--|--|
 | 1.0.0 RC 2 depuis son ZIP : écran partagé, quatre joueurs, caméra partagée, Solo, conduite, jeu direct, mode TV, Remote sur un même PC | Automatique, sur VODKA 0.8.1 |
 | Lanceur 1.0 : jeu direct, mode TV, Steam Big Picture avec `--play` et `--tv` | Automatique, avec une manette virtuelle |
-| Mises à jour 1.0 | Tests hors jeu (téléchargements faussés, chemins dangereux, coupure de courant à chaque étape, nettoyage en échec, retour arrière) et le passage du ZIP publié de la RC 1 à la RC 2, puis retour, fichiers du joueur conservés ; pas encore depuis GitHub |
+| Mises à jour 1.0 | Tests hors jeu (téléchargements faussés, chemins dangereux, coupure simulée à chaque étape, nettoyage en échec, retour arrière) et le passage du ZIP publié de la RC 1 à la RC 2, puis retour, fichiers du joueur conservés ; pas encore depuis GitHub |
 | FSR et XeSS en coopération, RC 2 | Automatique, en jeu : écran partagé et caméra partagée, avec et sans génération d'images, carte NVIDIA seulement. **Pas essayé sur AMD ou Intel** |
 | Vitesse de l'écran partagé, RC 2 | Automatique : la même partie, le changement activé puis coupé toutes les 10 secondes, à l'arrêt et en marchant, carte NVIDIA seulement |
 | Manettes physiques | Jouées par l'auteur sur la 0.7.0, la 0.8.0 Alpha 1 et le candidat Beta 3 ; pas encore sur la 0.9.2 ni la 1.0 |

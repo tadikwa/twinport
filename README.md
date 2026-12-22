@@ -14,7 +14,7 @@
 
 <p align="center"><a href="#remote-play">Remote Play</a> · <a href="#modes">Modes</a> · <a href="#features">Features</a> · <a href="#install">Install</a> · <a href="#how-to-play">How to play</a> · <a href="#known-limitations">Known limitations</a> · <a href="#roadmap">Roadmap</a> · <a href="#credits-and-licences">Credits</a></p>
 
-> **Works with VODKA 0.8.1, its latest version.** TwinPort is still in its alpha phase: it follows VODKA closely with small, regular releases, and things can break. Always use the latest release, the one on this page. 1.0.0 RC 2 is a release candidate: it makes the split screen faster and repairs the updater of RC 1. What does not work yet is listed under [Known limitations](#known-limitations).
+> **Works with VODKA 0.8.1, its latest stable version** (its 0.9.0 pre-releases are not supported yet). TwinPort is still in its alpha phase: it follows VODKA closely with small, regular releases, and things can break. Always use the latest release, the one on this page. 1.0.0 RC 2 is a release candidate: it makes the split screen faster, makes FSR and XeSS work in co-op and repairs the updater of RC 1. What does not work yet is listed under [Known limitations](#known-limitations).
 
 ## New in 1.0: play your way
 
@@ -144,7 +144,7 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 |--|--|
 | 1.0.0 RC 2 from its release ZIP: split screen, four players, shared camera, Solo, driving, Direct Play, TV mode, Remote on one PC | Automated, on VODKA 0.8.1 |
 | 1.0 launcher: Direct Play, TV mode, Steam Big Picture with `--play` and `--tv` | Automated, with a virtual controller |
-| 1.0 updates | Off-game tests (bad downloads, dangerous paths, power cut at each step, cleanup failures, rollback) and the way from the published RC 1 ZIP to RC 2 and back, with player files kept; not yet from GitHub |
+| 1.0 updates | Off-game tests (bad downloads, dangerous paths, a simulated cut at each step, cleanup failures, rollback) and the way from the published RC 1 ZIP to RC 2 and back, with player files kept; not yet from GitHub |
 | FSR and XeSS in co-op, RC 2 | Automated, in game: split screen and shared camera, with and without Frame Generation, NVIDIA card only. **Not tested on AMD or Intel** |
 | Split screen speed, RC 2 | Automated: the same game with the change on and off every 10 seconds, at rest and walking, NVIDIA card only |
 | Physical controllers | Played by the author on 0.7.0, 0.8.0 Alpha 1 and the Beta 3 candidate; not yet on 0.9.2 or 1.0 |
