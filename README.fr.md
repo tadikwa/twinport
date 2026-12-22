@@ -131,7 +131,7 @@ Un problème ? Outils > **Messages et erreurs**, **Ouvrir le journal TwinPort** 
 ## Limites connues
 
 - **VODKA 0.9.0 uniquement**, avec la version du jeu qu'elle fait tourner. VODKA 0.8.1 et les versions plus anciennes sont refusées ; une VODKA plus récente demande un nouveau TwinPort.
-- **Mises à jour** : n'utilisez pas le gestionnaire de mises à jour intégré **de la 1.0.0 RC 1** : si un fichier est verrouillé ou si la mise à jour est coupée, la sauvegarde de la version précédente ou un fichier que vous avez modifié peut être perdu. Installez cette version à la main ; le gestionnaire de la RC 2 et des suivantes est corrigé et essayé par script, mais son bouton n'a pas encore servi à une vraie mise à jour.
+- **Mises à jour** : n'utilisez pas le gestionnaire de mises à jour intégré **de la 1.0.0 RC 1** : si un fichier est verrouillé ou si la mise à jour est coupée, la sauvegarde de la version précédente ou un fichier que vous avez modifié peut être perdu. Installez cette version à la main ; le gestionnaire de la RC 2 et des suivantes est corrigé, et son bouton a été essayé sur la vraie mise à jour de la RC 2 vers la 1.0.0.
 - **Mode TV** : le menu n'écoute les manettes que lorsqu'il est au premier plan. S'il ne réagit pas, mettez-le une fois au premier plan (Alt+Tab ou un clic). `--tv` envoyé à une fenêtre TwinPort classique déjà ouverte met seulement cette fenêtre au premier plan.
 - **Remote** : expérimental, même réseau local seulement, un seul joueur distant. [Détails (en anglais)](docs/REMOTE.md#current-limits).
 - **Vitesse** : l'écran partagé et Remote dessinent le monde deux fois. Voir le tableau plus haut. Dans un lieu nouveau, le jeu peut se figer environ une seconde, le temps que VODKA 0.9.0 prépare ses shaders ; cela ne revient pas la fois suivante.
@@ -156,7 +156,7 @@ Un problème ? Outils > **Messages et erreurs**, **Ouvrir le journal TwinPort** 
 | 1.0.0 depuis son ZIP publié, sur VODKA 0.9.0 : premier démarrage, écran partagé (les deux dispositions), quatre joueurs, caméra partagée, Solo, conduite, jeu direct, mode TV, Remote sur un même PC | Automatique |
 | Vitesse de l'écran partagé sur VODKA 0.9.0 | Automatique, sur les mêmes fichiers de jeu que la 1.0.0 : 1 à 4 % de moins que la RC 2, à l'arrêt et en marchant, avec et sans ray tracing, en DLSS Quality et Performance ; FSR et XeSS se chargent et gardent la même vitesse. Carte NVIDIA seulement |
 | Lanceur 1.0 : jeu direct, mode TV, Steam Big Picture avec `--play` et `--tv` | Automatique, avec une manette virtuelle |
-| Mises à jour | Tests hors jeu (téléchargements faussés, chemins dangereux, coupure simulée à chaque étape, nettoyage en échec, retour arrière) et le passage du ZIP publié de la RC 2 à la 1.0.0, puis retour, fichiers du joueur conservés. Un vrai téléchargement depuis GitHub a été essayé par script, de la RC 1 à la RC 2. **Le bouton de mise à jour lui-même n'a pas été essayé** |
+| Mises à jour | Tests hors jeu (téléchargements faussés, chemins dangereux, coupure simulée à chaque étape, nettoyage en échec, retour arrière) et le passage du ZIP publié de la RC 2 à la 1.0.0, puis retour, fichiers du joueur conservés. La vraie mise à jour depuis GitHub, de la RC 2 à la 1.0.0, avec le bouton de TwinPort, puis le retour arrière : tous les fichiers sont justes, réglages conservés, sur un seul PC et sans lancer le jeu entre les deux |
 | FSR et XeSS en coopération, RC 2 | Automatique, en jeu : écran partagé et caméra partagée, avec et sans génération d'images, carte NVIDIA seulement. **Pas essayé sur AMD ou Intel** |
 | Vitesse de l'écran partagé, RC 2 | Automatique : la même partie, le changement activé puis coupé toutes les 10 secondes, à l'arrêt et en marchant, carte NVIDIA seulement |
 | Manettes physiques | Jouées par l'auteur sur la 0.7.0, la 0.8.0 Alpha 1 et le candidat Beta 3 ; aucun essai noté sur la 0.9.2 ni la 1.0 |
@@ -175,11 +175,10 @@ Un problème ? Outils > **Messages et erreurs**, **Ouvrir le journal TwinPort** 
 TwinPort suit VODKA par petites versions régulières. La suite, sans date ni promesse :
 
 1. **Remote vérifié entre deux PC**, puis **par Internet**, sans VPN ni réglage du routeur. Nous étudions [Tailcat](https://github.com/tailscale/tailcat) pour cela.
-2. **Le bouton de mise à jour vérifié** sur de vraies mises à jour, maintenant qu'une version plus récente existe.
-3. **Un mode TV plus simple** : toujours au premier plan et prêt pour la manette, quelle que soit la façon de le lancer.
-4. **Un écran partagé encore plus rapide** : avec le ray tracing, le jeu reconstruit une partie de ses données à chaque changement de vue.
-5. **Un son gauche/droite juste** pour chaque joueur en écran partagé.
-6. **Plus de matériel réel** : cartes AMD et Intel, manettes Switch Pro, 8BitDo et DualSense. C'est là que vos retours aident le plus.
+2. **Un mode TV plus simple** : toujours au premier plan et prêt pour la manette, quelle que soit la façon de le lancer.
+3. **Un écran partagé encore plus rapide** : avec le ray tracing, le jeu reconstruit une partie de ses données à chaque changement de vue.
+4. **Un son gauche/droite juste** pour chaque joueur en écran partagé.
+5. **Plus de matériel réel** : cartes AMD et Intel, manettes Switch Pro, 8BitDo et DualSense. C'est là que vos retours aident le plus.
 
 Idées et rapports de bug sont les bienvenus dans les [issues](https://github.com/tadikwa/twinport/issues).
 

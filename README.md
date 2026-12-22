@@ -131,7 +131,7 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 ## Known limitations
 
 - **VODKA 0.9.0 only**, with the game build it runs. VODKA 0.8.1 and older are refused; a newer VODKA needs a new TwinPort.
-- **Updates**: do not use the built-in updater **of 1.0.0 RC 1**: if a file is locked or the update is cut, the previous-version backup or a file you changed can be lost. Install this version by hand; the updater of RC 2 and later is fixed and tested by script, but its button has not been tried on a real update yet.
+- **Updates**: do not use the built-in updater **of 1.0.0 RC 1**: if a file is locked or the update is cut, the previous-version backup or a file you changed can be lost. Install this version by hand; the updater of RC 2 and later is fixed, and its button was tried on the real update from RC 2 to 1.0.0.
 - **TV mode**: the menu listens to controllers only while it is in front. If it does not react, bring it to the front once (Alt+Tab or a click). `--tv` sent to a classic TwinPort window that is already open only brings that window to the front.
 - **Remote Play**: experimental, same local network only, one remote player. [Details](docs/REMOTE.md#current-limits).
 - **Speed**: split screen and Remote draw the world twice. See the table above. In a new place, the game can freeze for about a second while VODKA 0.9.0 prepares its shaders; it does not come back the next time.
@@ -156,7 +156,7 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 | 1.0.0 from its release ZIP, on VODKA 0.9.0: first start, split screen (both layouts), four players, shared camera, Solo, driving, Direct Play, TV mode, Remote on one PC | Automated |
 | Split screen speed on VODKA 0.9.0 | Automated, on the same game files as 1.0.0: 1 to 4 % below RC 2, at rest and walking, with and without ray tracing, in DLSS Quality and Performance; FSR and XeSS load and keep the same speed. NVIDIA card only |
 | 1.0 launcher: Direct Play, TV mode, Steam Big Picture with `--play` and `--tv` | Automated, with a virtual controller |
-| Updates | Off-game tests (bad downloads, dangerous paths, a simulated cut at each step, cleanup failures, rollback) and the way from the published RC 2 ZIP to 1.0.0 and back, with player files kept. A real download from GitHub was tried by script, from RC 1 to RC 2. **The update button itself has not been tried** |
+| Updates | Off-game tests (bad downloads, dangerous paths, a simulated cut at each step, cleanup failures, rollback) and the way from the published RC 2 ZIP to 1.0.0 and back, with player files kept. The real update from GitHub, RC 2 to 1.0.0, with TwinPort's own button, then the way back: every file right, settings kept, on one PC and without starting the game in between |
 | FSR and XeSS in co-op, RC 2 | Automated, in game: split screen and shared camera, with and without Frame Generation, NVIDIA card only. **Not tested on AMD or Intel** |
 | Split screen speed, RC 2 | Automated: the same game with the change on and off every 10 seconds, at rest and walking, NVIDIA card only |
 | Physical controllers | Played by the author on 0.7.0, 0.8.0 Alpha 1 and the Beta 3 candidate; no recorded test on 0.9.2 or 1.0 |
@@ -175,11 +175,10 @@ Something wrong? Tools > **Messages and errors**, **Open TwinPort log** and **Co
 TwinPort follows VODKA with small, regular releases. What comes next, without date or promise:
 
 1. **Remote Play checked between two PCs**, then **over the Internet**, without a VPN or router settings. We are studying [Tailcat](https://github.com/tailscale/tailcat) for it.
-2. **The update button checked** on real updates, now that a newer release exists to update to.
-3. **An easier TV mode**: always in front and ready for the controller, however it is started.
-4. **An even faster split screen**: with ray tracing, the game rebuilds part of its data each time the view changes.
-5. **Correct left and right sound** for each player in split screen.
-6. **More real hardware**: AMD and Intel cards, Switch Pro, 8BitDo and DualSense controllers. Your reports help the most here.
+2. **An easier TV mode**: always in front and ready for the controller, however it is started.
+3. **An even faster split screen**: with ray tracing, the game rebuilds part of its data each time the view changes.
+4. **Correct left and right sound** for each player in split screen.
+5. **More real hardware**: AMD and Intel cards, Switch Pro, 8BitDo and DualSense controllers. Your reports help the most here.
 
 Ideas and bug reports are welcome in the [issues](https://github.com/tadikwa/twinport/issues).
 
