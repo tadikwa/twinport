@@ -2,7 +2,7 @@
 
 ## What the download holds
 
-`TwinPort.exe`, a patched VODKA 0.8.1 core (`payload\0.8.1\vodka-coop.exe`), a patched ScriptHook VI core, the co-op plugin, the ScriptHook VI native table (unmodified, CC BY 4.0), the install scripts (`app\`) and the licenses. No game file, no save and no file from the VODKA release.
+`TwinPort.exe`, a patched VODKA 0.9.0 core (`payload\0.9.0\vodka-coop.exe`), a patched ScriptHook VI core, the co-op plugin, the ScriptHook VI native table (unmodified, CC BY 4.0), the install scripts (`app\`) and the licenses. No game file, no save and no file from the VODKA release.
 
 ## The first Play
 
@@ -16,7 +16,7 @@ If a check fails, VODKA stays in Solo.
 
 One setting of the VODKA launcher: which core it starts (`paths.larpExe` in `launcher-config.json`). Solo points it to your own `vodka.exe`, Co-op to TwinPort's core. Your saves, settings, caches and mods stay where they are.
 
-TwinPort only accepts the official VODKA 0.8.1 `vodka.exe`, recognised by its SHA-256, and the game build its co-op core was made for. Anything else is refused before the game starts.
+TwinPort only accepts the official VODKA 0.9.0 `vodka.exe`, recognised by its SHA-256, and the game build its co-op core was made for. Anything else is refused before the game starts.
 
 ## Up to four players
 
@@ -33,14 +33,14 @@ Assignment: **Test & Configure** writes `coop-input.cfg` (player 1 to 4: automat
 
 The VODKA launcher updates the folder of the core it is set to start. Choose **Solo** in TwinPort before updating VODKA, so the update goes to your VODKA folder. A new VODKA version needs a new TwinPort.
 
-If TwinPort says "VODKA version not supported" right after an update, check that `vodka.exe` in your VODKA folder is the one from the official 0.8.1 release. If it is not, unzip the official `vodka-win64.zip` over your VODKA folder: your settings and saves live in `%APPDATA%\app.skuza.vodka` and are not touched.
+If TwinPort says "VODKA version not supported" right after an update, check that `vodka.exe` in your VODKA folder is the one from the official 0.9.0 release. If it is not, unzip the official `vodka-win64.zip` over your VODKA folder: your settings and saves live in `%APPDATA%\app.skuza.vodka` and are not touched.
 
 ## Files
 
 | Where | What |
 |-------|------|
 | `TwinPort\versions.json` | Fingerprint of the supported `vodka.exe` |
-| `TwinPort\payload\0.8.1\` | Co-op core, ScriptHook VI, plugin, and what the first Play copies |
+| `TwinPort\payload\0.9.0\` | Co-op core, ScriptHook VI, plugin, and what the first Play copies |
 | `TwinPort\coop-input.cfg` | Controller assignment written by Test & Configure |
 | `TwinPort\coop-input-live.txt` | What the plugin sees in game, for players 1 to 4 |
 

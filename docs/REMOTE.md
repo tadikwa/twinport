@@ -8,7 +8,7 @@ One of you runs the game. The other joins as player 2 from another PC, with thei
 
 | | Host (runs the game) | Friend (joins) |
 |--|--|--|
-| Programs | GTA VI, VODKA 0.8.1 and [TwinPort](../README.md#install) | [TwinPort Remote client](https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-Remote-Client-0.9.0-win64.zip) (about 53 MB), nothing to install |
+| Programs | GTA VI, VODKA 0.9.0 and [TwinPort](../README.md#install) | [TwinPort Remote client](https://github.com/tadikwa/twinport/releases/download/v0.9.0/TwinPort-Remote-Client-0.9.0-win64.zip) (about 53 MB), nothing to install |
 | Windows | Windows 10 or 11, 64-bit | Windows 10 or 11, 64-bit |
 | Controller | One, for player 1 | One Xbox (XInput) controller |
 | Graphics card | Enough for split screen: the game draws both views. An NVIDIA card encodes the picture; without it the processor does, more slowly (not tested) | Any: the client only shows a 720p video |

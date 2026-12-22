@@ -2,9 +2,9 @@
 # The build runs from a temporary drive letter so the user's work path is never embedded,
 # and Rust diagnostics paths are remapped to /build/vodka-coop (see docs/BUILD.md).
 param(
-    [Parameter(Mandatory = $true)][string]$Checkout,   # folder name under _work, e.g. vodka-081
+    [Parameter(Mandatory = $true)][string]$Checkout,   # folder name under _work, e.g. vodka-090
     [Parameter(Mandatory = $true)][string]$BuildId,    # e.g. 0.3.1-twinport+vodka.0.7.2
-    [Parameter(Mandatory = $true)][string]$TargetName, # folder name under _work, e.g. rust-release-081
+    [Parameter(Mandatory = $true)][string]$TargetName, # folder name under _work, e.g. rust-release-090
     [string]$Drive = 'Z:'
 )
 $ErrorActionPreference = 'Stop'

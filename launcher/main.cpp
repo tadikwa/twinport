@@ -23,7 +23,7 @@
 #include "art.h"
 #include "../plugin/twinport_i18n.h"
 
-#define VERSION_TEXT L"1.0.0-rc2"
+#define VERSION_TEXT L"1.0.0-rc3"
 static const int W = 676, H = 470;
 static const int TW = 640, TH = 360;
 static const RECT STATUS_BAR{12, 442, 490, 465};  // the build, or the update link  // TV mode (--tv): its own layout, scaled to the whole screen
@@ -1024,7 +1024,7 @@ static void PaintAbout(HDC dc) {
     Art(dc, ART_COMPUTER, 16, 18, 38, 2);
     Text(dc, L"TwinPort Local Co-op Launcher", RECT{62, 36, AW - 10, 54}, fUiBold, C_BLACK, DT_SINGLELINE);
     Text(dc, TF("launcher.about.version", "Version {0}", {VERSION_TEXT}), RECT{62, 54, AW - 10, 70}, fUi, C_BLACK, DT_SINGLELINE);
-    Text(dc, TF("launcher.about.target", "Local co-op for VODKA {0}.", {L"0.8.1"}), RECT{62, 72, AW - 10, 88}, fUi, C_BLACK, DT_SINGLELINE);
+    Text(dc, TF("launcher.about.target", "Local co-op for VODKA {0}.", {L"0.9.0"}), RECT{62, 72, AW - 10, 88}, fUi, C_BLACK, DT_SINGLELINE);
     EtchedLine(dc, 62, AW - 14, 94);
     Text(dc, T("launcher.about.credits", "Built on VODKA, 4PlayersCoop by vyksav, the ToxiCreep port and ScriptHook VI. Credits and licences: THIRD_PARTY_NOTICES.md."),
          RECT{62, 100, AW - 14, 164}, fUi, C_BLACK, DT_LEFT | DT_WORDBREAK);

@@ -108,7 +108,7 @@ $elsewhere = (New-Item -ItemType Directory -Path (Join-Path $Work 'elsewhere')).
 $api = Join-Path $Work 'latest.json'
 
 # Version 1.0.0 installed, with the player's settings around it and two shipped files the player changed.
-$v1 = New-Package '1.0.0' 'exe one' '0.8.1' ([ordered]@{ 'vodka-coop.exe' = 'runner one'; 'shvi/plugins/story_probe.asi' = 'plugin one' }) `
+$v1 = New-Package '1.0.0' 'exe one' '0.9.0' ([ordered]@{ 'vodka-coop.exe' = 'runner one'; 'shvi/plugins/story_probe.asi' = 'plugin one' }) `
     @{ 'TwinPort/licenses/old/LICENSE' = 'old'; 'TwinPort/lang/it.ini' = '[launcher]' }
 foreach ($name in $v1.Keys) {
     $path = Join-Path $installed $name.Substring(9)
@@ -117,7 +117,7 @@ foreach ($name in $v1.Keys) {
 }
 $user = @{ 'language.txt' = 'fr'; 'launcher-mode.txt' = 'coop'; 'launcher-play.txt' = 'direct'; 'coop-input.cfg' = 'p2=pad'
            'local-settings.json' = '{"vodka":"D:\\Games"}'; 'remote-host\pair.json' = '{}'
-           'payload\0.8.1\coop-external-mods.txt' = 'D:\Games\mods'; 'payload\0.8.1\shvi\shvi.log' = 'log'
+           'payload\0.9.0\coop-external-mods.txt' = 'D:\Games\mods'; 'payload\0.9.0\shvi\shvi.log' = 'log'
            'README.txt' = 'my notes'; 'lang\it.ini' = '[launcher] mine' }
 foreach ($name in $user.Keys) {
     $path = Join-Path $installed $name
@@ -217,7 +217,7 @@ Check 'nothing written through the junction' (!@(Get-ChildItem -LiteralPath $els
 [IO.Directory]::Delete($link.FullName)
 
 # Never older, even forced.
-$old = New-Package '0.9.0' 'exe old' '0.8.1' ([ordered]@{ 'vodka-coop.exe' = 'runner old' })
+$old = New-Package '0.9.0' 'exe old' '0.9.0' ([ordered]@{ 'vodka-coop.exe' = 'runner old' })
 Publish '0.9.0' $old
 Check 'never older, even with -Force' ((Run '-Install', '-Force', '-Current', '1.0.0', '-Api', $api, '-Mirror', $mirror) -eq 0 -and $out -match 'up to date' -and !(& $journal) -and (Same $state1 (Get-State)))
 Publish '2.0.0' $v2
@@ -229,7 +229,7 @@ Check 'a second prepare waits for the first' ((Prepare) -ne 0 -and $out -match '
 Check 'recover drops a prepared change' ((Recover) -eq 0 -and (Same $state1 (Get-State)) -and !(& $journal))
 
 # A file in use halfway: everything is put back, apply.log says why.
-$lock = [IO.File]::Open((Join-Path $installed 'payload\0.8.1\vodka-coop.exe'), 'Open', 'Read', 'Read')
+$lock = [IO.File]::Open((Join-Path $installed 'payload\0.9.0\vodka-coop.exe'), 'Open', 'Read', 'Read')
 try { [void](Prepare); $code = Apply } finally { $lock.Dispose() }
 Check 'file in use halfway: 1.0.0 put back whole' ($code -ne 0 -and $out -match 'unchanged' -and (Same $state1 (Get-State)) -and !(& $journal) -and
                                                   (Test-Path -LiteralPath (Join-Path $installed 'updates\apply.log')))
@@ -242,8 +242,8 @@ $state2 = Get-State
 Check 'install 2.0.0' ($code -eq 0 -and $out -match '2\.0\.0 is installed')
 Check 'new files in place' ($state2['TwinPort.exe'] -eq (Sha 'exe two') -and $state2['payload\0.8.2\vodka-coop.exe'] -eq (Sha 'runner two') -and
                             $state2.ContainsKey('lang\fr.ini') -and $state2['app\update.ps1'] -eq (Sha $v2['TwinPort/app/update.ps1']))
-Check 'unchanged obsolete files removed' (!$state2.ContainsKey('licenses\old\LICENSE') -and !$state2.ContainsKey('payload\0.8.1\vodka-coop.exe') -and
-                                          !(Test-Path -LiteralPath (Join-Path $installed 'payload\0.8.1\shvi\plugins')) -and !(Test-Path -LiteralPath (Join-Path $installed 'licenses\old')))
+Check 'unchanged obsolete files removed' (!$state2.ContainsKey('licenses\old\LICENSE') -and !$state2.ContainsKey('payload\0.9.0\vodka-coop.exe') -and
+                                          !(Test-Path -LiteralPath (Join-Path $installed 'payload\0.9.0\shvi\plugins')) -and !(Test-Path -LiteralPath (Join-Path $installed 'licenses\old')))
 Check 'obsolete file changed by the player kept' ($state2['lang\it.ini'] -eq (Sha '[launcher] mine') -and $notes -match 'Kept, changed by you: lang/it\.ini')
 # One copy per prepared change, never overwritten: earlier prepares above left theirs too.
 $keptCopies = @(Get-ChildItem -LiteralPath (Join-Path $installed 'updates\kept\1.0.0') -Recurse -File -ErrorAction SilentlyContinue)
@@ -433,7 +433,7 @@ Remove-Item -LiteralPath (Join-Path $installed 'inventory.json')
 $code = (Prepare) + (Apply)
 $state = Get-State
 Check 'no inventory: installed, obsolete files left' ($code -eq 0 -and $prepared -match 'no inventory\.json' -and $state['TwinPort.exe'] -eq (Sha 'exe two') -and
-                                                      $state.ContainsKey('licenses\old\LICENSE') -and $state.ContainsKey('payload\0.8.1\vodka-coop.exe'))
+                                                      $state.ContainsKey('licenses\old\LICENSE') -and $state.ContainsKey('payload\0.9.0\vodka-coop.exe'))
 
 Remove-Item -LiteralPath $Work -Recurse -Force
 if ($failed) { Write-Output "$failed check(s) failed"; exit 1 }

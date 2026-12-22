@@ -1,4 +1,4 @@
-TwinPort 1.0.0 RC 2 - local co-op for GTA VI on VODKA
+TwinPort 1.0.0 RC 3 - local co-op for GTA VI on VODKA
 =====================================================
 
 ALPHA PROJECT: expect rough edges. This version is tested on one PC with
@@ -42,14 +42,14 @@ Updates (1.0)
 - From 1.0.0 RC 1, do not use its updater (it has known defects), and
   0.9.2 and older have none: unzip this version over them by hand once.
 
-Works with VODKA 0.8.1 only, with the game build VODKA already runs.
+Works with VODKA 0.9.0 only, with the game build VODKA already runs.
 Open the VODKA launcher once before, so it knows your game folder.
 
 The first time, TwinPort copies the shader files from your VODKA folder and
 checks them against fixed SHA-256 fingerprints. Nothing is downloaded.
 
 The ScriptHook VI native table for game build 1794606036 is included
-(TwinPort\payload\0.8.1\shvi\natives\1794606036.json, unmodified):
+(TwinPort\payload\0.9.0\shvi\natives\1794606036.json, unmodified):
 GTA VI NativeDB from ScriptHook VI, CC BY 4.0, see licenses\ and
 THIRD_PARTY_NOTICES.md. SHA-256:
 4CF36D398780C4BC669EB61CEBBCDF2D92EB7C75423119FA1D4561264198F4F7
@@ -86,7 +86,7 @@ Split view (beta, two players)
 TwinPort Remote (experimental): player 2 on another PC
 - Your friend needs no GTA VI, no VODKA and no TwinPort: only the Remote
   client, a separate ZIP on the release page (or this file of yours:
-  TwinPort\payload\0.8.1\remote\TwinPortClient.exe).
+  TwinPort\payload\0.9.0\remote\TwinPortClient.exe).
 - Both PCs on the same local network. Not over the Internet, not through
   a VPN yet.
 - You: Options > Co-op - Remote, Play, then Play in VODKA. When TwinPort
@@ -156,7 +156,7 @@ At the wheel (players 2 to 4)
 Update from an earlier TwinPort
 - Close TwinPort and VODKA, then unzip this TwinPort folder over the old
   one and replace the files. Saves, settings, caches and mods stay as they
-  are. The first Play prepares the VODKA 0.8.1 files once. Tick "Load
+  are. The first Play prepares the VODKA 0.9.0 files once. Tick "Load
   external mods" again if you used it. The old 0.7.1 or 0.7.2 folder in
   TwinPort\payload is no longer used and can stay.
 

@@ -34,7 +34,7 @@ int wmain(int argc, wchar_t **argv) {
     for (int i = 0; i < 300; i++) StepRain();
     g_statusLoaded = true;
     g_status[L"vodkaDir"] = L"X";
-    g_status[L"version"] = L"0.8.1";
+    g_status[L"version"] = L"0.9.0";
     g_status[L"coopReady"] = L"yes";
     g_console.push_back({L"[OK] Controllers detected: 2", C_TERM});
     ReadMode();

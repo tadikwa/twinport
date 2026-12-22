@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.0 RC 3
+
+Now on **VODKA 0.9.0** (0.8.1 is no longer supported by this version; the game build is the same). Update VODKA first. `vodka-coop.exe` is rebuilt (build ID `1.0.0-rc3+vodka.0.9.0`), as are the plugin and `TwinPort.exe`. `shvi_core.dll` is that of 0.9.1, the NativeDB table and the Remote client those of 0.9.0.
+
+From VODKA 0.9.0
+
+- Everything VODKA 0.9.0 changes in its own core comes with it: see [its release notes](https://github.com/skuza-oss/vodka/releases/tag/v0.9.0). Its shaders are prepared again at the first start, which takes longer once.
+- With two views (split screen, Remote), two of its new features stay off because they are made for one view: **Smooth frame pacing**, which would time the two players' pictures as one, and the held **Ray Reconstruction** picture, which could show one player's picture to the other. Both work as in VODKA in the shared camera and in Solo.
+
+Fixed
+
+- The shared camera no longer drifts by itself: the small push that keeps the game's idle camera away is now taken back at once.
+- Split screen: player 2's view keeps its direction when it stops and comes back (player 2 downed, player 1 not in control), instead of starting again from player 1's.
+- A player 2 to 4 who pushes the stick for more than a second without moving gets a fresh walk. The TwinPort log says so ("walk restarted").
+- Leaving a vehicle entry or breaking free no longer clears at once the tasks of a player who is falling, which can crash the game (found by [FasterMP](https://github.com/traidy2222/FasterMP), see THIRD_PARTY_NOTICES.md).
+
+Known limitations
+
+- Ray Reconstruction keeps one image history for both views in split screen, as in RC 2.
+- Right after VODKA's window opens, Play can answer that the installation is already in use while VODKA checks the NVIDIA driver settings: wait two seconds and click Play again, or use Direct Play.
+- Those of RC 2 otherwise.
+
 ## 1.0.0 RC 2
 
 Still on **VODKA 0.8.1**. `vodka-coop.exe` is rebuilt (build ID `1.0.0-rc2+vodka.0.8.1`), as are `TwinPort.exe` and the update script. The plugin is that of 0.9.2, `shvi_core.dll` that of 0.9.1, the NativeDB table and the Remote client those of 0.9.0.

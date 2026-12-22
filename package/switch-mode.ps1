@@ -3,7 +3,7 @@ param(
     [ValidateSet('On', 'Off')][string]$ExternalMods,
     [string]$Vodka,
     # Direct Play: vodka-launcher.exe --play starts the game with the saved settings, without its window
-    # (VODKA 0.8.1 and later; an open launcher of the same installation receives the request).
+    # (VODKA 0.9.0 and later; an open launcher of the same installation receives the request).
     [switch]$Direct
 )
 . "$PSScriptRoot\common.ps1"
