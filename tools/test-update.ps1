@@ -314,6 +314,24 @@ try { $code = Recover } finally { $lock.Dispose() }
 Check 'file in use during recovery: refused, journal kept' ($code -ne 0 -and (& $journal) -and (Test-Whole))
 Check '  recovered once it is free' ((Recover) -eq 0 -and (Same $state1 (Get-State)))
 
+# TwinPort.exe runs its own recovery: here it is a real program, running while it is replaced.
+$running = $null
+try {
+    [void](Prepare)
+    Cut 'step1' { [void](Apply) }
+    $exePath = Join-Path $installed 'TwinPort.exe'
+    $record = Get-Content -Raw -LiteralPath $journalPath | ConvertFrom-Json
+    # The new version's exe becomes a program that runs; the journal's two copies name its hash.
+    [IO.File]::Delete($exePath); [IO.File]::Copy("$env:SystemRoot\System32\PING.EXE", $exePath)
+    $text = [IO.File]::ReadAllText($journalPath).Replace((Sha 'exe two'), (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash)
+    foreach ($path in $journalPath, (Join-Path $installed "updates\txn-$($record.Id)\last.json")) { [IO.File]::WriteAllText($path, $text) }
+    $info = New-Object Diagnostics.ProcessStartInfo $exePath, '-n 120 127.0.0.1'
+    $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardOutput = $true
+    $running = [Diagnostics.Process]::Start($info)
+    $code = Recover
+    Check 'recovery started by the running TwinPort.exe: 1.0.0 back' (!$running.HasExited -and $code -eq 0 -and (Same $state1 (Get-State)) -and !(& $journal))
+} finally { if ($running) { $running.Kill(); $running.WaitForExit() } }
+
 [void](Prepare)
 Cut 'step2' { [void](Apply) }
 [IO.File]::WriteAllText($journalPath, ((Get-Content -Raw -LiteralPath $journalPath) -replace '"app/', '"../'))
@@ -403,6 +421,12 @@ if (@(Get-Process -Name 'vodka-coop', 'vodka', 'vodka-launcher', 'TwinPortClient
     Check 'no bench marker: test hooks ignored, update finished' ($code -eq 0 -and (Same $state2 (Get-State)) -and !(& $journal))
     Check '  rollback after it' (Back '2.0.0' $state1)
 }
+
+# A damaged last.json loses the rollback, never the next update.
+Check 'an update leaves last.json' (Test-Path -LiteralPath $lastPath)
+[IO.File]::WriteAllText($lastPath, '{')
+Check 'damaged last.json: the next update installs' ((Prepare) -eq 0 -and (Apply) -eq 0 -and (Same $state2 (Get-State)))
+Check '  rollback after it' (Back '2.0.0' $state1)
 
 # A TwinPort without inventory.json: the update installs, nothing is removed as obsolete.
 Remove-Item -LiteralPath (Join-Path $installed 'inventory.json')

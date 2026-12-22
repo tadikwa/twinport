@@ -62,8 +62,8 @@ Invoke-WithInstallLock $target {
         }
         Save-VodkaReference $target $reference $settings.paths.gameDir
         # The co-op runner sits in TwinPort\payload, away from VODKA's SDL3.dll: without it the runner
-        # reads XInput pads only (no Switch Pro, no 8BitDo outside X-input mode). It reads LARP_SDL_PATH,
-        # which only a VODKA launcher started from here passes on.
+        # reads XInput pads only (no Switch Pro, no 8BitDo outside X-input mode). It reads LARP_SDL_PATH
+        # (and finds VODKA's fsr and xess folders from it), which only a VODKA launcher started from here passes on.
         $sdl = $Mode -eq 'Coop' -and (Test-Path -LiteralPath (Join-Path $reference 'SDL3.dll') -PathType Leaf)
         if ($previous -ne $core) {
             Close-VodkaLauncher $launcher $config
@@ -85,7 +85,7 @@ Invoke-WithInstallLock $target {
         # Controller mappings shipped with TwinPort (SDL_GameControllerDB): SDL reads them at its start. A file set by the player wins.
         $mappings = Join-Path (Split-Path -Parent $core) 'gamecontrollerdb.txt'
         if ($sdl -and !$env:SDL_GAMECONTROLLERCONFIG_FILE -and (Test-Path -LiteralPath $mappings -PathType Leaf)) { $env:SDL_GAMECONTROLLERCONFIG_FILE = $mappings }
-        $start = @{ FilePath = $launcher; WorkingDirectory = $reference }
+        $start = @{ FilePath = $launcher; WorkingDirectory = [WildcardPattern]::Escape($reference) }
         if ($Direct) { $start.ArgumentList = '--play' }
         try {
             Start-Process @start

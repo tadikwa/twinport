@@ -98,7 +98,7 @@ index 7c892c0..b8e922e 100644
  }
  
 diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
-index 4651ce1..5da445f 100644
+index 4651ce1..421a31a 100644
 --- a/apps/larp/src/main.rs
 +++ b/apps/larp/src/main.rs
 @@ -17,6 +17,8 @@ mod pieces;
@@ -110,7 +110,7 @@ index 4651ce1..5da445f 100644
  mod shader;
  mod subrender;
  mod shader_manifest;
-@@ -290,6 +292,16 @@ enum Console {
+@@ -290,6 +292,18 @@ enum Console {
  fn main() -> Result<()> {
      #[cfg(windows)]
      tune_allocator();
@@ -124,10 +124,12 @@ index 4651ce1..5da445f 100644
 +    }
 +    #[cfg(windows)]
 +    let whole_views = scripthook_host::fit_whole_views();
++    #[cfg(windows)]
++    scripthook_host::find_upscalers();
      larp_gpu::overlay::set_version(env!("CARGO_PKG_VERSION"));
      larp_core::logging::init();
      struct LogFlushGuard;
-@@ -299,6 +311,13 @@ fn main() -> Result<()> {
+@@ -299,6 +313,13 @@ fn main() -> Result<()> {
          }
      }
      let _log_flush = LogFlushGuard;
@@ -141,7 +143,7 @@ index 4651ce1..5da445f 100644
      // The baseline launcher inspects this marker before starting a v3 binary
      // on older CPUs. Leave custom builds targeting a lower baseline alone.
      #[cfg(all(
-@@ -435,8 +454,14 @@ fn main() -> Result<()> {
+@@ -435,8 +456,14 @@ fn main() -> Result<()> {
          } => {
              // Mods load before the title is mapped and started, as LarpCity's do.
              if execute {
@@ -268,10 +270,10 @@ index fc403aa..813ffbe 100644
      let code = main
 diff --git a/apps/larp/src/scripthook_host.rs b/apps/larp/src/scripthook_host.rs
 new file mode 100644
-index 0000000..843ed6e
+index 0000000..6fc3ddf
 --- /dev/null
 +++ b/apps/larp/src/scripthook_host.rs
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,323 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +use std::ffi::c_void;
@@ -348,6 +350,24 @@ index 0000000..843ed6e
 +        std::env::set_var("LARP_ULTRAWIDE", "0");
 +    }
 +    Some((w, h))
++}
++
++/// FSR and XeSS from the player's VODKA folder, which `LARP_SDL_PATH` names: the VODKA
++/// launcher points both paths beside the co-op runner, where the package has neither.
++/// Call it before any other thread starts.
++pub(crate) fn find_upscalers() {
++    let Some(vodka) = std::env::var_os("LARP_SDL_PATH").filter(|p| !p.is_empty()) else { return };
++    for (name, folder, library) in [
++        ("LARP_FSR_PATH", "fsr", "amd_fidelityfx_loader_dx12.dll"),
++        ("LARP_XESS_PATH", "xess", "libxess.dll"),
++    ] {
++        let there = std::env::var_os(name).is_some_and(|p| std::path::Path::new(&p).join(library).is_file());
++        let folder = std::path::Path::new(&vodka).join(folder);
++        if !there && folder.join(library).is_file() {
++            // SAFETY: first lines of main, no other thread has started yet.
++            unsafe { std::env::set_var(name, folder) };
++        }
++    }
 +}
 +
 +/// The frame of one whole view: `frame` itself up to 16:9, else the largest
@@ -5419,12 +5439,54 @@ index c0b9b4e..62a0a81 100644
  /// The barriers that take the whole of a depth texture from the common
  /// layout to DEPTH_STENCIL_WRITE and back: around the pass that draws a
  /// depth plane's twin into the plane (`crate::host::HostList::twin_out`),
+diff --git a/crates/larp-gpu/src/cardzones.rs b/crates/larp-gpu/src/cardzones.rs
+index 470f678..a86a17e 100644
+--- a/crates/larp-gpu/src/cardzones.rs
++++ b/crates/larp-gpu/src/cardzones.rs
+@@ -963,7 +963,7 @@ pub(crate) fn report() {
+     }
+     all.sort_by(|a, b| b.0.total_cmp(&a.0));
+     let heaviest: Vec<String> =
+-        all.iter().take(40).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
++        all.iter().take(listed()).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
+     let mut last_stage: Vec<(String, f64)> = last_stage.into_iter().collect();
+     last_stage.sort_by(|a, b| b.1.total_cmp(&a.1));
+     let draws: Vec<String> = last_stage.iter().take(30).map(|(name, ms)| format!("{name} {ms:.3}")).collect();
+@@ -977,10 +977,14 @@ pub(crate) fn report() {
+         queues[1].0,
+         queues[1].1,
+         FULL.swap(0, Ordering::Relaxed) as f64 / frames,
+-        heaviest.join("; "),
++        heaviest[..heaviest.len().min(40)].join("; "),
+         last_stage.len(),
+         draws.join("; ")
+     );
++    // A line of the launcher's log ends at 16 KB.
++    for part in heaviest.chunks(40).skip(1) {
++        tracing::info!("the card's time by what ran (LARP_CARD_TIMES), the next heaviest: {}", part.join("; "));
++    }
+     crate::framewaits::report(frames);
+     crate::tablefill::report(frames);
+     crate::descriptor::stage::ways::report(frames);
+@@ -993,6 +997,12 @@ pub(crate) fn report() {
+     }
+ }
+ 
++/// How many kinds [`report`] lists: 40, or `LARP_CARD_TIMES` itself above that.
++fn listed() -> usize {
++    static LISTED: OnceLock<usize> = OnceLock::new();
++    *LISTED.get_or_init(|| std::env::var("LARP_CARD_TIMES").ok().and_then(|v| v.parse().ok()).unwrap_or(40).max(40))
++}
++
+ /// What the name of a graphics pipeline's work starts with ([`pipeline`];
+ /// [`report`] finds the draws by it).
+ const DRAWS: &str = "draws: ";
 diff --git a/crates/larp-gpu/src/coopview.rs b/crates/larp-gpu/src/coopview.rs
 new file mode 100644
-index 0000000..65c1a9e
+index 0000000..a4d3983
 --- /dev/null
 +++ b/crates/larp-gpu/src/coopview.rs
-@@ -0,0 +1,1334 @@
+@@ -0,0 +1,1593 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
 +//! TwinPort, experimental: the frames the game renders from the second
@@ -5471,11 +5533,12 @@ index 0000000..65c1a9e
 +const POSTED: usize = 4;
 +
 +struct Submitting {
-+    posted: VecDeque<u8>,
++    posted: VecDeque<(u8, bool)>,
 +    current: Option<u8>,
++    tagged: bool,
 +}
 +
-+static SUBMITTING: Mutex<Submitting> = Mutex::new(Submitting { posted: VecDeque::new(), current: None });
++static SUBMITTING: Mutex<Submitting> = Mutex::new(Submitting { posted: VecDeque::new(), current: None, tagged: false });
 +
 +fn submitting() -> std::sync::MutexGuard<'static, Submitting> {
 +    SUBMITTING.lock().unwrap_or_else(PoisonError::into_inner)
@@ -5647,9 +5710,12 @@ index 0000000..65c1a9e
 +        return;
 +    }
 +    let mut submitting = submitting();
-+    submitting.posted.push_back(view);
++    submitting.posted.push_back((view, built != NONE));
 +    while submitting.posted.len() > POSTED {
 +        submitting.posted.pop_front();
++        for entry in &mut submitting.posted {
++            entry.1 = false;
++        }
 +        NOT_RUN.fetch_add(1, Ordering::Relaxed);
 +    }
 +}
@@ -5660,12 +5726,22 @@ index 0000000..65c1a9e
 +        return;
 +    }
 +    let mut submitting = submitting();
-+    let view = submitting.posted.pop_front().unwrap_or(MAIN);
++    let (view, tagged) = submitting.posted.pop_front().unwrap_or((MAIN, false));
 +    submitting.current = Some(view);
++    submitting.tagged = tagged;
 +    let last = LAST_BEGUN.swap(view, Ordering::Relaxed);
 +    if last != view && SWAP.load(Ordering::Relaxed) {
 +        SWAP_DUE.store(last << 4 | view, Ordering::Relaxed);
 +    }
++}
++
++/// The view of the submission under way, when the plugin named it and the screen is split.
++pub(crate) fn lux_origin() -> Option<usize> {
++    if !SWAP.load(Ordering::Relaxed) || split().is_none() {
++        return None;
++    }
++    let origin = submitting();
++    origin.current.filter(|_| origin.tagged).map(usize::from)
 +}
 +
 +/// The swap due ahead of this submission, if one is: the view that ends
@@ -6117,6 +6193,221 @@ index 0000000..65c1a9e
 +        let half = height / 2;
 +        let top = (height - half) / 2;
 +        (D3D12_BOX { left: 0, top, front: 0, right: width, bottom: top + half, back: 1 }, [0, if second { height - half } else { 0 }])
++    }
++}
++
++/// In a split that crops ([`TOP_BOTTOM`], [`SIDE_BY_SIDE`]) the passes named in `coopview_band.txt`
++/// (program hashes of the title) run over the band the split shows plus a guard, in internal
++/// pixels. The projection, the jitter and every texture keep their size.
++/// `TWINPORT_PARTIAL=<guard>` changes the guard, `0` turns it off; `TWINPORT_PARTIAL_PASSES=<file>`
++/// reads another list; `TWINPORT_PARTIAL_SWITCH=<seconds>`: on and off by turns, to compare in one run.
++struct Partial {
++    guard: f32,
++    programs: std::collections::HashSet<String>,
++    switch: Option<(std::time::Instant, u64)>,
++}
++
++fn partial() -> Option<&'static Partial> {
++    static PARTIAL: OnceLock<Option<Partial>> = OnceLock::new();
++    PARTIAL
++        .get_or_init(|| {
++            let guard = std::env::var("TWINPORT_PARTIAL").ok().and_then(|g| g.parse().ok()).unwrap_or(64.0);
++            if !(guard > 0.0) {
++                return None;
++            }
++            let text = match std::env::var_os("TWINPORT_PARTIAL_PASSES") {
++                Some(path) => std::fs::read_to_string(&path)
++                    .inspect_err(|error| tracing::warn!(%error, "TwinPort partial: no pass list"))
++                    .ok()?,
++                None => include_str!("coopview_band.txt").to_owned(),
++            };
++            let programs: std::collections::HashSet<String> = text
++                .lines()
++                .filter_map(|l| l.split_whitespace().next())
++                .filter(|w| w.len() == 16 && w.bytes().all(|b| b.is_ascii_hexdigit()))
++                .map(str::to_owned)
++                .collect();
++            let switch = std::env::var("TWINPORT_PARTIAL_SWITCH").ok().and_then(|s| s.parse().ok()).filter(|s| *s > 0);
++            tracing::info!(guard, programs = programs.len(), ?switch, "TwinPort partial: the visible band alone for these programs");
++            Some(Partial { guard, programs, switch: switch.map(|s| (std::time::Instant::now(), s)) })
++        })
++        .as_ref()
++}
++
++/// Whether the program of this hash runs over the visible band alone.
++pub(crate) fn partial_program(hash: &str) -> bool {
++    partial().is_some_and(|p| p.programs.contains(hash))
++}
++
++/// [`partial_program`] by the program's container.
++pub(crate) fn partial_container(container: &[u8]) -> bool {
++    partial().is_some_and(|p| p.programs.contains(&blake3::hash(container).to_hex()[..16]))
++}
++
++/// The band being shown as fractions of a frame: left, top, right, bottom. None when the frame
++/// is shown whole, or without an upscaler (its render size says what a guard pixel is).
++fn band() -> Option<[f32; 4]> {
++    let p = partial()?;
++    let (_, layout) = split()?;
++    if let Some((since, every)) = p.switch {
++        static ON: AtomicBool = AtomicBool::new(false);
++        let on = since.elapsed().as_secs() / every % 2 == 1;
++        if ON.swap(on, Ordering::Relaxed) != on {
++            tracing::info!(on, "TwinPort partial: switched");
++        }
++        if !on {
++            return None;
++        }
++    }
++    let [width, height, ..] = crate::dlss::dispatch_sizes()?;
++    band_of(layout, [width, height], p.guard)
++}
++
++fn band_of(layout: u8, [width, height]: [u32; 2], guard: f32) -> Option<[f32; 4]> {
++    let edge = |side: u32| (0.25 - guard / side as f32).max(0.0);
++    match layout {
++        TOP_BOTTOM => Some([0.0, edge(height), 1.0, 1.0 - edge(height)]),
++        SIDE_BY_SIDE => Some([edge(width), 0.0, 1.0 - edge(width), 1.0]),
++        _ => None,
++    }
++}
++
++/// The band in a viewport that covers the render or the output size, or a half or a quarter of
++/// one; none for any other (a shadow map, a screen in the world).
++pub(crate) fn band_rect(width: u32, height: u32) -> Option<windows::Win32::Foundation::RECT> {
++    let band = band()?;
++    let [rw, rh, ow, oh] = crate::dlss::dispatch_sizes()?;
++    let screen = [(rw, rh), (ow, oh)].into_iter().any(|(w, h)| (0..3).any(|k| (w >> k, h >> k) == (width, height)));
++    screen.then(|| rect_of(band, width, height))
++}
++
++fn rect_of([left, top, right, bottom]: [f32; 4], width: u32, height: u32) -> windows::Win32::Foundation::RECT {
++    let (w, h) = (width as f32, height as f32);
++    windows::Win32::Foundation::RECT {
++        left: (left * w).floor() as i32,
++        top: (top * h).floor() as i32,
++        right: (right * w).ceil() as i32,
++        bottom: (bottom * h).ceil() as i32,
++    }
++}
++
++/// `rect` inside `band` (empty when they do not meet).
++pub(crate) fn held(
++    rect: &windows::Win32::Foundation::RECT,
++    band: &windows::Win32::Foundation::RECT,
++) -> windows::Win32::Foundation::RECT {
++    let (left, top) = (rect.left.max(band.left), rect.top.max(band.top));
++    windows::Win32::Foundation::RECT {
++        left,
++        top,
++        right: rect.right.min(band.right).max(left),
++        bottom: rect.bottom.min(band.bottom).max(top),
++    }
++}
++
++/// One part of the partial rendering, unless its own variable turns it off.
++fn also(name: &'static str, asked: &OnceLock<bool>) -> bool {
++    *asked.get_or_init(|| partial().is_some() && std::env::var(name).as_deref() != Ok("0"))
++}
++
++/// Whether the upscaler works on the band alone (not with `TWINPORT_PARTIAL_DLSS=0`).
++pub(crate) fn partial_upscale() -> bool {
++    static ASKED: OnceLock<bool> = OnceLock::new();
++    also("TWINPORT_PARTIAL_DLSS", &ASKED)
++}
++
++/// The band of the upscaler's input and of its output, each as its first pixel and its size, in
++/// the exact ratio of the whole pictures.
++pub(crate) fn upscale_band(render: [u32; 2], output: [u32; 2]) -> Option<[[u32; 4]; 2]> {
++    partial_upscale().then(band).flatten().and_then(|b| upscale_rects(b, render, output))
++}
++
++fn upscale_rects(band: [f32; 4], render: [u32; 2], output: [u32; 2]) -> Option<[[u32; 4]; 2]> {
++    let (mut from, mut to) = ([0; 4], [0; 4]);
++    for i in 0..2 {
++        // Pixels of the input that fall on whole pixels of the output.
++        let step = (1..=64).find(|s| render[i] % s == 0 && s * output[i] % render[i] == 0 && s % 8 == 0)?;
++        let first = (band[i] * render[i] as f32) as u32 / step * step;
++        let last = ((band[i + 2] * render[i] as f32).ceil() as u32).next_multiple_of(step).min(render[i]);
++        (from[i], from[i + 2]) = (first, last - first);
++        (to[i], to[i + 2]) = (first * output[i] / render[i], (last - first) * output[i] / render[i]);
++    }
++    Some([from, to])
++}
++
++/// The boxes of the band in each mip of a view's texture, for the swap to copy alone
++/// (not with `TWINPORT_PARTIAL_SWAP=0`); none for a texture it must copy whole.
++pub(crate) fn swap_boxes(texture: &ID3D12Resource) -> Option<Vec<D3D12_BOX>> {
++    static ASKED: OnceLock<bool> = OnceLock::new();
++    if !also("TWINPORT_PARTIAL_SWAP", &ASKED) {
++        return None;
++    }
++    // SAFETY: a plain query on a live resource.
++    let desc = unsafe { texture.GetDesc() };
++    // A part of a depth buffer cannot be copied.
++    if desc.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0 != 0 || desc.SampleDesc.Count != 1 || desc.DepthOrArraySize != 1 {
++        return None;
++    }
++    let (w, h) = (desc.Width as u32, desc.Height);
++    band_rect(w, h)?;
++    let band = band()?;
++    let boxes = (0..u32::from(desc.MipLevels)).map(|mip| {
++        let r = rect_of(band, (w >> mip).max(1), (h >> mip).max(1));
++        D3D12_BOX { left: r.left as u32, top: r.top as u32, front: 0, right: r.right as u32, bottom: r.bottom as u32, back: 1 }
++    });
++    Some(boxes.collect())
++}
++
++/// The groups of a dispatch of `groups` over the whole screen that the band needs: the first one
++/// in x and y, and how many. `corner`: the program takes its first group from the host; one that
++/// does not runs from the screen's first. None: all of them.
++pub(crate) fn band_groups(groups: [u32; 3], threads: [u32; 3], corner: bool) -> Option<([u32; 2], [u32; 3])> {
++    groups_of(band()?, groups, threads, corner)
++}
++
++fn groups_of(band: [f32; 4], [x, y, z]: [u32; 3], [tx, ty, _]: [u32; 3], corner: bool) -> Option<([u32; 2], [u32; 3])> {
++    // 64 or 256 threads in a row over a picture are its squares of 8 or 16 pixels.
++    let (tx, ty) = match (tx, ty) {
++        (64, 1) => (8, 8),
++        (256, 1) => (16, 16),
++        other => other,
++    };
++    let (w, h) = (u64::from(x) * u64::from(tx), u64::from(y) * u64::from(ty));
++    // A picture in 16:9 to a group in each direction: the whole screen at some scale. In 8:9:
++    // every other pixel of a row (a checkerboard), at the same place on the screen.
++    let covers = |wide: u64| (w * 9).abs_diff(h * wide) <= u64::from(ty) * wide + u64::from(tx) * 9;
++    if z != 1 || w < 128 || !(covers(16) || covers(8)) {
++        return None;
++    }
++    // A group more on each side: the last one of a row or column may hang over the screen's edge.
++    let span = |n: u32, from: f32, to: f32| {
++        let first = ((n as f32 * from) as u32).saturating_sub(1);
++        let last = ((n as f32 * to).ceil() as u32 + 1).min(n);
++        (if corner { first } else { 0 }, last)
++    };
++    let ((x0, x1), (y0, y1)) = (span(x, band[0], band[2]), span(y, band[1], band[3]));
++    Some(([x0, y0], [x1 - x0, y1 - y0, 1]))
++}
++
++/// Whether each pass is listed once in the log (`TWINPORT_PASSES`).
++pub(crate) fn passes_listed() -> bool {
++    static LISTED: OnceLock<bool> = OnceLock::new();
++    *LISTED.get_or_init(|| std::env::var_os("TWINPORT_PASSES").is_some())
++}
++
++/// Labs: one line per program and size (groups, or the viewport of draws) while the screen is split.
++pub(crate) fn note_pass(stages: &[crate::pipeline::host::Stage], how: &str, size: [u32; 3], partial: bool) {
++    static SEEN: Mutex<Option<std::collections::HashSet<(String, [u32; 3])>>> = Mutex::new(None);
++    let Some(last) = stages.last().filter(|_| split().is_some()) else {
++        return;
++    };
++    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
++    if seen.get_or_insert_default().insert((last.shader.hash.to_string(), size)) {
++        let t = last.translated();
++        tracing::info!(
++            "TwinPort pass: {} {} {how} {}x{}x{} threads {:?} partial {partial}",
++            last.shader.stage, last.shader.hash, size[0], size[1], size[2], t.threads
++        );
 +    }
 +}
 +
@@ -6643,6 +6934,36 @@ index 0000000..65c1a9e
 +    use super::*;
 +
 +    #[test]
++    fn the_band_covers_what_the_split_shows_and_its_guard() {
++        // 2560x1440 top and bottom, 64 pixels: rows 296 to 1144.
++        let band = band_of(TOP_BOTTOM, [2560, 1440], 64.0).unwrap();
++        let r = rect_of(band, 2560, 1440);
++        assert!((295..=296).contains(&r.top) && (1144..=1145).contains(&r.bottom) && (r.left, r.right) == (0, 2560));
++        // 8x8 groups: rows 36 to 144 of 180 at most one more each side, all columns.
++        let ([x0, y0], [x, y, z]) = groups_of(band, [320, 180, 1], [8, 8, 1], true).unwrap();
++        assert!((x0, x, z) == (0, 320, 1) && y0 * 8 <= 296 && (y0 + y) * 8 >= 1144 && y <= 110);
++        // Without a first group of the host's: from the top.
++        assert_eq!(groups_of(band, [320, 180, 1], [8, 8, 1], false).unwrap().0, [0, 0]);
++        // A checkerboard's half rows, and squares of 8 pixels as 64 threads in a row: the same rows.
++        assert_eq!(groups_of(band, [160, 180, 1], [8, 8, 1], true).unwrap(), ([0, y0], [160, y, 1]));
++        assert_eq!(groups_of(band, [320, 180, 1], [64, 1, 1], true).unwrap(), ([0, y0], [320, y, 1]));
++        // A shadow map and a volume run whole.
++        assert!(groups_of(band, [256, 256, 1], [8, 8, 1], true).is_none());
++        assert!(groups_of(band, [320, 180, 64], [8, 8, 1], true).is_none());
++        let side = rect_of(band_of(SIDE_BY_SIDE, [2560, 1440], 64.0).unwrap(), 2560, 1440);
++        assert!(side.left <= 576 && side.right >= 1984 && (side.top, side.bottom) == (0, 1440));
++        // The upscaler's band: whole pixels on both sides, the same ratio.
++        let [[x, y, w, h], to] = upscale_rects(band, [2560, 1440], [3840, 2160]).unwrap();
++        assert!((x, w) == (0, 2560) && y <= 296 && y + h >= 1144 && h < 880);
++        assert_eq!(to, [0, y * 3 / 2, 3840, h * 3 / 2]);
++        // Whole views hide nothing: nothing to leave out.
++        assert!(band_of(SIDE_BY_SIDE_WHOLE, [2560, 1440], 64.0).is_none());
++        let full = windows::Win32::Foundation::RECT { left: 0, top: 0, right: 2560, bottom: 200 };
++        let none = held(&full, &r);
++        assert!(none.bottom == none.top);
++    }
++
++    #[test]
 +    fn a_picture_of_another_shape_is_cropped_not_stretched() {
 +        assert_eq!(centre_crop([3840, 2160], [1280, 720]), ([1.0, 1.0], [0.0, 0.0]));
 +        let (scale, offset) = centre_crop([5120, 1440], [1280, 720]);
@@ -6759,11 +7080,654 @@ index 0000000..65c1a9e
 +        assert_eq!(present_view(), MAIN);
 +    }
 +}
+diff --git a/crates/larp-gpu/src/coopview_band.txt b/crates/larp-gpu/src/coopview_band.txt
+new file mode 100644
+index 0000000..ede8fe8
+--- /dev/null
++++ b/crates/larp-gpu/src/coopview_band.txt
+@@ -0,0 +1,625 @@
++00ae3e9b98a0ae26
++00d00b004a894cbc
++012a82c089afd62f
++017e20bf5d2a2258
++01999631eaafe981
++01e00844d8ae6819
++022eb4531da1421b
++0296ce709dc01870
++04c03f1fbca6e95a
++04c0b3793d255541
++04fd420176be05c1
++055dd1a8f7b02013
++05a8a301c0003780
++05a94929e1389256
++05d9b48068ff972a
++05dffa358c51a83e
++05e66d0be49e027a
++060e74648e2597c1
++06299eb2cb91ad6f
++06d8cea6aafd5613
++072f26dae8824688
++076da542c20f01b2
++085d374c5a795549
++094de5eb1c3e43d7
++09872d838262a1b2
++09eb0a73df63b87d
++0a5ecfee6b79e13b
++0aabf9978d6c1976
++0add77586f25189d
++0b9b3a109e214aa7
++0bcc75837f2d0719
++0c028454b58543f0
++0c05bf3eff97d130
++0d17116cce6cd5e3
++0d28ae160c9e5a6b
++0d95a0ceb34fc6f1
++0e366d15868e17bd
++0e44bcc54eaebe5f
++0e672d60a143115e
++0e90505eff274aa4
++0eb0579a045e2602
++0ee1af2a410b17d8
++0f90bfe4212ff2db
++0fbc5c91bdab02d2
++0fc6cbeb2f7104f6
++112608299bba6140
++117143a278e9a631
++11bbed94ee7a3243
++11bf217ad13edd7c
++11eeb27c2d15980d
++11f05e25425baf60
++12b5b5f4f31edfe6
++139ebdf08050bc7c
++1407289e381df336
++15a5b58a3a22df2a
++166fb96b4a4584e0
++169b403865ade7bc
++1702071f810bed34
++175b7bea0cfc9a9c
++19a0f73f65b212da
++19acd330dacc8f32
++19b016f8eefc8642
++19e772d858b4a688
++19fa793c58887164
++1af4a50c7fb40c97
++1b14318ca02eeada
++1b1a09b0ceee2614
++1b338d68503d71f4
++1b76a3859a228436
++1b76b94a7050f184
++1c3ed4599d089240
++1cd9bc634417a981
++1cfc0a2558857e87
++1d19dead161179e0
++1dfc591be994933e
++1f11ab4047287fcf
++1f8ed9edbc018811
++1fa497691eb7c266
++20f6784dee01baf2
++20ff9e83842556e7
++212379c7f4ae453f
++21e71a8255a23fba
++22e705c89ac81b2f
++2374acfc10e2856d
++23833b143a9df9a1
++247a288b2ba23986
++252d7d1918382b30
++2567ef6bc3625832
++26319e68357cef57
++268d3bd5a97bc55a
++26f6e6d86788f3f1
++271a87c54ac648a5
++276095b0008866b5
++285bc1521b85c013
++2891d4c723a11554
++2896307ec3d5a1fd
++28c70aed49666625
++291822a279c07067
++2a3ba3bf6e85bf3e
++2af15279e972b948
++2b12548ea9a26733
++2b4c23611363ca49
++2c062bc42807dc97
++2c3592e9bbad543f
++2c42f1061b991556
++2c89a0266ba42781
++2c8d50980febb198
++2cc4c197ee29e291
++2d0cace65bc05bb2
++2de553a08b3f5873
++2deec721a63fe8a5
++2df9f97cd6586068
++2e51149d58cc6777
++2ee40e0c1bb98ac0
++2f03a2df10503cef
++2fd87e3bf6ca992f
++300260edd2874f2d
++307e048e4cdd99d4
++30f1b267c50d8bd4
++3162d56f7439e38a
++318677e7a4d285a0
++3212e1d185104746
++32dafebdbfabac96
++333436115a573c0e
++3406fa59069f6845
++3488a0567a9d10df
++348e1e8c414c7eca
++34e0f5531559039d
++34f783abb39d3bea
++34fb51b8a0312e82
++35099bfba71e7c3b
++35625827a266650a
++35b805a042cf5b81
++3711fdad456538a1
++37849edc52ccf0e0
++3806161a83c0091a
++3811b0734e389cd6
++384689dc20c2e7d0
++3847458f4cebb0ba
++38668962b61c8464
++38bf0814e721a1b3
++392d4cfc07e9e8ee
++398971d1222d8f95
++3ae25b11290cadde
++3b768dfca500f837
++3be5dacd1837226a
++3d002bca51069e01
++3d47668f90fc7155
++3d737a1c2dbc5e6b
++3dc5a8831849e058
++3ded230430ee2590
++3e39d7305e199a90
++3e7b4f542f8df12c
++3e8ad5988701d3f6
++3ea76fbaffd46f55
++3ec62ecabb36f1d2
++3f1c61d954b46f31
++40bb538794d42890
++4144eaa5e864f64c
++4208aa08680e120d
++424d7d00f2d6f528
++428832e0a62f137f
++43e24028d4a1faef
++43fc2af1f70920f1
++443721b0c4395ab2
++4536a8bd77616602
++45d9fb41a3f091ad
++46395a33fdf2a3fa
++47072c7c53d05ebc
++47ec43235084505f
++487e8257a4b63d38
++488b12f581b37bfc
++488b335d556ef168
++48e74d16cbfa45e3
++497486736840023e
++49adec105943fef3
++49d848b3cdcea5b8
++49e779574d6106dd
++4a35fea1d37ae3f3
++4a45195a99ac14f7
++4b3d2c8f7a15e7a1
++4c3f209401b1c561
++4c8d9b5bcc24f746
++4cde906781d9b043
++4dd4a3d69c1bd8ca
++4e65e4280be47b4b
++4eb407bd8e8d0223
++4f09104daf5ba5ca
++4f98bfae2e053df9
++4fb658bc796985d3
++508693cae88bae04
++509c6f5687ee4a8a
++51b6604981878b6e
++51e19585b4753814
++5257b845b0f23ebc
++5277115a95efdb8d
++52f3df4aa5649b6a
++53b1f64ee07ecce4
++53bf43a0abccda0e
++5436c45060d74ebe
++54d209e7e321ba05
++5588031a7d0dce3d
++559fb027c6d5b1db
++55e52a40b5d79b20
++5630e9f88a7bf24d
++56547b837d9925bd
++565cc0b38920b229
++5681f3efec027bb3
++56ecc843f77eb4f6
++56f461b68c70d514
++573d1857e903fab5
++5741294cf872ffb9
++57618bcd8cc9101e
++577248728544d74b
++57a27c5e2e1d62a9
++5862598309ecead4
++58ec3b27a79f7cd1
++5911a3b7090199fb
++59b1ba494f18c894
++5a1553ce0e9485c6
++5a53c4e2b9144bea
++5ab0067a2d90e9de
++5af770c45604f8ce
++5afa4ba534cd6ba7
++5c0525c0cfb49a4c
++5c328c66aebf35c2
++5c6224a6bc3a4066
++5cf00dc39042edaf
++5d113aa6830760b6
++5d31abc11729b4b8
++5d6f22410f5949b7
++5e7cd6d3557a6c35
++60aa3af524b8e3d4
++60b227610d3c32bc
++6118bc6caf96212f
++611b6752059e35b4
++612df2975f0911b8
++6231d4a8e88f458c
++62f761fb777fc811
++63051e97862e7dad
++635fb84587970774
++64952657564ac80b
++64974027a11daa59
++64ea0f3428db6a24
++652059bbff01b947
++6539386abadf88c7
++657fde7e6b7c5022
++6590393ed93ff071
++659fd97066bea4fc
++659fe9cae59dbd88
++65ff39a8ba3644f8
++66197aea7ca52bed
++663d1c4f50206212
++6695d7f5e3f6d351
++6714207ed48b0464
++675df4a4ce931e8e
++6779f6d8f122374e
++677ea27c05f1a634
++6792e08bc9a16050
++68029c67dca01425
++6834678399038256
++68cf7088c42fc83f
++68f05ab862676b0d
++690e2883f9dd25d8
++6992feba843e3b84
++6a17862db2c70793
++6a3a8d3fe52b4eab
++6aeaab055afc4bff
++6c21bcbcc3416dce
++6d609ecfb830511f
++6d6a19b6639092bc
++6f6b8d4baad18e0c
++70f21bca39f8ad66
++7115e46a79c78f98
++713a8abbfa3441e2
++7169adfee3fc41d9
++71fd409891c40b7a
++72aae882e6d1e684
++7333603e0e1b4e90
++7359cd38fb6f4e5f
++73644c6a0b7b5b35
++737a5586bc79fabb
++74d016634e50b80e
++75165dea28997f64
++758649b5598455c8
++76c4122122312996
++7778fb128a65511e
++77dcd54f0a46e795
++78024f1b6bbce527
++783771bb40fcc6c9
++785ec243988600c6
++787b693fae9d6481
++78a7a69c077ecfdc
++78f880b15bdf527c
++7933d968ca095766
++794198ca2f7c9b67
++79ee054eed4ef0f2
++7b1b6399c06a004c
++7b481d9557d35920
++7b53bfb908e600dc
++7bdefdfde461f6e3
++7c18c77e40e164e4
++7c7b0727a2a9363b
++7e34468f0fdf57bf
++7e39ed4b99383eeb
++7e790dc9978e728b
++7eddef6876e35361
++7f1732ffa6159eb1
++7fb750dd116507fe
++7fe75645c406cac6
++801757b6b310456b
++80879448645a5770
++80b3065a4477c8c4
++818a9a0ec6a53abb
++81e89c94c362212c
++81f23cdc52f59a69
++823fb4575dcee101
++823fea5847ec6d4d
++82b7719a9232280b
++839a71b2ae1ed3cc
++84b8a5a6f75d51ab
++84fa3f0e36ec63f4
++85ed05c1914e0874
++86077023d6c1ec62
++87649fe3f22a8ade
++87e1b24c2ba5f304
++8866d7d19733564c
++89069e131eabee03
++899ef7a2932ae6c1
++89afedb5b7720e76
++89d510b4324c8160
++89e9ab1395b5d1c9
++89fa78b031cc0326
++8a5351822b1a4929
++8b2cc3b9953f7d3a
++8b796bb872f4252a
++8b901a7fb38c169b
++8b96c511f839323e
++8ba01719b71d1d35
++8be3f98f633e3561
++8c6665bcd6a98133
++8d6ba6a41f97cf0e
++8dc057ff021fc7f1
++8e7bd6d0b2ecdc6f
++8e9b3db8a3eeba51
++8efefcb585ea794b
++909d7b7af414d9e0
++90cbcdc59c1d18f7
++9106dcae9c22bb51
++911d7fc4b8c8a0f2
++916adf6c9ee1bd5f
++91ab4f26e3c6f348
++91c9a0113a71a427
++926aa2a378c45939
++92b0b849091e5555
++92ef2381790a1276
++9306efcde433d852
++93667197d3d05e1c
++9485e1e1c66a3180
++94d281151ca58b4f
++94d7a40a9fc31a11
++94fc5efbc222247f
++9507e549b138f78a
++95088e9dd85295fd
++960a7c706257ea0b
++9616b2b43090f859
++9716fb5c196992bd
++97175c2c1a214a2f
++9727fc3c51b2f11c
++979be1a39ef9a780
++98c5128c42d140fe
++98d64e449af39d03
++995ba081f7e2b0cd
++99bdcd7c5640452d
++9a02bbc59f5c1b40
++9a326171ff144fc9
++9ab96b7a002d6ac8
++9ae1a9dbf3fb93b7
++9bbec8ce692d7468
++9bd8ee867331df96
++9c4c292ae0e257c9
++9c51ec9ad7c1e018
++9d3ad0dc3fc2036b
++9d611ede930e5962
++9dcda1bc6480b5bc
++9e67b86ced357358
++9ea0bbe23e1d1aad
++9f4fb3cfc4b1ade5
++a03a5b004229d736
++a054e7d60e882066
++a09dcf112c9345a7
++a0d34c0f04b035cb
++a0f0a3c97bd2074d
++a12488e129c52e92
++a14c1da4be7b9837
++a223e485dd8247a3
++a243de59b2d011e6
++a29ef015ff98409c
++a2a7199b20d1ae04
++a2f4056b21115d43
++a36c8b6617d1f517
++a402e650d0acbc92
++a4a7ac3eaddd1db2
++a4d6fe2c1450281b
++a4e4e6d5ea2d7b82
++a526d35fb055216b
++a5650efaef2741c6
++a5d8f39892a63276
++a5fac4ed6911622a
++a686a374bbf863c1
++a6e15c9b7799fbf5
++a77d5425456eb591
++a781046295be83b0
++a825f7c6be0de95c
++a836ba3bd6a5b237
++a85222eff5bb9244
++a885ba5d98ce46bf
++a929109552ce1e84
++a944b2f732760372
++a9a0b814cd938ec0
++a9c69eaf3ce30956
++a9dca1630af9a7e2
++a9e081652a1aef19
++aa234683ca380edb
++aad19532d7780c6c
++aad44729dfb5ab59
++aad45a3abf2dd14e
++ab3e927611ba3404
++ab5a4fcfd3397eff
++addd640519009bb3
++ade80bd3184e52df
++ae6cafce2e785964
++af2eb4e9bca12fb6
++b00e9c5ddc9b19f6
++b0e293b1b8fa5a77
++b15ba4896d650511
++b233957cd1edb253
++b233a46eb9e0afed
++b2b24814c181f319
++b352dd911b665364
++b354dadf022cb415
++b36c288fccc767b0
++b37565055f2f7d3b
++b3cee404a0434d80
++b3d05023ed08e15e
++b3e18290c534283d
++b5640b1075483a54
++b5b126d02d325d8e
++b611cae927f41d36
++b743ab655d3378be
++b7e3392b14cf4db7
++b7eb97debe7f232f
++b83c0eb36755cd84
++b84371b7ed3e5741
++b8df138593588098
++b8e4a3f98d0d271e
++b96c5e91293dae68
++b975c1ecdcf3c65d
++b9bc79bfd0277e66
++b9e4d3aab6a1b39c
++ba6b121c0df11539
++ba7e8d0c6d4fe972
++bad01f53f53248e5
++bb126ca8a9cffa15
++bc038a984b921e9f
++bc2a04b36a530fb6
++bc3ba6179925a767
++bd768869e6a9bbb9
++bd8c9aae0855b150
++be640574342f9145
++bf18e2718c0d440e
++bf50707c694a526d
++bfad8c6743ac5977
++c01891759d6c4f2f
++c0a91bf2b86b59ba
++c100f3c699648196
++c10e7d95d8266d2a
++c18de7d104e56b65
++c25e7a8a60f37d2c
++c268a62e75a6e6cd
++c26d76ef429eca2c
++c27a93c925d7e8ae
++c2c7dc37d15fdcad
++c30831f17a5e4f49
++c37f4bac82b9a6a2
++c3b4b08090e25acf
++c421da89dcdc9cf2
++c486b5b0998694d8
++c4a269f4eeba3cac
++c51614f3ef3daea4
++c53dca87cf208240
++c54460b5beb4c89e
++c599b17a8137cf75
++c5d4ff74b695d1f2
++c69cc7e93b396173
++c706ecc8ef573459
++c762a22dcea57436
++c78c88091754e7c2
++c834a7d1cb9b4984
++c89f7bd38af4f529
++c8c9598f8c4da0f7
++c9443dc523f51e29
++c94c4c7b5775cc2b
++c9fd5909b862647c
++ca34c264c930ef2f
++cb14f065db6079f4
++cc01756d33798cae
++cc6def9058a4bc0a
++cd494288f1a8e1c0
++cde518b3467d89f9
++ce1481325c93bb70
++ce3f0432a08f1d35
++ce4d4874ab67b608
++ce6c326aa0ed4e08
++ced8ea60b4def910
++cedd7b38d3be97a1
++cf56badd6a32cc9d
++cf9264a021fd83a4
++cf9ea039f3cdb04d
++cfa481f13ee33032
++d03bbdeaca24e270
++d09e977e6c962cc2
++d16aa6328e7f5025
++d1bab293b9855d7a
++d20282109da0cc14
++d2aaf06fbc78675d
++d2e683031b764939
++d2ea1a5e87561205
++d2f4f8e0e2610d8c
++d36c1d9b2c71eb0e
++d3bf7d8dc468a3d7
++d42a2d8a9d2c954a
++d45b2b89640bf050
++d4f7cbbbf181e452
++d642969b6ff7579e
++d68a4de7a38b1f18
++d6e7374ea9503c78
++d75041520a656dbf
++d7b97830ede61511
++d97d45448a4261f5
++d9fcb8a4425fc59b
++dbbaadd28af3826d
++dc17f8b88d0e48a4
++dcd05f8eed112e8f
++dcd6d91d30ab8d13
++dd44029cb5188179
++de41d84ca748cc29
++de68993bba6ad983
++e070816c3b889df0
++e1e253698779c11f
++e252001940259890
++e3594def92bc4514
++e3bcc5316b65b7b0
++e3c5c6e1a15f4cd2
++e44bde946a4c4a61
++e4d3d1ea315a7036
++e5a6ec7657990b89
++e5e9af2bbd2c006a
++e63c35e6d9301ca8
++e68b2e2f2fdebf24
++e6d8226a6870f577
++e6f7b6d9e22cd324
++e719b4c6e4da60b5
++e7bdd8b081286a92
++e819d0b31c213166
++e96f7139032f8f5d
++e976a8bdc0d7f6a6
++e9dc7a3acfe9caae
++ea322c5300aa2796
++ea8689d4263d085e
++ea9a83af99e236cf
++eb015646f6ddfd1b
++eb073fabcb49e7b3
++eb4f145a7e0568ee
++eb5ae4214480a236
++eb85ee57dc64978f
++eb989edff37a39f2
++ebc77e1cefd43d5f
++ebe3cfbb7f589b5a
++ec1d5acb36d37899
++eca43156b8340a7e
++ecdb5b426197607e
++edb2f543cc59a381
++edd1598d58e33e4f
++edef484af6e06ecd
++ee41ebc3eb3fbbdc
++ee78da6862364ddd
++ee8a444586dfe30d
++eeb2558fec850813
++eef827557c6de334
++ef111e39488b7561
++ef8d349e75ba18d5
++efc089fe381c43bf
++f0aebcdb9d8ceaee
++f0b6bf19ac39ecaf
++f0c91b4d2578f5bf
++f0dbd09a3fcc8947
++f1406e86aae17e7e
++f174d9d1fbbec89d
++f24c19b193042d14
++f337b57e3bff37d6
++f51f10b884794568
++f5631d02141ccf4a
++f58107b101e680fb
++f58238fa543d5ce3
++f6e0e56b68d8677b
++f705157e661e716f
++f753697c1c03772b
++f7856b17a664eb79
++f7e1d1eb6ccd3923
++f87e29908986f4d8
++f8975bc37d81de04
++f95c2dcd205a0f5f
++f9ee29866711515f
++fac9df8d21a00b68
++fb3bd6f6259b7335
++fb93cb23cbe58dc0
++fc1cab9b70dd327a
++fccd4ff79c0c664d
++fd0cdb8263eecb8e
++fd7e2d86959f135e
++fd9018fe65219125
++fd940a43c740ed46
++fe25cd4621ff8bd8
++fef340f6a22ad59d
+diff --git a/crates/larp-gpu/src/descriptor/host.rs b/crates/larp-gpu/src/descriptor/host.rs
+index 7cc0316..3659d3e 100644
+--- a/crates/larp-gpu/src/descriptor/host.rs
++++ b/crates/larp-gpu/src/descriptor/host.rs
+@@ -3614,7 +3614,6 @@ pub(crate) fn try_buffer_copy(view: &View) -> MakeResult<BufferCopy> {
+     Ok(buffer_copy_watched(view, None)?.and_then(|(copy, _)| copy))
+ }
+ 
+-#[cfg(feature = "diagnostics")]
+ pub(crate) fn buffer_copy(view: &View) -> Option<BufferCopy> {
+     try_buffer_copy(view).ok().flatten()
+ }
 diff --git a/crates/larp-gpu/src/dlss.rs b/crates/larp-gpu/src/dlss.rs
-index 9b88341..36f202d 100644
+index 9b88341..ed205fc 100644
 --- a/crates/larp-gpu/src/dlss.rs
 +++ b/crates/larp-gpu/src/dlss.rs
-@@ -1038,6 +1038,10 @@ struct Context {
+@@ -1038,10 +1038,17 @@ struct Context {
      feature: Mutex<FeatureSlot>,
      rr_feature: Mutex<FeatureSlot>,
      dispatches: AtomicU64,
@@ -6774,7 +7738,14 @@ index 9b88341..36f202d 100644
      /// Made for FSR: the runtime's side ([`crate::fsr`]); none, for DLSS.
      fsr: Option<crate::fsr::Context>,
      /// Made for XeSS: the runtime's side ([`crate::xess`]).
-@@ -1198,6 +1202,8 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
+     xess: Option<crate::xess::Context>,
++    /// TwinPort: those of the second player's view, made at its first dispatch.
++    second_fsr: OnceLock<crate::fsr::Context>,
++    second_xess: OnceLock<crate::xess::Context>,
+ }
+ 
+ /// Since the start: features made and released, the detour's answers that
+@@ -1198,9 +1205,13 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
          max_upscale: [read(desc, 0x1C), read(desc, 0x20)],
          feature: Mutex::default(),
          rr_feature: Mutex::default(),
@@ -6783,7 +7754,35 @@ index 9b88341..36f202d 100644
          dispatches: AtomicU64::new(0),
          fsr,
          xess,
-@@ -2122,6 +2128,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
++        second_fsr: OnceLock::new(),
++        second_xess: OnceLock::new(),
+     };
+     tracing::info!(
+         upscaler = name(upscaler),
+@@ -1400,7 +1411,7 @@ fn make_feature(
+     map.set_u32(c"OutHeight", output[1]);
+     map.set_i32(c"PerfQualityValue", quality);
+     map.set_i32(c"DLSS.Feature.Create.Flags", flags);
+-    map.set_i32(c"DLSS.Enable.Output.Subrects", 0);
++    map.set_i32(c"DLSS.Enable.Output.Subrects", i32::from(crate::coopview::partial_upscale()));
+     map.set_i32(c"FreeMemOnReleaseFeature", 1);
+     let (feature_id, hints, preset_val) = if let Some(is_packed) = packed {
+         map.set_i32(c"DLSS.Denoise.Mode", 1);
+@@ -1969,10 +1980,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+         pre_exposure,
+         frame_ms,
+     );
++    let second = crate::coopview::rendering() == crate::coopview::SECOND;
+     if let Some(fsr) = &ctx.fsr {
++        let fsr = if second { ctx.second_fsr.get_or_init(|| fsr.second()) } else { fsr };
+         return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
+     }
+     if let Some(xess) = &ctx.xess {
++        let xess = if second { ctx.second_xess.get_or_init(|| xess.second()) } else { xess };
+         let mut code = FFX_ERROR;
+         let mut ran = false;
+         crate::list::with_state(title_list, |list, state| {
+@@ -2122,6 +2136,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                          })
                      }) {
                          tracing::info!("DLSS: released idle SR while RR is active");
@@ -6792,20 +7791,25 @@ index 9b88341..36f202d 100644
                      } else if keep != Some(false) && made && crate::enabled_by_default("LARP_RR_PREWARM_SR") {
                          let mut slot = ctx.feature.lock().unwrap_or_else(|e| e.into_inner());
                          if let Some(sr) = standby_request(request, slot.feature.is_some(), slot.refused)
-@@ -2157,7 +2165,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+@@ -2157,7 +2173,16 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
              if !crate::rr::ready() && release_idle(&ctx.rr_feature, |_| true) {
                  crate::rr::release_guides();
              }
 -            let (feature, made) = ensure_feature(ngx, ctx, &ctx.feature, raw, render, request);
 +            // TwinPort: one history per view (shortcut: Ray Reconstruction keeps one for both, add a slot if it is used in split screen).
-+            let second = crate::coopview::rendering() == crate::coopview::SECOND;
 +            let slot = if second { &ctx.second_feature } else { &ctx.feature };
 +            let view_dispatch = ctx.view_dispatches[usize::from(second)].fetch_add(1, Relaxed) + 1;
-+            let (feature, made) = ensure_feature(ngx, ctx, slot, raw, render, request);
++            // TwinPort Labs: the visible band alone, at its place in the same pictures.
++            let part = crate::coopview::upscale_band(render, upscale);
++            let (sr_render, request) = match part {
++                Some([[_, _, w, h], [_, _, ow, oh]]) => ([w, h], FeatureRequest { render: [w, h], output: [ow, oh], ..request }),
++                None => (render, request),
++            };
++            let (feature, made) = ensure_feature(ngx, ctx, slot, raw, sr_render, request);
              let Some(feature) = feature else {
                  if made {
                      state.after_foreign(list);
-@@ -2166,11 +2178,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
+@@ -2166,13 +2191,29 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
              };
              let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
              crate::cardzones::own(list, "layer: DLSS upscale");
@@ -6817,10 +7821,27 @@ index 9b88341..36f202d 100644
              let result = {
                  let _held = lock();
 -                evaluate_with_history(&feature.last_evaluated, dispatch, sr_reset, |reset| {
+-                    set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, reset);
 +                evaluate_with_history(&feature.last_evaluated, view_dispatch, sr_reset, |reset| {
-                     set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, reset);
++                    set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, sr_render, frame_ms, pre_exposure, reset);
                      map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", sr_reactive.unwrap_or(std::ptr::null_mut()));
++                    if crate::coopview::partial_upscale() {
++                        let [[x, y, ..], [ox, oy, ..]] = part.unwrap_or_default();
++                        for name in [
++                            [c"DLSS.Input.Color.Subrect.Base.X", c"DLSS.Input.Color.Subrect.Base.Y"],
++                            [c"DLSS.Input.Depth.Subrect.Base.X", c"DLSS.Input.Depth.Subrect.Base.Y"],
++                            [c"DLSS.Input.MV.Subrect.Base.X", c"DLSS.Input.MV.Subrect.Base.Y"],
++                            [c"DLSS.Input.Bias.Current.Color.Subrect.Base.X", c"DLSS.Input.Bias.Current.Color.Subrect.Base.Y"],
++                        ] {
++                            map.set_u32(name[0], x);
++                            map.set_u32(name[1], y);
++                        }
++                        map.set_u32(c"DLSS.Output.Subrect.Base.X", ox);
++                        map.set_u32(c"DLSS.Output.Subrect.Base.Y", oy);
++                    }
                      // SAFETY: an open host list, a live feature and its map.
+                     unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) }
+                 })
 diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
 index d540425..682f683 100644
 --- a/crates/larp-gpu/src/dlssfg.rs
@@ -6845,6 +7866,384 @@ index d540425..682f683 100644
  
  /// Sets what reads the title's camera on the thread that records its
  /// upscaler dispatch. Without one no frame is generated.
+diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
+index fbe11f2..ce690b8 100644
+--- a/crates/larp-gpu/src/draw.rs
++++ b/crates/larp-gpu/src/draw.rs
+@@ -623,6 +623,8 @@ pub(crate) struct State {
+     depth_view: Option<crate::descriptor::RtvRecord>,
+     viewports: Vec<D3D12_VIEWPORT>,
+     scissors: Vec<RECT>,
++    /// TwinPort Labs: the host list holds scissors cut to the visible band ([`Self::cut_scissors`]).
++    cut: bool,
+     blend: Option<[f32; 4]>,
+     stencil: Option<u32>,
+     depth_bounds: Option<[f32; 2]>,
+@@ -5905,6 +5907,7 @@ impl State {
+             depth_view,
+             viewports,
+             scissors,
++            cut,
+             blend,
+             stencil,
+             depth_bounds,
+@@ -6011,6 +6014,7 @@ impl State {
+         *depth_view = None;
+         viewports.reuse();
+         scissors.reuse();
++        *cut = false;
+         *blend = None;
+         *stencil = None;
+         *depth_bounds = None;
+@@ -6628,6 +6632,30 @@ impl State {
+         }
+     }
+ 
++    /// TwinPort Labs: the scissors of the bound pipeline's draws, held to the visible band when
++    /// it is one of the partial passes; the title's own again for the next one that is not.
++    // shortcut: the first viewport says whether the pass covers the screen; a pass with several is not cut.
++    fn cut_scissors(&mut self, list: &HostList, partial: bool) {
++        let band = match self.viewports.as_slice() {
++            [v] if partial && v.TopLeftX == 0.0 && v.TopLeftY == 0.0 => {
++                crate::coopview::band_rect(v.Width as u32, v.Height as u32)
++            }
++            _ => None,
++        };
++        if band.is_none() && !self.cut {
++            return;
++        }
++        self.cut = band.is_some();
++        match band {
++            Some(b) => {
++                let held: smallvec::SmallVec<[RECT; 4]> =
++                    self.scissors.iter().map(|r| crate::coopview::held(r, &b)).collect();
++                crate::draw::scissors(list, &held);
++            }
++            None => crate::draw::scissors(list, &self.scissors),
++        }
++    }
++
+     pub(crate) fn set_blend_factor(&mut self, list: &HostList, factor: Option<&[f32; 4]>) {
+         let next = factor.copied().unwrap_or([1.0; 4]);
+         if !self.pending_replay && self.blend.is_some_and(|cur| f32_array_eq(&cur, &next)) {
+@@ -7134,6 +7162,13 @@ impl State {
+         }
+         if !compute {
+             self.flush_replay(list);
++            if p.partial || self.cut {
++                self.cut_scissors(list, p.partial);
++            }
++            if crate::coopview::passes_listed() {
++                let v = self.viewports.first().map_or([0; 3], |v| [v.Width as u32, v.Height as u32, 1]);
++                crate::coopview::note_pass(&p.stages, "draw", v, p.partial);
++            }
+         }
+         list.flush_pending_barriers();
+         let list_id = list.id();
+@@ -8698,7 +8733,31 @@ impl State {
+             self.rect_indirect_cache = None;
+             list.bump_indirect_epoch();
+         }
++        if crate::coopview::passes_listed() {
++            crate::coopview::note_pass(&p.stages, "dispatch", [x, y, z], p.partial);
++        }
++        // TwinPort Labs: the visible band's groups alone.
++        let band = if p.partial {
++            let threads = p.stages.first().and_then(|s| s.translated().threads).unwrap_or([0; 3]);
++            crate::coopview::band_groups([x, y, z], threads, p.group_corner.is_some())
++        } else {
++            None
++        };
++        if let Some((corner, [x, y, z])) = band {
++            // SAFETY: an open list with everything set; the parameter and dword are the pipeline's.
++            unsafe {
++                if let Some((param, dword)) = p.group_corner {
++                    list.list.SetComputeRoot32BitConstant(param, corner[0] | corner[1] << 16, dword);
++                }
++                list.list.Dispatch(x, y, z);
++                if let Some((param, dword)) = p.group_corner {
++                    list.list.SetComputeRoot32BitConstant(param, 0, dword);
++                    self.sent.forget(true, param);
++                }
++            }
++        }
+         match p.group_base {
++            _ if band.is_some() => {}
+             Some((param, dword)) if x > crate::indirect::PART => {
+                 // More than the host runs in one dimension: in parts.
+                 // SAFETY: an open list with everything set; the parameter
+@@ -8715,6 +8774,18 @@ impl State {
+             // SAFETY: an open list with everything set.
+             _ => unsafe { list.list.Dispatch(x, y, z) },
+         }
++        if crate::exposure_lux::enabled() && crate::coopview::split().is_some() {
++            use crate::exposure_lux::{Pair, RESET, SMOOTH, Write};
++            if let Some(stage) = p.stages.first() {
++                let hash = stage.shader.hash.as_str();
++                if hash == SMOOTH {
++                    let pair = ([x, y, z] == [1, 1, 1]).then(|| self.record_views(p, true));
++                    list.note_lux_write(pair.as_deref().and_then(Pair::bound).map_or(Write::Unknown, Write::Smooth));
++                } else if RESET.contains(&hash) {
++                    list.note_lux_write(Write::Unknown);
++                }
++            }
++        }
+         #[cfg(feature = "diagnostics")]
+         crate::passrec::after(list, recorded);
+         #[cfg(feature = "diagnostics")]
+@@ -8742,8 +8813,7 @@ impl State {
+     /// picks by a root constant (a range of several views is named by its
+     /// first; a view the program reaches by a heap index it computes is not
+     /// here).
+-    #[cfg(feature = "diagnostics")]
+-    fn record_views(&self, p: &HostPipeline, compute: bool) -> Vec<crate::passrec::Named> {
++    fn record_views(&self, p: &HostPipeline, compute: bool) -> Vec<crate::exposure_lux::Named> {
+         let roots = self.roots_ref(compute);
+         let mut out = Vec::new();
+         for stage in &p.stages {
+@@ -8766,7 +8836,7 @@ impl State {
+                 entries.dedup();
+                 for k in entries.into_iter().filter(|&k| k < LIST_MOST) {
+                     if let Some(view) = crate::descriptor::view(table + u64::from(k) * 32) {
+-                        out.push(crate::passrec::Named { stage: stage.shader.stage, slot: table_plan.slot, entry: k, view });
++                        out.push(crate::exposure_lux::Named { stage: stage.shader.stage, slot: table_plan.slot, entry: k, view });
+                     }
+                 }
+             }
+@@ -13561,6 +13631,9 @@ impl State {
+         };
+         let (arguments, len, count) = (records.address, records.bytes, records.counter);
+         // Keep the refresh, bounds checks, capture and dispatch on the same record.
++        if kind == DISPATCH && crate::coopview::passes_listed() {
++            crate::coopview::note_pass(&p.stages, "indirect", [0; 3], p.partial);
++        }
+         let water = if kind == DISPATCH && max == 1 && count.is_none() {
+             self.water_arguments(p, &records, args.span())
+         } else {
+diff --git a/crates/larp-gpu/src/exposure_lux.rs b/crates/larp-gpu/src/exposure_lux.rs
+new file mode 100644
+index 0000000..f5d2e74
+--- /dev/null
++++ b/crates/larp-gpu/src/exposure_lux.rs
+@@ -0,0 +1,218 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! Split-screen history for ComputeLuxCompressionInfoSmooth.
++//! The title alternates two slots independently of TwinPort's camera.
++//! Seed both with the incoming view's last result before any work of that
++//! view. Its native dispatch can then keep using either ping-pong order.
++
++use std::sync::{Arc, Mutex, OnceLock};
++
++use windows::Win32::Graphics::Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource};
++
++use crate::barriers::{self, ACCESS_COMMON, ACCESS_COPY_DEST, ACCESS_COPY_SOURCE, Global, SYNC_ALL, SYNC_COPY};
++use crate::descriptor::View;
++use crate::host::Host;
++use crate::shadow::Shadow;
++
++/// A view a table of the bound pipeline names: the stage, root parameter,
++/// entry and the title's record.
++#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
++pub(crate) struct Named {
++    pub(crate) stage: &'static str,
++    pub(crate) slot: u8,
++    pub(crate) entry: u32,
++    pub(crate) view: View,
++}
++
++const BYTES: u64 = 16;
++pub(crate) const SMOOTH: &str = "3fe821a8916a4564";
++pub(crate) const RESET: [&str; 2] = ["441d01cd75dc5d5d", "9502f5c0e56974af"];
++
++/// Counters for the log: clears, invalidations, switches to the view's own result, first-visit seeds.
++fn count(what: usize) {
++    use std::sync::atomic::{AtomicU64, Ordering};
++    static N: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
++    let n = N[what].fetch_add(1, Ordering::Relaxed) + 1;
++    if what == 2 && n % 600 == 0 || what != 2 && n <= 20 {
++        let [c, i, o, s] = N.each_ref().map(|a| a.load(Ordering::Relaxed));
++        tracing::info!(clears = c, invalidated = i, own = o, seeded = s, frame = crate::queue::presented(), "TwinPort lux: counters");
++    }
++}
++
++/// Only with `TWINPORT_SPLIT_LUX=1`: no measurable gain in the finished picture yet (22 Dec 2026).
++pub(crate) fn enabled() -> bool {
++    static ENABLED: OnceLock<bool> = OnceLock::new();
++    *ENABLED.get_or_init(|| std::env::var("TWINPORT_SPLIT_LUX").as_deref() == Ok("1"))
++}
++
++#[derive(Clone)]
++struct Slot {
++    copy: Arc<Shadow>,
++    address: u64,
++    offset: u64,
++}
++
++impl Slot {
++    fn new(view: &View) -> Option<Self> {
++        let (copy, address, BYTES) = crate::descriptor::host::buffer_copy(view)? else { return None };
++        if !copy.owned() || copy.readback().is_some() || crate::regions::pool_at(address as usize).is_some() {
++            return None;
++        }
++        let offset = copy.offset_in(address)?;
++        (copy.left(address) >= BYTES).then(|| Self { copy: copy.shared(), address, offset })
++    }
++
++    fn key(&self) -> (u64, u64) {
++        (self.copy.id(), self.address)
++    }
++
++    fn live(&self) -> bool {
++        crate::shadow::find(self.address, BYTES).is_some_and(|copy| Arc::ptr_eq(&copy, &self.copy))
++    }
++}
++
++#[derive(Clone)]
++pub(crate) struct Pair {
++    input: Slot,
++    output: Slot,
++}
++
++impl Pair {
++    pub(crate) fn bound(views: &[Named]) -> Option<Self> {
++        let mut input = None;
++        let mut output = None;
++        for n in views.iter().filter(|n| n.slot == 1) {
++            let side = match n.view {
++                View::Shader(..) => &mut input,
++                View::Unordered(..) => &mut output,
++                _ => continue,
++            };
++            if let Some(slot) = Slot::new(&n.view) {
++                if side.replace(slot).is_some() {
++                    return None;
++                }
++            }
++        }
++        let (input, output) = (input?, output?);
++        if input.address.abs_diff(output.address) < BYTES
++            || (input.copy.buffer == output.copy.buffer && input.offset.abs_diff(output.offset) < BYTES)
++        {
++            return None;
++        }
++        Some(Self { input, output })
++    }
++
++    fn key(&self) -> [(u64, u64); 2] {
++        let mut slots = [self.input.key(), self.output.key()];
++        slots.sort_unstable();
++        slots
++    }
++
++    fn live(&self) -> bool {
++        self.input.live() && self.output.live()
++    }
++}
++
++#[derive(Clone)]
++pub(crate) enum Write {
++    Smooth(Pair),
++    Unknown,
++}
++
++pub(crate) fn include(last: &mut Option<Write>, write: Write) {
++    let compatible = match (&*last, &write) {
++        (None, _) => true,
++        (Some(Write::Smooth(a)), Write::Smooth(b)) => a.key() == b.key(),
++        _ => false,
++    };
++    *last = Some(if compatible { write } else { Write::Unknown });
++}
++
++#[derive(Default)]
++pub(crate) struct History {
++    view: Option<usize>,
++    pair: Option<Pair>,
++    output: Option<Slot>,
++    kept: [Option<ID3D12Resource>; 2],
++}
++
++pub(crate) static HISTORY: Mutex<History> = Mutex::new(History { view: None, pair: None, output: None, kept: [None, None] });
++
++pub(crate) struct Switch {
++    pair: Pair,
++    save: Option<(Slot, ID3D12Resource)>,
++    restore: ID3D12Resource,
++}
++
++impl History {
++    pub(crate) fn clear(&mut self) {
++        if self.view.is_some() {
++            count(0);
++        }
++        *self = Self::default();
++    }
++
++    pub(crate) fn prepare(&mut self, host: &Host, to: usize, wrote: Option<&Write>) -> Option<Switch> {
++        if matches!(wrote, Some(Write::Unknown))
++            || self.pair.as_ref().is_some_and(|old| !old.live() || matches!(wrote, Some(Write::Smooth(new)) if old.key() != new.key()))
++        {
++            tracing::debug!("TwinPort lux: history invalidated by writer or resource generation");
++            count(1);
++            self.clear();
++        }
++        let from = self.view.replace(to)?;
++        if from == to {
++            return None;
++        }
++
++        let pair = self.pair.clone()?;
++        let save = if let Some(source) = self.output.take() {
++            if self.kept[from].is_none() {
++                self.kept[from] = host.uav_buffer(crate::hostmem::Pool::Bind, BYTES);
++            }
++            let Some(buffer) = self.kept[from].clone() else {
++                self.clear();
++                return None;
++            };
++            Some((source, buffer))
++        } else {
++            None
++        };
++        // First visit inherits one complete native result as the seed.
++        // Subsequent visits always restore the view's own result.
++        let own = self.kept[to].is_some();
++        let restore = self.kept[to].clone().or_else(|| self.kept[from].clone())?;
++        tracing::debug!(from, to, own, saved = save.is_some(), pair = ?pair.key(), "TwinPort lux: switch");
++        count(if own { 2 } else { 3 });
++        Some(Switch { pair, save, restore })
++    }
++
++    pub(crate) fn submitted(&mut self, wrote: Write) {
++        if let Write::Smooth(pair) = wrote {
++            self.output = Some(pair.output.clone());
++            self.pair = Some(pair);
++        } else {
++            self.clear();
++        }
++    }
++}
++
++impl Switch {
++    pub(crate) fn record(self, list: &ID3D12GraphicsCommandList) -> (Vec<Arc<Shadow>>, Vec<ID3D12Resource>) {
++        let barrier = |sync, access| barriers::record_global(list, Global { sync, access });
++        barrier([SYNC_ALL, SYNC_COPY], [ACCESS_COMMON, ACCESS_COMMON]);
++        let mut buffers = vec![self.restore.clone()];
++        if let Some((source, target)) = self.save {
++            // SAFETY: the pair and the private buffer cover the complete slot.
++            unsafe { list.CopyBufferRegion(&target, 0, &source.copy.buffer, source.offset, BYTES) };
++            buffers.push(target);
++            barrier([SYNC_COPY, SYNC_COPY], [ACCESS_COPY_SOURCE | ACCESS_COPY_DEST, ACCESS_COPY_SOURCE | ACCESS_COPY_DEST]);
++        }
++        for slot in [&self.pair.input, &self.pair.output] {
++            // SAFETY: distinct backing ranges checked at bind, kept through this submission.
++            unsafe { list.CopyBufferRegion(&slot.copy.buffer, slot.offset, &self.restore, 0, BYTES) };
++        }
++        barrier([SYNC_COPY, SYNC_ALL], [ACCESS_COPY_SOURCE | ACCESS_COPY_DEST, ACCESS_COMMON]);
++        (vec![self.pair.input.copy, self.pair.output.copy], buffers)
++    }
++}
 diff --git a/crates/larp-gpu/src/frame.rs b/crates/larp-gpu/src/frame.rs
 index 5ee47fd..f446d1f 100644
 --- a/crates/larp-gpu/src/frame.rs
@@ -6857,11 +8256,155 @@ index 5ee47fd..f446d1f 100644
          if !token.is_null() {
              // SAFETY: checked non-null; the title passes its token.
              unsafe { token.write(frame) };
+diff --git a/crates/larp-gpu/src/fsr.rs b/crates/larp-gpu/src/fsr.rs
+index 1dff3dd..a6e79c0 100644
+--- a/crates/larp-gpu/src/fsr.rs
++++ b/crates/larp-gpu/src/fsr.rs
+@@ -184,6 +184,17 @@ impl Drop for Runtime {
+ /// The FSR side of a context the title made: the runtime's, if it made one.
+ pub(crate) struct Context {
+     runtime: Option<Arc<Runtime>>,
++    /// What it was made for: flags, largest render size, output size, and the
++    /// version of the title's headers (TwinPort: [`Context::second`]).
++    made_for: (u32, [u32; 2], [u32; 2], Option<u32>),
++}
++
++impl Context {
++    /// TwinPort: another context like this one, for the second player's view:
++    /// the history of each view is its own.
++    pub(crate) fn second(&self) -> Self {
++        make(self.made_for).0
++    }
+ }
+ 
+ /// Since the start: contexts made and destroyed, and refused.
+@@ -240,9 +251,14 @@ fn title_version(desc: *const u8) -> Option<u32> {
+ /// none). Returns the context and the runtime's result; a refused context
+ /// has no runtime, and its dispatches record nothing.
+ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
+-    let _zone = larp_tracy::zone!("upscaler: FSR context");
+     // SAFETY: the title's description of this type.
+     let title = unsafe { desc.cast::<CreateUpscale>().read_unaligned() };
++    make((title.flags, title.max_render, title.max_upscale, title_version(desc)))
++}
++
++fn make(made_for: (u32, [u32; 2], [u32; 2], Option<u32>)) -> (Context, u32) {
++    let _zone = larp_tracy::zone!("upscaler: FSR context");
++    let (flags, max_render, max_upscale, version) = made_for;
+     let refused = |why: &str, result: u32| {
+         REFUSED.fetch_add(1, Relaxed);
+         tracing::error!(
+@@ -250,23 +266,22 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
+             "FSR: the title's upscaler context was not made: {why}; its dispatches record nothing and the output keeps \
+              what it had"
+         );
+-        (Context { runtime: None }, if result == ffx::OK { ffx::ERROR } else { result })
++        (Context { runtime: None, made_for }, if result == ffx::OK { ffx::ERROR } else { result })
+     };
+     let Some(api) = ffx::api() else { return refused("no FidelityFX runtime", ffx::ERROR) };
+     if ffx::device_removed() {
+         return refused("the host device is removed", ffx::ERROR);
+     }
+     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
+-    let version = title_version(desc);
+     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
+     if version.is_some() {
+         backend.header.next = &mut version_desc.header;
+     }
+     let mut create = CreateUpscale {
+         header: Header { kind: ffx::CREATE_UPSCALE, next: &mut backend.header },
+-        flags: title.flags,
+-        max_render: title.max_render,
+-        max_upscale: title.max_upscale,
++        flags,
++        max_render,
++        max_upscale,
+         message: Some(message as Message),
+     };
+     let mut context: ffx::Context = std::ptr::null_mut();
+@@ -288,16 +303,16 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
+     CREATED.fetch_add(1, Relaxed);
+     let running = ffx::provider(&mut context);
+     tracing::info!(
+-        flags = format_args!("{:#x}", title.flags),
+-        max_render = format_args!("{}x{}", title.max_render[0], title.max_render[1]),
+-        max_upscale = format_args!("{}x{}", title.max_upscale[0], title.max_upscale[1]),
++        flags = format_args!("{flags:#x}"),
++        max_render = format_args!("{}x{}", max_render[0], max_render[1]),
++        max_upscale = format_args!("{}x{}", max_upscale[0], max_upscale[1]),
+         headers = version.map_or("none".to_owned(), |v| format!("{}.{}.{}", v >> 22, (v >> 12) & 0x3FF, v & 0xFFF)),
+         runs = running.as_deref().unwrap_or("?"),
+         "FSR: the title's upscaler context made"
+     );
+     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
+     let upscaler = Upscaler { handle: context, gap: false };
+-    (Context { runtime: Some(Arc::new(Runtime { context: Mutex::new(upscaler) })) }, ffx::OK)
++    (Context { runtime: Some(Arc::new(Runtime { context: Mutex::new(upscaler) })), made_for }, ffx::OK)
+ }
+ 
+ /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index 9b57c63..73e6324 100644
+index 9b57c63..e0d2897 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
-@@ -11645,6 +11645,115 @@ impl Host {
+@@ -4648,6 +4648,16 @@ fn record_plane_pass(
+     }
+ }
+ 
++/// A subresource of a texture as a copy's end.
++fn subresource(texture: &ID3D12Resource, index: u32) -> D3D12_TEXTURE_COPY_LOCATION {
++    D3D12_TEXTURE_COPY_LOCATION {
++        // SAFETY: a borrowed pointer the location never releases.
++        pResource: unsafe { std::mem::transmute_copy(texture) },
++        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
++        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: index },
++    }
++}
++
+ /// Records into `list` the copy of the subresources `sub` (a barrier's
+ /// range) of depth texture `depth` into its colour twin (`colour`) or of
+ /// the twin's into the depth texture, each side where a copy may read or
+@@ -4679,14 +4689,6 @@ fn record_twin_copy(
+     if colour && twin.has_plane() {
+         crate::resource::PLANES[1].fetch_add(1, Ordering::Relaxed);
+     }
+-    let subresource = |texture: &ID3D12Resource, index: u32| D3D12_TEXTURE_COPY_LOCATION {
+-        // SAFETY: a borrowed pointer the location never releases.
+-        pResource: unsafe { std::mem::transmute_copy(texture) },
+-        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+-        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+-            SubresourceIndex: index,
+-        },
+-    };
+     let Some(through) = &twin.through else {
+         // SAFETY: an open list and two live textures of one shape.
+         unsafe {
+@@ -6914,6 +6916,7 @@ struct Deferred {
+     /// memory they go to, the bytes of a row, the rows, the title's row
+     /// pitch.
+     backs: Vec<(ID3D12Resource, usize, [usize; 3])>,
++    lux_write: Option<crate::exposure_lux::Write>,
+     /// For `crate::copyback`: the textures the list moved into a write
+     /// state, by resource, with their host copies.
+     wrote: FastMap<usize, std::sync::Arc<crate::resource::HostTexture>>,
+@@ -7042,6 +7045,7 @@ impl Deferred {
+             textures,
+             writes,
+             backs,
++            lux_write,
+             wrote,
+             texture_backs,
+             readbacks,
+@@ -7070,6 +7074,8 @@ impl Deferred {
+         textures.reuse();
+         writes.reuse();
+         backs.reuse();
++        // A reused list must not carry the lux write of its last recording.
++        *lux_write = None;
+         wrote.reuse();
+         texture_backs.reuse();
+         readbacks.reuse();
+@@ -11645,6 +11651,156 @@ impl Host {
          }
      }
  
@@ -6924,8 +8467,17 @@ index 9b57c63..73e6324 100644
 +        let sent = unsafe {
 +            (|| -> windows::core::Result<()> {
 +                crate::barriers::record_textures(&list, &out_there);
++                // TwinPort Labs: the visible band alone where a texture allows it.
++                let copy = |to: &ID3D12Resource, from: &ID3D12Resource| match crate::coopview::swap_boxes(from) {
++                    Some(boxes) => {
++                        for (mip, part) in (0..).zip(&boxes) {
++                            list.CopyTextureRegion(&subresource(to, mip), part.left, part.top, 0, &subresource(from, mip), Some(part));
++                        }
++                    }
++                    None => list.CopyResource(to, from),
++                };
 +                for (live, twin) in &swap.saves {
-+                    list.CopyResource(twin, &live.texture);
++                    copy(twin, &live.texture);
 +                }
 +                crate::barriers::record_textures(&list, &out_back);
 +                // A live texture whose layout holds both copies has no
@@ -6937,7 +8489,7 @@ index 9b57c63..73e6324 100644
 +                );
 +                crate::barriers::record_textures(&list, &in_there);
 +                for (live, twin) in &swap.restores {
-+                    list.CopyResource(&live.texture, twin);
++                    copy(&live.texture, twin);
 +                }
 +                crate::barriers::record_textures(&list, &in_back);
 +                if !ahead {
@@ -6974,10 +8526,42 @@ index 9b57c63..73e6324 100644
 +        }
 +    }
 +
++    fn send_lux_switch(
++        &self,
++        number: u64,
++        queue: usize,
++        submitted: &mut [u64; 2],
++        switch: crate::exposure_lux::Switch,
++    ) {
++        use crate::queues::{COMPUTE, GRAPHICS, WHY_SHARED};
++
++        let Some((lease, list)) = self.small_list() else {
++            fail(format_args!("no host list for the split lux history"));
++        };
++        let (held, banks) = switch.record(&list);
++        self.order(GRAPHICS, submitted[COMPUTE], WHY_SHARED);
++        self.behind_copies(GRAPHICS);
++        // SAFETY: this helper is closed before submission and all its
++        // references live through the following title submission.
++        let sent = unsafe {
++            list.Close().and_then(|_| {
++                let commands = [Some(list.cast()?)];
++                self.send_lists(submitted, GRAPHICS, &commands)
++            })
++        };
++        let fence = sent.unwrap_or_else(|e| fail(format_args!("the split lux copy could not be sent ({e})")));
++        self.card_sent_at(GRAPHICS, fence);
++        if queue == COMPUTE {
++            self.order(COMPUTE, fence, WHY_SHARED);
++        }
++        keep_small(number, (lease, list), held);
++        retire(banks);
++    }
++
      fn card_sent_at(&self, queue: usize, fence: u64) {
          self.card_mark(queue, ClockMark::Host(fence));
      }
-@@ -13567,11 +13676,17 @@ impl Host {
+@@ -13567,11 +13723,17 @@ impl Host {
      /// submission whose number comes back has finished ([`FINISHED`]); 0 if
      /// it ran and was waited for after all.
      fn execute_own(&self, list: &HostList) -> u64 {
@@ -6996,7 +8580,7 @@ index 9b57c63..73e6324 100644
          {
              let mut line = line();
              let Line { line: items, written, by_copy, lists: flying, .. } = &mut *line;
-@@ -13616,7 +13731,7 @@ impl Host {
+@@ -13616,7 +13778,7 @@ impl Host {
          LINE_MOVED.notify_one();
          RELAY_MOVED.notify_one();
          drop(submitted);
@@ -7005,7 +8589,37 @@ index 9b57c63..73e6324 100644
      }
  
      /// Waits until the thread that lands flights ([`relay_worker`]) has
-@@ -13778,6 +13893,11 @@ impl Host {
+@@ -13743,6 +13905,29 @@ impl Host {
+         // The title's freed view slots whose lists have finished go back to its pool.
+         crate::slotfree::send();
+         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
++        let lux_view = if !own && crate::exposure_lux::enabled() {
++            use crate::exposure_lux::{HISTORY, include};
++            let view = crate::coopview::lux_origin();
++            let mut history = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
++            if let Some(view) = view {
++                let mut next = None;
++                for list in runs.iter().filter(|l| !l.released() && l.has_gpu_work()) {
++                    if let Some(write) = list.deferred().lux_write.clone() {
++                        include(&mut next, write);
++                    }
++                }
++                let switch = history.prepare(self, view, next.as_ref());
++                if let Some(switch) = switch {
++                    self.send_lux_switch(this_submission, queue, &mut submitted, switch);
++                }
++            } else {
++                history.clear();
++            }
++            view
++        } else {
++            None
++        };
++        let mut lux_sent = None;
+         // The graphics queue's work of this submission (its sends, and its
+         // lists if they run there) goes behind a compute flight the title's
+         // value waits before it wait for. Otherwise it waits for compute
+@@ -13778,6 +13963,11 @@ impl Host {
          // (`crate::texevents`, the video planes): on the queue ahead of
          // every list of this submission.
          self.object_send(this_submission, prelude_sends.as_mut());
@@ -7017,7 +8631,39 @@ index 9b57c63..73e6324 100644
          // The ranges shaders write are counted for it (with the relay).
          crate::shadow::preparing(this_submission);
          let started = std::time::Instant::now();
-@@ -15382,6 +15502,7 @@ impl HostList {
+@@ -13997,6 +14187,11 @@ impl Host {
+                 // leave are the textures' from here.
+                 list.layouts_submitted();
+                 lists.push(Some((*list.list).clone()));
++                if lux_view.is_some()
++                    && let Some(write) = list.deferred().lux_write.clone()
++                {
++                    crate::exposure_lux::include(&mut lux_sent, write);
++                }
+             }
+             if send_title_list && can_append_prelude(unique && fold_barriers, write_mark, separate) && list.pending_close() {
+                 title_tail = Some(*list);
+@@ -14266,6 +14461,9 @@ impl Host {
+                 |details| finish_failure(Some(self), details),
+             );
+             self.card_sent_at(queue, fence);
++            if let Some(write) = lux_sent {
++                crate::exposure_lux::HISTORY.lock().unwrap_or_else(|e| e.into_inner()).submitted(write);
++            }
+             let (mark, marks) = submission_marks(&marks, fence, split_prelude);
+             if let Some(ref mut prelude) = prelude_sends {
+                 prelude.finish(mark);
+@@ -14435,6 +14633,9 @@ impl Host {
+             }
+             let _ = (i, started);
+         }
++        if let Some(write) = lux_sent {
++            crate::exposure_lux::HISTORY.lock().unwrap_or_else(|e| e.into_inner()).submitted(write);
++        }
+         cut_executed.fire();
+         crate::cardzones::layers_unread();
+         FINISHED.store(this_submission, Ordering::Release);
+@@ -15382,6 +15583,7 @@ impl HostList {
                  deferred.wrote.entry(resource as usize).or_insert_with(|| copy.clone());
                  self.mark_dirty(DIRTY_WROTE);
              });
@@ -7025,7 +8671,18 @@ index 9b57c63..73e6324 100644
              // Diagnostics: a GPU writer of a texture whose lock writes go
              // into its host copy (`crate::texevents` `lock_written`).
              #[cfg(feature = "diagnostics")]
-@@ -18052,10 +18173,44 @@ struct Presenter {
+@@ -16168,6 +16370,10 @@ impl HostList {
+             && touches(&self.deferred().gpu_writes, address, address.saturating_add(len))
+     }
+ 
++    pub(crate) fn note_lux_write(&self, write: crate::exposure_lux::Write) {
++        crate::exposure_lux::include(&mut self.deferred().lux_write, write);
++    }
++
+     /// A read back: once the list has run, `rows` rows of `row` bytes go
+     /// from `buffer` (rows 256-byte pitched, see `PlacedFootprint::host_rows`)
+     /// to title memory at `dst`, pitched `pitch`. The buffer lives until
+@@ -18052,10 +18258,44 @@ struct Presenter {
      /// present in the air, and the submission it last flew as (it is used
      /// again once that one has finished).
      ahead: Vec<(HostList, u64)>,
@@ -7070,7 +8727,7 @@ index 9b57c63..73e6324 100644
  /// The profiler's plots (`larp_tracy`), at each present: the frame's
  /// time and its share of counters, some of which the lines below take
  /// every second (`Second`) or every five (`Lines`, diagnostics builds).
-@@ -18208,6 +18363,7 @@ struct Meter {
+@@ -18208,6 +18448,7 @@ struct Meter {
      copy_stats_frames: u64,
      drawn: u64,
      logged: std::time::Instant,
@@ -7078,7 +8735,7 @@ index 9b57c63..73e6324 100644
      /// When the frame before was presented, and the times between
      /// presents since the last logged line, in microseconds
      /// ([`Meter::intervals_line`]).
-@@ -18237,6 +18393,7 @@ impl Meter {
+@@ -18237,6 +18478,7 @@ impl Meter {
              copy_stats_frames: 0,
              drawn: crate::draw::drawn(),
              logged: now,
@@ -7086,7 +8743,7 @@ index 9b57c63..73e6324 100644
              presented: None,
              intervals: Vec::new(),
              prep_copies: HitchCopies::default(),
-@@ -18349,6 +18506,7 @@ impl Meter {
+@@ -18349,6 +18591,7 @@ impl Meter {
          #[cfg(feature = "diagnostics")]
          crate::copystat::presented();
          self.frames += 1;
@@ -7094,7 +8751,7 @@ index 9b57c63..73e6324 100644
          #[cfg(feature = "diagnostics")]
          {
              self.copy_stats_frames += 1;
-@@ -18565,7 +18723,8 @@ impl Meter {
+@@ -18565,7 +18808,8 @@ impl Meter {
          if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
              self.logged = std::time::Instant::now();
              self.intervals_line();
@@ -7104,7 +8761,7 @@ index 9b57c63..73e6324 100644
              crate::reflex::line();
              #[cfg(feature = "diagnostics")]
              crate::descriptor::makings_line();
-@@ -18773,7 +18932,13 @@ impl Host {
+@@ -18773,7 +19017,13 @@ impl Host {
              .collect();
          // The scene plane sets the presentation size. Overlay planes, including
          // the Series S 4K UI, are sampled at that size when composed.
@@ -7119,7 +8776,7 @@ index 9b57c63..73e6324 100644
          if !over.is_empty() {
              static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
              if !ONCE.swap(true, Ordering::Relaxed) {
-@@ -18799,6 +18964,8 @@ impl Host {
+@@ -18799,6 +19049,8 @@ impl Host {
              };
          }
          let p = presenter.as_mut()?;
@@ -7128,7 +8785,7 @@ index 9b57c63..73e6324 100644
          // Issue #96: if the HWND was destroyed under the swap chain (session change, a close
          // that reached the title's own procedure), end the run instead of running on as a
          // headless zombie process; #267: through the title's ending, not `process::exit`.
-@@ -18871,7 +19038,11 @@ impl Host {
+@@ -18871,7 +19123,11 @@ impl Host {
          crate::sharpen::trim_disabled();
          crate::framewarp::trim_disabled();
          let dlssfg_t0 = std::time::Instant::now();
@@ -7141,7 +8798,7 @@ index 9b57c63..73e6324 100644
          note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
          if dlssfg_presented {
              p.meter.frame(p.hwnd);
-@@ -18921,7 +19092,6 @@ impl Host {
+@@ -18921,7 +19177,6 @@ impl Host {
              crate::cardzones::layer(list, false, "layer: the present's copy");
              // The picture: the first plane, then the others over it. With
              // planes drawn, a saved frame is read from the picture.
@@ -7149,7 +8806,7 @@ index 9b57c63..73e6324 100644
              let mut state = D3D12_RESOURCE_STATE_PRESENT;
              let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                  list.ResourceBarrier(&[transition(&back, *state, next)]);
-@@ -18932,7 +19102,7 @@ impl Host {
+@@ -18932,7 +19187,7 @@ impl Host {
              // scene before `planes::record` and `overlay::record` composite the
              // HUD/UI unwarped on top.
              let sl_warped = crate::dlssfg::take_streamline_warped();
@@ -7158,7 +8815,7 @@ index 9b57c63..73e6324 100644
                  crate::dlssfg::take_for_framewarp().and_then(|fw_in| {
                      let mut work = crate::framewarp::WarpWork::default();
                      let target = crate::framewarp::record_warp(
-@@ -18960,12 +19130,32 @@ impl Host {
+@@ -18960,12 +19215,32 @@ impl Host {
                  unread.extend(from);
              }
              crate::barriers::record_textures(list, &read);
@@ -7193,7 +8850,7 @@ index 9b57c63..73e6324 100644
                      copy.hold(Box::new(inputs));
                  }
              }
-@@ -18976,7 +19166,8 @@ impl Host {
+@@ -18976,7 +19251,8 @@ impl Host {
                  }
              }
  
@@ -7203,7 +8860,7 @@ index 9b57c63..73e6324 100644
              let composed_capture = (diagnostic_composed || photo.is_some())
                  .then(|| {
                      to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-@@ -19063,6 +19254,106 @@ impl Host {
+@@ -19063,6 +19339,106 @@ impl Host {
          }
      }
  
@@ -7310,7 +8967,7 @@ index 9b57c63..73e6324 100644
      /// Graphics queue timestamp frequency in Hz for GPU timing passes (`framewarp`).
      pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
          // SAFETY: live graphics command queue.
-@@ -19217,6 +19508,10 @@ impl Host {
+@@ -19217,6 +19593,10 @@ impl Host {
                  format,
                  copy,
                  ahead: Vec::new(),
@@ -7322,14 +8979,15 @@ index 9b57c63..73e6324 100644
                  meter: Meter::new(),
              })
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
-index 460a157..603a786 100644
+index 460a157..cd0f887 100644
 --- a/crates/larp-gpu/src/lib.rs
 +++ b/crates/larp-gpu/src/lib.rs
-@@ -105,6 +105,8 @@ pub mod query;
+@@ -105,6 +105,9 @@ pub mod query;
  pub mod queue;
  mod queues;
  pub mod reflex;
 +pub mod coopview;
++mod exposure_lux;
 +mod nvenc;
  pub mod streamline;
  pub mod regions;
@@ -7698,6 +9356,103 @@ index 1f5b7f3..a966fb1 100644
      let setting = format_args!("{SETTING:#010x}");
      match ensure() {
          Outcome::NotHere(why) => tracing::debug!(why, "NVIDIA driver profile: nothing set, no NVAPI driver settings here"),
+diff --git a/crates/larp-gpu/src/passrec.rs b/crates/larp-gpu/src/passrec.rs
+index 497a857..297fc1f 100644
+--- a/crates/larp-gpu/src/passrec.rs
++++ b/crates/larp-gpu/src/passrec.rs
+@@ -562,14 +562,7 @@ fn drop_frame(a: &mut Alloc, record_frame: u64) {
+ // ----------------------------------------------------------------------------
+ // Recording, on the title's recording threads
+ 
+-/// A view a table of the bound pipeline names: the stage, root parameter,
+-/// entry and the title's record.
+-pub(crate) struct Named {
+-    pub(crate) stage: &'static str,
+-    pub(crate) slot: u8,
+-    pub(crate) entry: u32,
+-    pub(crate) view: View,
+-}
++pub(crate) use crate::exposure_lux::Named;
+ 
+ /// What [`after`] copies of an execution [`before`] took.
+ pub(crate) struct Token {
+diff --git a/crates/larp-gpu/src/pipeline/host.rs b/crates/larp-gpu/src/pipeline/host.rs
+index e2203f0..d3c984d 100644
+--- a/crates/larp-gpu/src/pipeline/host.rs
++++ b/crates/larp-gpu/src/pipeline/host.rs
+@@ -937,6 +937,10 @@ pub(crate) struct BuiltPipeline {
+     pub(crate) card_name: std::sync::OnceLock<&'static str>,
+     /// Precomputed `(root_param, dword_index)` for `USER_GROUP_BASE` on compute pipelines.
+     pub(crate) group_base: Option<(u32, u32)>,
++    /// TwinPort Labs: the same for the first group in x and y of a band of the screen (dword 1).
++    pub(crate) group_corner: Option<(u32, u32)>,
++    /// TwinPort Labs: run over the visible band alone in split screen (`crate::coopview::band`).
++    pub(crate) partial: bool,
+ }
+ 
+ /// Runtime metadata belongs to the finished pipeline. The same translation
+@@ -1820,12 +1824,17 @@ impl HostPipeline {
+             };
+             tracing::trace!(?shaders, "host pipeline: made");
+             crate::host::name(&pso, || format!("{shaders:?}"));
+-            let group_base = bound.first().and_then(|stage| {
++            let word_of = |dword: u32| {
++                let stage = bound.first()?;
+                 let (param, _) = stage.user_data?;
+                 let base = larp_shader::RootType::Other(larp_shader::emit::USER_GROUP_BASE);
+-                let word = stage.translated().host.user_data.iter().find(|u| u.root == base)?;
++                let word = stage.translated().host.user_data.iter().find(|u| u.root == base && u.dword == dword)?;
+                 Some((param, word.index))
+-            });
++            };
++            let (group_base, group_corner) = (word_of(0), word_of(1));
++            let partial = bound
++                .first()
++                .is_some_and(|s| !s.translated().replaced && crate::coopview::partial_program(&s.shader.hash));
+             let pso_unk = pso.cast::<windows::core::IUnknown>().ok();
+             let root_unk = root.cast::<windows::core::IUnknown>().ok();
+             return Some(HostPipeline {
+@@ -1848,6 +1857,8 @@ impl HostPipeline {
+                 quad_stage: false,
+                 card_name: std::sync::OnceLock::new(),
+                 group_base,
++                group_corner,
++                partial,
+             });
+         }
+         let Some(g) = g else {
+@@ -1903,6 +1914,7 @@ impl HostPipeline {
+                 root,
+                 pso_unk,
+                 root_unk,
++                partial: bound.last().is_some_and(|s| crate::coopview::partial_program(&s.shader.hash)),
+                 stages: bound,
+                 name: format!("{shaders:?}").into(),
+                 slots: 0,
+@@ -1915,6 +1927,7 @@ impl HostPipeline {
+                 quad_stage: quad_stage.is_some(),
+                 card_name: std::sync::OnceLock::new(),
+                 group_base: None,
++                group_corner: None,
+             });
+         }
+ 
+@@ -2051,6 +2064,7 @@ impl HostPipeline {
+             root,
+             pso_unk,
+             root_unk,
++            partial: bound.last().is_some_and(|s| crate::coopview::partial_program(&s.shader.hash)),
+             stages: bound,
+             name: format!("{shaders:?}").into(),
+             slots: if zero_gs_rect { 0 } else { g.slots() },
+@@ -2068,6 +2082,7 @@ impl HostPipeline {
+             quad_stage: quad_stage.is_some(),
+             card_name: std::sync::OnceLock::new(),
+             group_base: None,
++            group_corner: None,
+             state: {
+                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
+                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
 diff --git a/crates/larp-gpu/src/planes.rs b/crates/larp-gpu/src/planes.rs
 index a645ee9..9ac6adf 100644
 --- a/crates/larp-gpu/src/planes.rs
@@ -8181,6 +9936,98 @@ index 717d969..3a04099 100644
          }
      }
  
+diff --git a/crates/larp-gpu/src/shader_cache.rs b/crates/larp-gpu/src/shader_cache.rs
+index fb3c246..980ee94 100644
+--- a/crates/larp-gpu/src/shader_cache.rs
++++ b/crates/larp-gpu/src/shader_cache.rs
+@@ -657,6 +657,7 @@ fn strips_of(depth_of_field: bool, vignette: bool, dark_edges: bool, heat_haze:
+         gradient: !dark_edges,
+         dof: !depth_of_field,
+         heat_haze: !heat_haze,
++        group_corner: false,
+     }
+ }
+ 
+@@ -693,10 +694,8 @@ pub(crate) fn postfx_asked() -> Strips {
+ /// looked for); none when none is asked, without a look at the container.
+ pub(crate) fn postfx_strips(container: &[u8]) -> Strips {
+     let asked = postfx_asked();
+-    if !asked.any() {
+-        return Strips::default();
+-    }
+-    larp_shader::emit::postfx_strips_for(container, asked)
++    let strips = if asked.any() { larp_shader::emit::postfx_strips_for(container, asked) } else { Strips::default() };
++    Strips { group_corner: crate::coopview::partial_container(container), ..strips }
+ }
+ 
+ /// The key part of a program's rules by hash (`larp_shader::emit::rules_for`), with the screen
+@@ -716,6 +715,9 @@ fn postfx_key(rules: [u8; 32], strips: Strips) -> [u8; 32] {
+         u8::from(strips.dof),
+         u8::from(strips.heat_haze),
+     ]);
++    if strips.group_corner {
++        hasher.update(b"group corner");
++    }
+     *hasher.finalize().as_bytes()
+ }
+ 
+@@ -1797,6 +1799,7 @@ mod tests {
+                     gradient: true,
+                     dof: true,
+                     heat_haze: true,
++                    group_corner: false,
+                 },
+             ),
+         ];
+@@ -1830,7 +1833,8 @@ mod tests {
+                 vignette: true,
+                 gradient: true,
+                 dof: true,
+-                heat_haze: true
++                heat_haze: true,
++                group_corner: false,
+             }
+         );
+     }
+@@ -1979,6 +1983,7 @@ mod tests {
+                 gradient: mask & 2 != 0,
+                 vignette: mask & 4 != 0,
+                 heat_haze: mask & 8 != 0,
++                group_corner: false,
+             };
+             assert_eq!(
+                 basis(&s, Some(&t), b"container", Variant::Base, strips),
+diff --git a/crates/larp-gpu/src/xess.rs b/crates/larp-gpu/src/xess.rs
+index dfdfe10..9eb7061 100644
+--- a/crates/larp-gpu/src/xess.rs
++++ b/crates/larp-gpu/src/xess.rs
+@@ -369,6 +369,12 @@ pub(crate) struct Context {
+ }
+ 
+ impl Context {
++    /// TwinPort: another context like this one, for the second player's view:
++    /// the history of each view is its own.
++    pub(crate) fn second(&self) -> Self {
++        make(self.flags, self.max_render, self.output).0
++    }
++
+     pub(crate) fn skipped(&self) {
+         if let Some(runtime) = &self.runtime {
+             runtime.state.lock().unwrap_or_else(|e| e.into_inner()).evaluated = false;
+@@ -446,9 +452,10 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
+         // SAFETY: a field of the title's description.
+         unsafe { desc.add(offset).cast::<u32>().read_unaligned() }
+     };
+-    let flags = read(0x10);
+-    let max_render = [read(0x14), read(0x18)];
+-    let output = [read(0x1C), read(0x20)];
++    make(read(0x10), [read(0x14), read(0x18)], [read(0x1C), read(0x20)])
++}
++
++fn make(flags: u32, max_render: [u32; 2], output: [u32; 2]) -> (Context, u32) {
+     let ratio = (output[0] as f32 / max_render[0].max(1) as f32).max(output[1] as f32 / max_render[1].max(1) as f32);
+     let (quality, quality_name) = preset(ratio);
+     let mut ctx = Context { runtime: None, flags, max_render, output, quality };
 diff --git a/crates/larp-hle/src/lib.rs b/crates/larp-hle/src/lib.rs
 index 528c71e..700682d 100644
 --- a/crates/larp-hle/src/lib.rs
@@ -9060,6 +10907,135 @@ index e362b39..99e9fd6 100644
          && our_window_in_front()
          && !mnk::menu_open()
          && !larp_gpu::pipeline::holding_input();
+diff --git a/crates/larp-shader/src/emit/lower.rs b/crates/larp-shader/src/emit/lower.rs
+index 9d17b1c..92ee6e3 100644
+--- a/crates/larp-shader/src/emit/lower.rs
++++ b/crates/larp-shader/src/emit/lower.rs
+@@ -5325,11 +5325,17 @@ impl<'a> Lower<'a> {
+             Input::ThreadIdInGroup(c) => return self.thread_id(c),
+             Input::GroupId(c) => {
+                 let id = self.compute_id("groupId.i32", 94, c);
+-                if !self.one_dimensional() {
++                let corner = c < 2 && self.group_corner();
++                if !corner && !self.one_dimensional() {
+                     return id;
+                 }
+                 let Val::I32(id) = id else { unreachable!() };
+-                let base = self.host_word(RootType::Other(super::shader::USER_GROUP_BASE), 0, 0);
++                let mut base = self.host_word(RootType::Other(super::shader::USER_GROUP_BASE), 0, u32::from(corner));
++                if corner {
++                    let (op, by) = if c == 0 { (Bin::And, 0xffff) } else { (Bin::LShr, 16) };
++                    let by = self.s.m.i32(by);
++                    base = self.s.m.bin(self.s.entry, op, base, by);
++                }
+                 return Val::I32(self.s.m.bin(self.s.entry, Bin::Add, id, base));
+             }
+             Input::GroupInfo => return Val::Missing("the thread-group info SGPR"),
+@@ -5401,10 +5407,23 @@ impl<'a> Lower<'a> {
+     /// number in x alone, with room for a dword of the host's among its user data
+     /// (the host's root signature holds 64 dwords, views included).
+     fn one_dimensional(&self) -> bool {
++        self.reads_group(0) && !self.reads_group(1) && !self.reads_group(2) && self.group_word_fits()
++    }
++
++    /// TwinPort Labs: a program that covers the screen in x and y, asked to take its first group
++    /// from the host (`Strips::group_corner`).
++    fn group_corner(&self) -> bool {
++        super::postfx::group_corner() && self.reads_group(0) && self.reads_group(1) && self.group_word_fits()
++    }
++
++    fn reads_group(&self, c: u8) -> bool {
++        self.x.io.inputs.iter().any(|i| i.1 == Input::GroupId(c))
++    }
++
++    fn group_word_fits(&self) -> bool {
+         const MOST: u32 = 20;
+-        let reads = |c| self.x.io.inputs.iter().any(|i| i.1 == Input::GroupId(c));
+         let words = self.x.native.layout.iter().map(|e| u32::from(e.user_data) + e.sgprs).max().unwrap_or(0);
+-        matches!(self.x.native.io, StageIo::Cs(_)) && reads(0) && !reads(1) && !reads(2) && words <= MOST && !crate::spill::is_spilled(self.x.native)
++        matches!(self.x.native.io, StageIo::Cs(_)) && words <= MOST && !crate::spill::is_spilled(self.x.native)
+     }
+ 
+     fn compute_id(&mut self, name: &str, opcode: u32, c: u8) -> Val {
+diff --git a/crates/larp-shader/src/emit/postfx.rs b/crates/larp-shader/src/emit/postfx.rs
+index 85d4dcb..9ec4d23 100644
+--- a/crates/larp-shader/src/emit/postfx.rs
++++ b/crates/larp-shader/src/emit/postfx.rs
+@@ -32,6 +32,10 @@ pub struct Strips {
+     pub gradient: bool,
+     pub dof: bool,
+     pub heat_haze: bool,
++    /// TwinPort Labs: nothing left out; the compute program adds the host's first group
++    /// (`USER_GROUP_BASE`, dword 1: x low, y high) to its group's number, so that a dispatch
++    /// can cover only a band of the screen.
++    pub group_corner: bool,
+ }
+ 
+ impl Strips {
+@@ -48,6 +52,7 @@ thread_local! {
+             gradient: false,
+             dof: false,
+             heat_haze: false,
++            group_corner: false,
+         })
+     };
+ }
+@@ -69,6 +74,11 @@ pub fn with_postfx_strips<R>(strips: Strips, f: impl FnOnce() -> R) -> R {
+     f()
+ }
+ 
++/// Whether the translation under way takes its first group from the host.
++pub(super) fn group_corner() -> bool {
++    STRIPS.get().group_corner
++}
++
+ /// The vignette's guard (`PS_Composite*` and `PS_LateComposite` share an
+ /// inline `ApplyVignette` block behind one constant): `s_buffer_load_dwordx4 s[d:d+3], _, 544` ; `s_waitcnt` ;
+ /// `s_cmp_eq_u32 s[d+3], 0` ; `s_cbranch_scc1 +83`. The branch's byte offset.
+@@ -564,6 +574,7 @@ pub fn postfx_strips_for(container: &[u8], asked: Strips) -> Strips {
+             }),
+         dof: dof && has(&|p| !dof_clamps(p).is_empty()),
+         heat_haze: heat_haze && has(&|p| heat_haze_patch(p).is_some()),
++        group_corner: false,
+     }
+ }
+ 
+@@ -581,30 +592,35 @@ mod tests {
+         gradient: false,
+         dof: false,
+         heat_haze: false,
++        group_corner: false,
+     };
+     const GRADIENT: Strips = Strips {
+         vignette: false,
+         gradient: true,
+         dof: false,
+         heat_haze: false,
++        group_corner: false,
+     };
+     const DOF: Strips = Strips {
+         vignette: false,
+         gradient: false,
+         dof: true,
+         heat_haze: false,
++        group_corner: false,
+     };
+     const HEAT_HAZE: Strips = Strips {
+         vignette: false,
+         gradient: false,
+         dof: false,
+         heat_haze: true,
++        group_corner: false,
+     };
+     const ALL: Strips = Strips {
+         vignette: true,
+         gradient: true,
+         dof: true,
+         heat_haze: true,
++        group_corner: false,
+     };
+ 
+     /// `s_mov_b32 s8, -23.0` ; `v_med3_f32 v1, v2, s8, 23.0` ;
 diff --git a/crates/larp-ultrawide/src/lib.rs b/crates/larp-ultrawide/src/lib.rs
 index 7c2f9fc..e0c18cb 100644
 --- a/crates/larp-ultrawide/src/lib.rs

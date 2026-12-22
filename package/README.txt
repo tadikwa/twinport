@@ -22,8 +22,8 @@ TwinPort is not code-signed: if Windows SmartScreen warns, click
 "More info" then "Run anyway".
 
 Launch options (1.0)
-- Options > Play starts the game directly: no VODKA launcher window.
-  Options > Play opens the VODKA launcher: as before.
+- In Options, "Play starts the game directly" opens no VODKA launcher
+  window; "Play opens the VODKA launcher" works as before.
 - TwinPort.exe --play starts the game directly with your last settings and
   closes with it: use it for a Steam shortcut (Add a Non-Steam Game, then
   add --play to its launch options). Steam follows the game.

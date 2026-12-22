@@ -316,7 +316,8 @@ function Get-Protected($Owned) {
     foreach ($path in $Owned) { [void]$set.Add($path) }
     $result = @{}
     $updatesDir = $updates + '\'
-    foreach ($file in Get-ChildItem -LiteralPath $target -Recurse -File -Force -Include '*.txt', '*.cfg', '*.json', '*.ini') {
+    foreach ($file in Get-ChildItem -LiteralPath $target -Recurse -File -Force) {
+        if ($file.Extension -notin '.txt', '.cfg', '.json', '.ini') { continue }  # not -Include: Windows PowerShell 5.1 ignores it here
         if ($file.FullName.StartsWith($updatesDir, [StringComparison]::OrdinalIgnoreCase)) { continue }
         $relative = $file.FullName.Substring($target.Length + 1).Replace('\', '/')
         if (!$set.Contains($relative)) { $result[$relative] = Get-Sha256 $file.FullName }
@@ -475,6 +476,8 @@ function Undo-Transaction($Record) {
             }
             if ($now -and $now -ne $step.New) { throw 'neither the old nor the new file is there' }
             if ((Get-FileSha $saved) -ne $step.Old) { throw 'its kept copy is missing or different' }
+            # TwinPort.exe runs this recovery, and Windows replaces a running file only while a second link to it exists.
+            if ($now) { [void][TwinPortUpdate.Native]::CreateHardLinkW((Join-Path (New-Folder (Join-Path $updates 'trash')) ([guid]::NewGuid().ToString('N'))), $full, [IntPtr]::Zero) }
             Move-Atomic $saved $full -Replace:([bool]$now)
         } catch { $problems += "$($step.Path): $($_.Exception.Message)" }
     }
@@ -585,7 +588,7 @@ try {
         if (Test-Path -LiteralPath $journal) { throw 'An interrupted update must be finished first: restart TwinPort.' }
         Assert-Closed
         [void](New-Folder $updates)
-        $last = Read-Record $lastFile
+        try { $last = Read-Record $lastFile } catch { $last = $null; Remove-Aside $lastFile }  # damaged: only the rollback is lost
         # Folders of changes that never reached their journal, or left by a cleanup that failed: only the backup of
         # the last committed one is kept.
         foreach ($old in Get-ChildItem -LiteralPath $updates -Directory -Filter 'txn-*') {
@@ -654,7 +657,7 @@ try {
 } finally {
     if ($restart) {  # the TwinPort.exe that is there now, new or old: it finishes or reports what is left
         $exe = Get-Full 'TwinPort.exe'
-        $start = @{ FilePath = $exe; WorkingDirectory = $target }
+        $start = @{ FilePath = $exe; WorkingDirectory = [WildcardPattern]::Escape($target) }
         if ($Then) { $start.ArgumentList = $Then }
         try { Start-Process @start } catch { }
     }

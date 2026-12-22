@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.0.0 RC 2
+
+Still on **VODKA 0.8.1**. `vodka-coop.exe` is rebuilt (build ID `1.0.0-rc2+vodka.0.8.1`), as are `TwinPort.exe` and the update script. The plugin is that of 0.9.2, `shvi_core.dll` that of 0.9.1, the NativeDB table and the Remote client those of 0.9.0.
+
+**From 1.0.0 RC 1, install this version by hand**: the update would be run by the updater of RC 1, which has the defects fixed here.
+
+Faster
+
+- **Split screen draws only what you see.** Each view shows half of a full picture; TwinPort now limits the heaviest screen passes to that half, plus a margin. Measured on the test PC (RTX 5070 Ti, 4K, ray tracing, DLSS Quality), in the same game, the change on and off every 10 seconds: top/bottom from 15.6 to 17.2 images per second for each player (**+10 %**), left/right from 13.6 to 15.3 (**+13 %**). No seam and no visible edge in the recorded picture. The shared camera, Solo, Remote's full-screen view and screens of 32:9 and wider in split screen are not concerned. It needs DLSS, FSR or XeSS on, as VODKA's settings have by default. To turn it off, set the environment variable `TWINPORT_PARTIAL=0`.
+
+Fixed (game)
+
+- **FSR and XeSS now work in co-op.** VODKA looked for their files next to TwinPort's co-op program, did not find them, and the game silently kept its own upscaler whatever you had chosen. TwinPort now uses the ones VODKA installed. In split screen each player has their own image history, as with DLSS already. With them, the change above takes top/bottom from 14.5 to 16.0 images per second for each player (FSR) and from 14.2 to 15.4 (XeSS). Their Frame Generation works in the shared camera, and stays off in split screen. Tried on an NVIDIA card only, never yet on AMD or Intel.
+
+Fixed (updater)
+
+- The four defects of RC 1 found by an independent review: a locked file or a cut at the wrong moment could lose the backup of the previous version or a file you had changed, or report a half-updated copy as finished.
+- **Recovery after a cut works again.** TwinPort repairs an interrupted update at its next start, but the running `TwinPort.exe` was itself one of the files to put back, and Windows refused: Play stayed blocked for good. It is now put back while it runs, and TwinPort restarts by itself.
+- A damaged `last.json` no longer blocks every later update: only the return to the previous version is lost.
+- "Already up to date" no longer closes TwinPort.
+- After a cut, the next start finishes the update or puts the previous version back before anything else runs. Player files (controllers, saves of settings, view files) are never replaced.
+
+Fixed (launcher)
+
+- Play works when VODKA's folder has square brackets in its name.
+
+If RC 1 stays blocked after an interrupted update
+
+- Close TwinPort, delete the file `TwinPort\updates\transaction.json`, then extract this version over the old one.
+
+Known limitations
+
+- FSR and XeSS in co-op have only run on an NVIDIA card: reports from AMD and Intel owners are welcome.
+- The updater's fixes are tested off game, from the published RC 1 ZIP to this one and back. An automatic second review found the recovery defect above, now fixed; the original reviewer has not seen the final code, and no update from GitHub has run yet: the first will be from this version to the next.
+- Those of RC 1 otherwise.
+
 ## 1.0.0 RC 1
 
 Still on **VODKA 0.8.1**. Only the launcher side changes: `TwinPort.exe`, its scripts, translations and notices, and a new controller mappings file. `vodka-coop.exe` (build ID `0.9.1+vodka.0.8.1`), `shvi_core.dll`, the plugin, the NativeDB table and the Remote client are those of 0.9.2: everything 0.9.2 does in game stays the same.

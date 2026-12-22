@@ -115,6 +115,7 @@ enum {
 enum { WM_APP_LINE = WM_APP + 1, WM_APP_DONE, WM_APP_POPUP_CLOSED, WM_APP_UPDATE, WM_APP_PLAYING };
 enum { TASK_STATUS = 1, TASK_PLAY, TASK_VERIFY, TASK_UNINSTALL, TASK_UPDATE, TASK_ROLLBACK, TASK_RECOVER };
 static std::wstring g_update, g_previous;  // from app\update.ps1 -Check: a newer GitHub release, the version a rollback gives
+static bool g_restart;                     // after a recovery: this TwinPort.exe may be the version just taken back
 static bool g_relaunch;                    // after an update or a rollback is prepared: app\update.ps1 -Apply on exit
 static bool g_recoverFailed;               // an interrupted update could not be finished or undone: no Play until it is
 
@@ -1315,7 +1316,9 @@ static void OnScriptDone(int task, DWORD code) {
         if (code == 0 && task == TASK_PLAY) { g_playRequested = true; g_holdPadsUntil = GetTickCount64() + 10000; HoldPads(true); Log(L"[OK] " + (g_directRun ? T("launcher.log.direct", "Direct Play: the game is starting, no click in VODKA") : T("launcher.log.opened", "VODKA launcher opened: click Play"))); Log(L"[..] " + T("launcher.log.join", "In game, players 2 to 4 press START on their controller to join")); Log(L"[..] " + T("launcher.log.menu", "In game, F8 or RB + D-Pad Right opens the TwinPort menu")); }
         if (code == 0 && task == TASK_VERIFY) Log(L"[OK] " + T("launcher.log.verified", "Co-op files verified"));
         if (code == 0 && task == TASK_UNINSTALL) Log(L"[OK] " + T("launcher.log.restored", "Solo restored: this folder can be removed"));
-        if (code == 0 && (task == TASK_UPDATE || task == TASK_ROLLBACK)) { g_relaunch = true; DestroyWindow(g_main); return; }
+        bool pending = GetFileAttributesW((g_pkg + L"\\updates\\transaction.json").c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (code == 0 && task == TASK_RECOVER && !pending) { g_restart = true; DestroyWindow(g_main); return; }
+        if (code == 0 && pending && (task == TASK_UPDATE || task == TASK_ROLLBACK)) { g_relaunch = true; DestroyWindow(g_main); return; }
         if (task == TASK_RECOVER) g_recoverFailed = code != 0;
         if (code != 0 && task == TASK_RECOVER) g_autoPlayed = true;  // a half-installed TwinPort does not start the game by itself
         if (code != 0) Log(L"[!!] " + TF("launcher.log.failed", "Failed (code {0})", {std::to_wstring(code)}), C_TERM_ERR);
@@ -2687,8 +2690,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             // run by the copy of update.ps1 that started the change: app\ may hold a mix of two versions
             bool engine = GetFileAttributesW((g_pkg + L"\\updates\\engine\\update.ps1").c_str()) != INVALID_FILE_ATTRIBUTES;
             RunScript(TASK_RECOVER, engine ? L"updates\\engine\\update.ps1" : L"update.ps1", L"-Recover");  // OnScriptDone refreshes after it
-        } else Refresh();
-        CheckUpdate();
+        } else { Refresh(); CheckUpdate(); }
         return 0;
     case WM_TIMER:
         if (IsIconic(h) && w != 4) return 0;  // the game is still watched while minimized (--play ends with it)
@@ -2913,6 +2915,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         if (g_about && msg.hwnd == g_about) { TranslateMessage(&msg); DispatchMessageW(&msg); continue; }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+    }
+    if (g_restart) {  // same arguments
+        const wchar_t *args = GetCommandLineW();
+        for (bool quoted = false; *args && (quoted || *args != L' '); args++) if (*args == L'"') quoted = !quoted;
+        std::wstring cmdline = L"\"" + std::wstring(exe) + L"\"" + args;
+        STARTUPINFOW si{sizeof si};
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(exe, cmdline.data(), nullptr, nullptr, FALSE, 0, nullptr, g_pkg.c_str(), &si, &pi)) { CloseHandle(pi.hProcess); CloseHandle(pi.hThread); }
     }
     if (g_relaunch) {  // the prepared change is made once this TwinPort.exe has closed, then TwinPort starts again
         std::wstring cmdline = ScriptCommand(L"updates\\engine\\update.ps1", L"-Apply -WaitPid " + std::to_wstring(GetCurrentProcessId()) + (g_tv ? L" -Then '--tv'" : L""));

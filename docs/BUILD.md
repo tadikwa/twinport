@@ -1,8 +1,8 @@
-# Building TwinPort 0.9.2 from source
+# Building TwinPort 1.0.0 RC 2 from source
 
-`TwinPort-0.9.2-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-0.9.2-win64.zip`:
+`TwinPort-1.0.0-rc2-source.zip`, published with the release, holds the complete corresponding source of every binary in `TwinPort-1.0.0-rc2-win64.zip`:
 
-TwinPort 0.9.2 builds the VODKA core from VODKA 0.8.1 with the TwinPort changes (build ID `0.9.1+vodka.0.8.1`, with the independent views, the per-view auto exposure and the NVENC encoder of TwinPort Remote), the in-game plugin, `shvi_core.dll`, the launcher (TwinPort.exe) and the Remote client. 0.9.2 changes the plugin, the launcher and the mode script: the VODKA core and `shvi_core.dll` in the download are those of 0.9.1, the Remote client that of 0.9.0, built from the same sources; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
+TwinPort 1.0.0 RC 2 builds the VODKA core from VODKA 0.8.1 with the TwinPort changes (build ID `1.0.0-rc2+vodka.0.8.1`, with the independent views, the per-view auto exposure and the NVENC encoder of TwinPort Remote), the in-game plugin, `shvi_core.dll`, the launcher (TwinPort.exe) and the Remote client. 1.0.0 RC 2 changes the VODKA core, the launcher and its scripts: the plugin in the download is that of 0.9.2, `shvi_core.dll` that of 0.9.1 and the Remote client that of 0.9.0, built from the same sources; the NativeDB table is the Alpha 1 file. The Remote sources (`labs/remote/`) are included, and the Remote client `remote/TwinPortClient.exe` is part of the download.
 
 | Binary in the download | Built from (folder in the source archive) | License |
 |---|---|---|
@@ -38,7 +38,7 @@ subst Z: $root
 $env:DXC = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe'
 $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
 $env:CARGO_TARGET_DIR = 'Z:\rust-release-081'
-$env:VODKA_BUILD_ID = '0.9.1+vodka.0.8.1'
+$env:VODKA_BUILD_ID = '1.0.0-rc2+vodka.0.8.1'
 # The release read the crates from Cargo's cache: the third remap gives vendor/ the same path in the binary.
 $env:CARGO_ENCODED_RUSTFLAGS = @('--remap-path-prefix=Z:\=/build/vodka-coop/', '--remap-path-prefix=Z:/=/build/vodka-coop/',
   '--remap-path-prefix=Z:\vodka-091\..\vendor=/build/vodka-coop/cargo-home\registry\src\index.crates.io-1949cf8c6b5b557f',
