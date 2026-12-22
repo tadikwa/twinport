@@ -5465,7 +5465,7 @@ index 0000000..a0f62ab
 +    return e && e->encoder ? e->api.nvEncGetLastErrorString(e->encoder) : "";
 +}
 diff --git a/crates/larp-gpu/src/barriers.rs b/crates/larp-gpu/src/barriers.rs
-index 3581601..e30956f 100644
+index 3581601..580df58 100644
 --- a/crates/larp-gpu/src/barriers.rs
 +++ b/crates/larp-gpu/src/barriers.rs
 @@ -557,6 +557,14 @@ pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Text
@@ -5483,6 +5483,31 @@ index 3581601..e30956f 100644
  /// The barriers that take the whole of a depth texture from the common
  /// layout to DEPTH_STENCIL_WRITE and back: around the pass that draws a
  /// depth plane's twin into the plane (`crate::host::HostList::twin_out`),
+@@ -2907,19 +2915,21 @@ mod tests {
+     #[test]
+     fn title_dispatches_are_counted_right_before_they_are_recorded() {
+         let draw = include_str!("draw.rs").replace("\r\n", "\n");
+-        for (name, call, command) in [
+-            ("dispatch", "\n        crate::barriers::before_dispatch(list);\n", "list.list.Dispatch("),
++        for (name, call, command, recorded) in [
++            // Three exclusive branches: TwinPort narrows full-screen dispatches to the visible band.
++            ("dispatch", "\n        crate::barriers::before_dispatch(list);\n", "list.list.Dispatch(", 3),
+             (
+                 "execute_indirect_resolved",
+                 "\n        if kind == DISPATCH {\n            crate::barriers::before_dispatch(list);\n        }\n",
+                 "list.list.ExecuteIndirect(",
++                2,
+             ),
+         ] {
+             let (_, tail) = draw.split_once(&format!(" fn {name}(")).unwrap();
+             let (body, _) = tail.split_once("\n    }\n").unwrap();
+             let (before, after) = body.split_once(call).unwrap_or_else(|| panic!("{name} does not count its dispatches"));
+             assert!(!before.contains(command), "{name} records before it counts");
+-            assert_eq!(after.matches(command).count(), 2, "{name}");
++            assert_eq!(after.matches(command).count(), recorded, "{name}");
+             // Nothing may bind another pipeline or record in between.
+             assert!(!after.contains("self.bind("), "{name}");
+         }
 diff --git a/crates/larp-gpu/src/cardzones.rs b/crates/larp-gpu/src/cardzones.rs
 index 470f678..a86a17e 100644
 --- a/crates/larp-gpu/src/cardzones.rs
